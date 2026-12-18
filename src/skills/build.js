@@ -4,7 +4,7 @@
 //   build_materials {same args}              what is needed and what is missing
 //   walk            {x, y, z}                go through doors and up ladders
 
-import { Abort, waitCombat, watchMobs } from '../lib/survival/core.js'
+import { Abort, check, waitCombat, watchMobs } from '../lib/survival/core.js'
 import { THROWAWAY } from '../lib/mobility/movements.js'
 import { parsePlan, rotate, needs, shareOut, size, matches, FAMILIES } from '../lib/build/plan.js'
 import { design, DESIGN_NAMES } from '../lib/build/designs.js'
@@ -30,7 +30,7 @@ export function install(bot, log) {
     const S = { bot, log, task: t, placed: [], bad: new Set() }
     S.calm = () => waitCombat(S, 20000)
     S.goNear = (plan) => goNear(S, plan)
-    S.climbOut = (plan) => climbOut(S, plan)
+    S.climbOut = (plan, been) => climbOut(S, plan, been)
     S.getDirt = (plan, n) => getDirt(S, plan, n)
     const stopWatch = watchMobs(S)
     const moves = bot.pathfinder.movements
@@ -100,6 +100,9 @@ export function install(bot, log) {
     return task(`build ${p.name}`, async (S) => {
       const t0 = Date.now()
       const { w, d, h } = size(p.cells)
+      const wanted = new Set(p.cells.flatMap((c) => c.names ?? []))
+      S.spare = THROWAWAY.filter((n) => !wanted.has(n)) // never climb with the blocks of the plan
+      S.litter = []
       const near = p.origin ?? at
       if (near) {
         const c = p.origin ? { x: near.x + w / 2, z: near.z + d / 2 } : near
@@ -108,7 +111,13 @@ export function install(bot, log) {
       }
       if (!p.origin) {
         const me = bot.entity.position
-        const s = pickSite(bot, p.cells, at ?? { x: me.x, z: me.z }, { radius: Number(a.radius ?? (at ? 6 : 14)), sunk: p.sunk })
+        const about = at ?? { x: me.x, z: me.z }
+        const look = (radius) => pickSite(bot, p.cells, about, { radius, sunk: p.sunk, stop: () => check(S) })
+        // Near first. Without a radius from the caller, wider when there is
+        // nothing level or the door would open onto a drop or a bank.
+        let s = null
+        try { s = await look(Number(a.radius ?? (at ? 6 : 14))) } catch (err) { if (a.radius !== undefined || err instanceof Abort) throw err }
+        if (!s || !s.way && a.radius === undefined) s = await look(40).catch((err) => { if (s && !(err instanceof Abort)) return s; throw err })
         p.origin = { x: s.x, y: s.y, z: s.z }
         sites.set(p.id, { origin: p.origin, furniture: p.furniture })
         log('build', `site for ${p.name} (${w}x${d}x${h}): origin ${s.x} ${s.y} ${s.z}, ${s.perColumn.toFixed(1)} blocks to move per column`)
@@ -123,7 +132,7 @@ export function install(bot, log) {
     })
   }
 
-  A.register('build', 'Build a ready-made design, about where you say (it looks for level ground nearby). Calling it again with the same args goes on with the same building and repairs it. Returns {placed, wrong, missing, seconds, origin}. args: {design: house|tower|wall, at?: {x, z}, facing?: side of the door, default south, width?, depth?, height?, material?: wall block or family (planks, any_stone, cobblestone...), window?: glass_pane|fence|none, roof?: stairs|stepped, radius?: how far from at it may look for level ground, default 6, partial?: build with what is carried, origin?: {x, y, z} exact corner from an earlier result}',
+  A.register('build', 'Build a ready-made design, about where you say (it looks for level ground nearby). Calling it again with the same args goes on with the same building and repairs it. Returns {placed, wrong, missing, seconds, origin}. args: {design: house|tower|wall, at?: {x, z}, facing?: side of the door, default south, width?, depth?, height?, material?: wall block or family (planks, any_stone, cobblestone...), window?: glass_pane|fence|none, roof?: stairs|stepped, radius?: how far from at it may look for level ground, default 6 and then 40, partial?: build with what is carried, origin?: {x, y, z} exact corner from an earlier result}',
     (a) => start(a))
   A.register('build_plan', 'Build your own design. args: {layers: [["###","#.#"], ...] bottom layer first, strings run west to east, rows north to south, "." = empty, " " = leave alone, key: {"#": "cobblestone", "s": "oak_stairs[facing=east]", "T": {block: "torch"}}} or {blocks: [{x, y, z, block, facing?, half?, axis?}]}; plus at?, facing? (turns the south side), sunk?: true = the bottom layer replaces the ground surface, partial?, origin?. Stairs face their high side, a wall torch or ladder faces away from its wall, a door or bed is one entry (its lower or foot half). Families: ' + Object.keys(FAMILIES).join(', '),
     (a) => { if (!a.layers && !a.blocks) throw new Error('give layers + key, or blocks'); return start(a) })

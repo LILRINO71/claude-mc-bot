@@ -108,7 +108,9 @@ export async function gatherWood(S, n) {
   let fails = 0
   let pending = null
   let cut = 0 // logs on the ground, not picked up yet
-  const good = (p) => !S.bad.has(key(p)) && !liquidNear(bot, p, LIQ)
+  // Not the timbers of a sunken ship: the bot drowned inside one.
+  const sunken = (p) => { for (let k = 1; k <= 16; k++) if (LIQ.includes(bot.blockAt(p.offset(0, k, 0))?.name)) return true; return false }
+  const good = (p) => !S.bad.has(key(p)) && !liquidNear(bot, p, LIQ) && !sunken(p)
   while (count(bot, isLog) < target) {
     check(S)
     await sleep(50) // see mine(): never spin
@@ -481,6 +483,7 @@ function oreScore(bot, p, me, ids) {
 // Mine `n` drops of a resource. `what` is a key of ORES or a block name.
 // Searches loaded chunks around us; if nothing is in range it walks a
 // staircase down toward the resource's best Y level, then strip-mines.
+// descend: false takes only what is in range and never leaves the place.
 // credit(): items of this kind put away meanwhile (e.g. loaded into a furnace).
 export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null, credit = () => 0, descend = true, y = undefined } = {}) {
   const bot = S.bot
@@ -500,6 +503,7 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
   let idle = 0 // staircases in a row that went nowhere
   let moves = 0
   const moveOn = async (why) => {
+    if (!descend) throw new Error(`mine ${what}: none to get here (${why})`)
     if (++moves > 8) throw new Error(`mine ${what}: no luck after ${moves - 1} relocations (${why})`)
     streak = 0
     await relocate(S, 28)
@@ -806,8 +810,8 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   }
   if (buildBlocks(bot) < missing.length) {
     S.log('survival', `shelter: need ${missing.length} blocks, digging some`)
-    try { await mine(S, 'dirt', missing.length - buildBlocks(bot) + 1, { maxDist: 8, maxMs: 60000 }) } catch (err) { if (err instanceof Abort) throw err }
-    try { if (buildBlocks(bot) < missing.length) await mine(S, 'stone', missing.length - buildBlocks(bot) + 1, { maxDist: 8, maxMs: 60000 }) } catch (err) { if (err instanceof Abort) throw err }
+    try { await mine(S, 'dirt', missing.length - buildBlocks(bot) + 1, { maxDist: 8, maxMs: 60000, descend: false }) } catch (err) { if (err instanceof Abort) throw err }
+    try { if (buildBlocks(bot) < missing.length && bestTool(bot, 'pickaxe')) await mine(S, 'stone', missing.length - buildBlocks(bot) + 1, { maxDist: 8, maxMs: 60000, descend: false }) } catch (err) { if (err instanceof Abort) throw err }
   }
   // Re-centre on our spot (mining may have moved us).
   await goto(S, new goals.GoalBlock(me.x, me.y, me.z), { timeout: 20000, dig: false }).catch(() => {})

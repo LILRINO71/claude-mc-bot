@@ -94,7 +94,7 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
   // Cheap digging keeps A* heading straight through stone instead of
   // exploring every cave and the surface first (much faster to plan).
   m.digCost = canDig ? 0.4 : 1
-  m.scafoldingBlocks = ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'andesite', 'diorite', 'granite', 'tuff']
+  m.scafoldingBlocks = (Array.isArray(place) ? place : ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'andesite', 'diorite', 'granite', 'tuff'])
     .map((n) => reg.itemsByName[n]?.id).filter((x) => x !== undefined)
   if (!place) m.scafoldingBlocks = []
   if (square) m.getMoveDiagonal = () => {} // the follower can hang on a corner
@@ -134,8 +134,12 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
 }
 
 export function useMoves(S, opts) {
-  const key = opts?.square ? 'movesSquare' : opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : opts?.place === false ? 'movesNoPlace' : 'moves'
-  if (!S[key]) S[key] = makeMovements(S.bot, opts)
+  const key = Array.isArray(opts?.place) ? 'movesSpare' : opts?.square ? 'movesSquare' : opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : opts?.place === false ? 'movesNoPlace' : 'moves'
+  if (!S[key]) {
+    const m = S[key] = makeMovements(S.bot, opts)
+    const safe = m.safeToBreak
+    m.safeToBreak = (b) => !S.keep?.(b.position) && safe(b) // S.keep: what we have built
+  }
   S.bot.pathfinder.setMovements(S[key])
   S.bot.pathfinder.thinkTimeout = 6000
 }

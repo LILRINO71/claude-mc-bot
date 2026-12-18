@@ -23,7 +23,7 @@ function column(bot, x, z, yFrom) {
 
 // cells: the plan. at: {x, z} the wanted middle. Returns the plan's origin
 // (north-west bottom corner) or throws.
-export function pickSite(bot, cells, at, { radius, sunk }) {
+export async function pickSite(bot, cells, at, { radius, sunk, stop }) {
   const feet = new Set(cells.filter((c) => c.names).map((c) => `${c.x},${c.z}`))
   const foot = [...feet].map((k) => k.split(',').map(Number))
   const w = Math.max(...foot.map((f) => f[0])) + 1
@@ -50,6 +50,8 @@ export function pickSite(bot, cells, at, { radius, sunk }) {
   }
   let best = null
   for (let ox = -radius; ox <= radius; ox++) {
+    await new Promise(setImmediate) // a wide search must not hold up the reflexes
+    stop?.()
     for (let oz = -radius; oz <= radius; oz++) {
       const x0 = Math.floor(at.x) - Math.floor(w / 2) + ox
       const z0 = Math.floor(at.z) - Math.floor(d / 2) + oz
@@ -62,9 +64,10 @@ export function pickSite(bot, cells, at, { radius, sunk }) {
       for (const c of under) cost += Math.abs(c.y - y) + c.trees * 2
       for (const c of ring) cost += (c.y > y ? c.y - y : Math.max(0, y - c.y - 1) * 2) + c.trees * 0.5
       const perColumn = cost / (under.length + ring.length)
-      if (!doors.every((d) => walkIn(d, x0, z0, y))) cost += 60
+      const way = doors.every((d) => walkIn(d, x0, z0, y))
+      if (!way) cost += 60
       cost += Math.hypot(ox, oz) * 0.02 * foot.length
-      if (perColumn <= MAX_COST && (!best || cost < best.cost)) best = { x: x0, y: sunk ? y : y + 1, z: z0, cost, perColumn }
+      if (perColumn <= MAX_COST && (!best || cost < best.cost)) best = { x: x0, y: sunk ? y : y + 1, z: z0, cost, perColumn, way }
     }
   }
   if (!best) throw new Error(`no level, dry spot for ${w}x${d} within ${radius} blocks of ${Math.floor(at.x)} ${Math.floor(at.z)}; try another place`)

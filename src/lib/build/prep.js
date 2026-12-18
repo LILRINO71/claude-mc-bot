@@ -4,7 +4,7 @@ import { Vec3 } from 'vec3'
 import { Abort, check, goto, digAt, collectDrops, GoalReach, goals } from '../survival/core.js'
 import { THROWAWAY, throwawayCount } from '../mobility/movements.js'
 import { travel } from '../mobility/travel.js'
-import { infoAt } from './walk.js'
+import { infoAt, key } from './walk.js'
 
 const SOIL = ['dirt', 'grass_block', 'coarse_dirt', 'podzol', 'rooted_dirt']
 
@@ -21,6 +21,15 @@ class AtSite extends goals.Goal {
   isEnd(n) { return this.off(n).every((d) => d === 0) }
 }
 
+// Go there with spare blocks only, and remember them: what a climb leaves
+// standing is scaffolding like any other.
+async function climb(S, goal, opts) {
+  const { bot } = S
+  const seen = (old, now) => { if (old?.boundingBox === 'empty' && S.spare.includes(now?.name)) S.litter.push(now.position) }
+  bot.on('blockUpdate', seen)
+  try { return await goto(S, goal, { ...opts, place: S.spare }) } finally { bot.removeListener('blockUpdate', seen) }
+}
+
 // Walk to the site without breaking or placing anything if there is a way.
 export async function goNear(S, plan) {
   const { bot } = S
@@ -32,7 +41,8 @@ export async function goNear(S, plan) {
   for (const dig of [false, true]) {
     check(S)
     try {
-      await goto(S, goal, { dig, place: dig, timeout: 20000 })
+      if (dig) await climb(S, goal, { timeout: 20000 })
+      else await goto(S, goal, { dig, place: false, timeout: 20000 })
     } catch (err) {
       if (err instanceof Abort) throw err
     }
@@ -43,8 +53,9 @@ export async function goNear(S, plan) {
 }
 
 // In a hole or up a tree, with no way to walk off: dig or pillar to the open
-// ground beside the site.
-export async function climbOut(S, plan) {
+// ground beside the site. With `been` (cells we can walk to) it goes round to a
+// side we cannot walk to. Returns false when there is no such side.
+export async function climbOut(S, plan, been = null) {
   const { bot } = S
   const spots = []
   const [mx, mz] = [(plan.x0 + plan.x1) >> 1, (plan.z0 + plan.z1) >> 1]
@@ -52,12 +63,14 @@ export async function climbOut(S, plan) {
     for (let y = plan.y0 + 10; y > plan.y0 - 8; y--) {
       const i = infoAt(bot, x, y, z)
       if (!i || i.liquid) break
-      if (i.solid && !/_leaves$|_log$/.test(i.name)) { spots.push(new goals.GoalNear(x, y + 1, z, 1)); break }
+      if (i.solid && !/_leaves$|_log$/.test(i.name)) { if (!been?.has(key(x, y + 1, z))) spots.push(new goals.GoalNear(x, y + 1, z, 1)); break }
     }
   }
+  if (!spots.length && been) return false
   if (!spots.length) throw new Error('stuck beside the site, with no open ground around it')
   S.log('build', 'no way to walk from here: digging a way out')
-  await goto(S, new goals.GoalCompositeAny(spots), { timeout: 30000 })
+  await climb(S, new goals.GoalCompositeAny(spots), { timeout: 30000 })
+  return true
 }
 
 // Dig `n` blocks of soil from the surface, a few blocks away from the site.

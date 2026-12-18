@@ -86,7 +86,9 @@ as it is. The key turns the other characters into blocks.
 1. **Site** (`site.js`). It tries every position within 6 blocks of `at` (14
    blocks around the bot without `at`) and takes the one with the least digging
    and filling. Water, buildings and steep ground are refused. Places where the
-   ground in front of the door can be walked are preferred.
+   ground in front of the door can be walked are preferred. When there is no
+   level spot, or the door would open onto a drop, it looks up to 40 blocks away.
+   Giving `radius` turns that wider search off.
 2. **Compare** (`engine.js`). The engine compares the plan with the world, does
    one small thing about the difference, and compares again. It keeps no
    progress counter. That is why a fight, a fall or a stop does no harm.
@@ -103,7 +105,10 @@ as it is. The key turns the other characters into blocks.
    with no neighbour yet gets a temporary one beside it. All scaffold blocks
    are remembered and dug away again. If it runs out, it digs some dirt a few
    blocks away from the site.
-7. **Reflexes.** Before every block it waits while the combat or safety reflex
+7. **Steep ground.** On a ledge or in a hole it climbs to the site first. When
+   the walls cut it off from the far side, it climbs round. Climbing uses only
+   blocks that the plan does not need, and never breaks the building.
+8. **Reflexes.** Before every block it waits while the combat or safety reflex
    is busy, and it stops when the task is aborted. It does not click towards
    the eyes of an enderman.
 
@@ -149,8 +154,9 @@ scenarios of run 1 were done again and passed: 121, 88, 141, 159, 38, 80, 60 and
 191 s, and 261 s from tools only. The wall was then damaged with one wrong block
 and one hole, and the same order repaired both.
 
-One extra run without the `scale` workaround described below: house 88 s and
-tower 105 s, both right.
+These runs set the player's `scale` to 0.9999999, a workaround for a mineflayer
+bug (issue 3911) where the bot can stick to walls. The bot now corrects its own
+body width instead, and the tests no longer change the scale.
 
 ## Known limits
 
@@ -161,12 +167,10 @@ tower 105 s, both right.
 - `goto` and `travel` do not open doors. They may dig through a wall. Use
   `walk` to go in and out of a building.
 - A plan has at most 12,000 cells. Tested up to 312.
-- The tests set the player's `scale` to 0.9999999, which avoids a mineflayer bug
-  on 1.21.11 where the bot sticks to walls (mineflayer issue 3911). A normal
-  server does not do that. Building was measured without it only once.
-- Plans with many loose parts are slow, because the bot walks to each one. On
-  uneven ground a wide plan may be refused with "no level, dry spot". Name
-  another place, or let it look further with `radius` (default 6 blocks).
+- Plans with many loose parts are slow, because the bot walks to each one. With
+  no level, dry ground within 40 blocks the build is refused.
+- On a cliff, the blocks of the climb up to the site can stay behind. The result
+  lists them under `scaffoldLeft`.
 - Grass, flowers and trees one block around the building are lost.
 - `partial`, `sunk` and a custom `material` were each tried once, on small
   builds.

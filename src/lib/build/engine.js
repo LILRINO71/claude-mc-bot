@@ -27,6 +27,7 @@ export class Builder {
     this.byKey = new Map(this.cells.map((c) => [key(c.x, c.y, c.z), c]))
     this.stack = [] // scaffold pillars we stand on: { x, z, base, top }
     this.loose = new Map() // every scaffold block still standing: key -> { x, y, z, until? }
+    S.keep = (p) => this.solidPlan(p.x, p.y, p.z) // no path may go through these
     this.tried = new Set() // standing places that did not work out
     this.choice = {} // family -> the member we use
     this.stats = { placed: 0, dug: 0, scaffold: 0 }
@@ -61,7 +62,7 @@ export class Builder {
       const i = infoAt(this.bot, l.x, l.y, l.z)
       if (!i || this.inStack(l)) continue
       if (i.air || this.solidPlan(l.x, l.y, l.z)) this.loose.delete(k)
-      else if (!l.until || this.right(l.until) || l.until.fails > 3) digs.push(l)
+      else if (!l.until || this.right(l.until) || l.until.fails > 3 || l.until.noItem) digs.push(l)
     }
     return { digs, puts }
   }
@@ -403,6 +404,7 @@ export class Builder {
       for (;;) {
         await this.calm()
         if (this.noScaffold) { await this.moreScaffold(); blocked = new Set(); continue }
+        for (const q of S.litter.splice(0)) this.loose.set(key(q.x, q.y, q.z), { x: q.x, y: q.y, z: q.z })
         const { digs, puts } = this.left()
         // Ordered groups of jobs; a blocked group waits until something changed.
         const groups = []
@@ -420,15 +422,26 @@ export class Builder {
         if (!where) { await this.enter(); continue }
         if (this.stack.length && !where.all.has(key(this.stack.at(-1).x, this.stack.at(-1).top, this.stack.at(-1).z))) { this.dropStack(); continue }
 
+        // In a hole or on a ledge: get out before starting to build from there,
+        // and later when nothing else can be done.
+        const trapped = !this.stack.length && groups.length && (!open.length || !this.begun) && ![...where.all.values()].some((c) => this.isHome(c))
+        this.begun = true
+        if (trapped && (this.outs = (this.outs ?? 0) + 1) < 6) {
+          await S.climbOut(this.plan)
+          progress()
+          continue
+        }
+
         if (!open.length) {
           if (this.stack.length) { await this.climbDown(where); continue }
-          if (blocked.size && ![...where.all.values()].some((c) => this.isHome(c)) && (this.outs = (this.outs ?? 0) + 1) < 6) { await S.climbOut(this.plan); progress(); continue }
           const helpers = blocked.size ? p.map((c) => (c.helped ? null : this.helperFor(c))).filter(Boolean) : []
           if (helpers.length && await this.placeHelper(helpers[0], where)) { progress(); continue }
           if (helpers.length) { helpers[0].until.helped = true; continue }
           // A gap under a finished block: take that block off once and try again.
           const lid = p.find((c) => !c.opened && this.solidPlan(c.x, c.y + 1, c.z))
           if (lid) { lid.opened = true; this.loose.set(key(lid.x, lid.y + 1, lid.z), { x: lid.x, y: lid.y + 1, z: lid.z }); progress(); continue }
+          // The walls cut us off from the other side of a steep site: climb round.
+          if (blocked.size && (this.rounds = (this.rounds ?? 0) + 1) < 5 && await S.climbOut(this.plan, where.all).catch((err) => { if (err instanceof Abort) throw err })) { progress(); continue }
           const patience = p.some((c) => this.occupied(c)) ? 60 : 2
           if (++idle < patience && groups.length) { blocked = new Set(); this.tried = new Set(); await sleep(500); continue } // once more, the world may have moved
           await tick(bot, 10) // news from the server comes late, the upper half of a door for one

@@ -191,20 +191,24 @@ async function check(cells, o, given, snap) {
     const names = c.names ? (c.names.length > 1 ? c.names.filter((n) => given.includes(n)) : c.names) : ['air']
     let ok = false
     for (const n of names) if (await test(`block ${at} minecraft:${n}${state}`)) { ok = true; break }
+    // Natural stone already in the right place is a wall of "any stone" too.
+    if (!ok && c.names?.length > 1 && !state) for (const n of c.names) if (await test(`block ${at} minecraft:${n}`) && await test(`blocks ${at} ${at} ${o.x + c.x + snap.dx} ${o.y + c.y + snap.dy} ${o.z + c.z} all`)) { ok = true; break }
     if (!ok) bad.push(`${c.item ?? 'air'}${state} ${at}`)
   }
   // Anything new outside the plan is forgotten scaffolding; holes under the
   // floor may be filled, and digging dirt for scaffolds leaves air.
   const { w, d } = size(cells)
   const extra = []
+  const wayUp = []
   for (const [x, y, z] of await changes(snap)) {
     if (plan.has(`${x} ${y} ${z}`)) continue
     if (y < o.y && x >= o.x && x < o.x + w && z >= o.z && z < o.z + d) continue
     if (!await test(`block ${x + snap.dx} ${y + snap.dy} ${z} #minecraft:replaceable`) || await test(`block ${x} ${y} ${z} #minecraft:replaceable`)) continue
     const name = await carriedBlock(x, y, z, given)
-    if (name) extra.push(`${name} ${x} ${y} ${z}`)
+    // The way up a cliff to the site may stay, out of reach below the floor.
+    if (name) (y < o.y - 3 ? wayUp : extra).push(`${name} ${x} ${y} ${z}`)
   }
-  return { cells: cells.length, bad: bad.length, badFirst: bad.slice(0, 5), scaffoldLeft: extra.length, scaffoldFirst: extra.slice(0, 5) }
+  return { cells: cells.length, bad: bad.length, badFirst: bad.slice(0, 5), scaffoldLeft: extra.length, scaffoldFirst: extra.slice(0, 5), ...(wayUp.length && { wayUp: wayUp.length }) }
 }
 // The server finds every cell right, and the bot's own report agrees.
 const clean = (c, r) => c.bad === 0 && c.scaffoldLeft === 0 && r.result.wrong === 0 && r.result.missing === 0
