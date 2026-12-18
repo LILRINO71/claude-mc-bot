@@ -1,0 +1,776 @@
+// Survival building blocks: safe movement, digging, item pickup, placing,
+// crafting, smelting. Every function takes a context `S` = { bot, log, task }
+// and throws Abort when S.task.aborted is set, so a stopped task ends fast.
+//
+// Workarounds for mineflayer 4.39.1 on 1.21.11:
+//  - crafting more than once per bot.craft() call, or two inventory (2x2)
+//    crafts in a row, desyncs the window and loses items. We craft one at a
+//    time and force a window resync after each one.
+//  - pathfinder's getMoveDown digs straight down; our Movements forbid it.
+
+import pathfinderPkg from 'mineflayer-pathfinder'
+import { Vec3 } from 'vec3'
+
+const { Movements, goals } = pathfinderPkg
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+export class Abort extends Error {
+  constructor() { super('aborted') }
+}
+
+export function check(S) {
+  if (S.task?.aborted) throw new Abort()
+}
+
+// ---------- inventory ----------
+
+export function count(bot, pred) {
+  const f = typeof pred === 'string' ? (n) => n === pred : pred
+  let n = 0
+  for (const it of bot.inventory.items()) if (f(it.name)) n += it.count
+  // armour and off-hand slots are not in items()
+  for (const s of [5, 6, 7, 8, 45]) {
+    const it = bot.inventory.slots[s]
+    if (it && f(it.name)) n += it.count
+  }
+  return n
+}
+export const has = (bot, name, n = 1) => count(bot, name) >= n
+export const findItem = (bot, pred) => {
+  const f = typeof pred === 'string' ? (n) => n === pred : pred
+  return bot.inventory.items().find((i) => f(i.name))
+}
+export const isLog = (n) => /_(log|wood|stem|hyphae)$/.test(n)
+export const isPlanks = (n) => n.endsWith('_planks')
+export const plankEquiv = (bot) => count(bot, isLog) * 4 + count(bot, isPlanks)
+export const COBBLE = ['cobblestone', 'cobbled_deepslate', 'blackstone']
+export const cobbleCount = (bot) => count(bot, (n) => COBBLE.includes(n))
+const TIERS = ['wooden', 'stone', 'iron', 'diamond', 'netherite']
+export const tierOf = (name) => TIERS.findIndex((t) => name.startsWith(t + '_'))
+
+export function bestTool(bot, kind) {
+  let best = null
+  for (const it of bot.inventory.items()) {
+    if (!it.name.endsWith('_' + kind)) continue
+    if (!best || tierOf(it.name) > tierOf(best.name)) best = it
+  }
+  return best
+}
+
+const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 0, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 0, cobweb: 0, string: 8, bone: 0, arrow: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
+
+// Toss junk so the inventory never fills up while mining.
+export async function dropJunk(bot, minFree = 5) {
+  if (bot.inventory.emptySlotCount() >= minFree) return
+  for (const [name, keep] of Object.entries(JUNK)) {
+    const total = count(bot, name)
+    if (total <= keep) continue
+    let extra = total - keep
+    for (const it of bot.inventory.items().filter((i) => i.name === name)) {
+      if (extra <= 0) break
+      const n = Math.min(extra, it.count)
+      try { await bot.toss(it.type, null, n) } catch {}
+      extra -= n
+    }
+    if (bot.inventory.emptySlotCount() >= minFree + 3) return
+  }
+}
+
+// ---------- movement ----------
+
+// wet: may open blocks next to water. Only for getting out of a flooded cave,
+// where the no-water rule would lock us in. Lava stays forbidden.
+export function makeMovements(bot, { canDig = true, wet = false } = {}) {
+  const reg = bot.registry
+  const m = new Movements(bot)
+  m.canDig = canDig
+  m.allowParkour = false
+  m.allowSprinting = true
+  m.allow1by1towers = true
+  m.maxDropDown = 3
+  m.liquidCost = 4
+  // Cheap digging keeps A* heading straight through stone instead of
+  // exploring every cave and the surface first (much faster to plan).
+  m.digCost = canDig ? 0.4 : 1
+  m.scafoldingBlocks = ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'andesite', 'diorite', 'granite', 'tuff']
+    .map((n) => reg.itemsByName[n]?.id).filter((x) => x !== undefined)
+  for (const n of ['crafting_table', 'furnace', 'chest', 'white_bed', 'red_bed']) if (reg.blocksByName[n]) m.blocksCantBreak.add(reg.blocksByName[n].id)
+  for (const b of reg.blocksArray) if (b.name.endsWith('_bed')) m.blocksCantBreak.add(b.id)
+  // Never dig the block under our feet (no straight-down mining). Dropping
+  // into an existing hole is still allowed.
+  const origDown = m.getMoveDown.bind(m)
+  m.getMoveDown = (node, neighbors) => {
+    if (m.getBlock(node, 0, -1, 0).physical) return
+    origDown(node, neighbors)
+  }
+  // Do not break a block that touches lava anywhere (pathfinder only checks
+  // the sides and the top for any liquid).
+  const lavaId = reg.blocksByName.lava.id
+  const waterId = reg.blocksByName.water.id
+  if (wet) m.dontCreateFlow = false
+  const origSafe = m.safeToBreak.bind(m)
+  m.safeToBreak = (block) => {
+    if (!origSafe(block)) return false
+    for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+      const t = m.getBlock(block.position, dx, dy, dz).type
+      if (t === lavaId || t === waterId && !wet) return false // never open a hole into lava or water
+    }
+    return true
+  }
+  return m
+}
+
+export function useMoves(S, opts) {
+  const key = opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : 'moves'
+  if (!S[key]) S[key] = makeMovements(S.bot, opts)
+  S.bot.pathfinder.setMovements(S[key])
+  S.bot.pathfinder.thinkTimeout = 6000
+}
+
+// Standing so that `pos` is face-adjacent to our feet or head (or just above
+// the head). Never below the feet: that would be digging straight down.
+export class GoalAdjacent extends goals.Goal {
+  constructor(pos) { super(); this.pos = pos.floored() }
+  heuristic(node) {
+    const dx = this.pos.x - node.x
+    const dy = this.pos.y - node.y
+    const dz = this.pos.z - node.z
+    return Math.sqrt(dx * dx + dz * dz) + Math.abs(dy < 0 ? dy : Math.max(0, dy - 1))
+  }
+  isEnd(node) {
+    const dx = Math.abs(this.pos.x - node.x)
+    const dy = this.pos.y - node.y
+    const dz = Math.abs(this.pos.z - node.z)
+    if (dx + dz === 1) return dy === 0 || dy === 1
+    if (dx + dz === 0) return dy === 2
+    return false
+  }
+}
+
+// Eye within `reach` of the block centre (for logs up in a tree).
+export class GoalReach extends goals.Goal {
+  constructor(pos, reach = 4.2) { super(); this.pos = pos.floored(); this.reach = reach }
+  heuristic(node) {
+    const d = this.dist(node)
+    return Math.max(0, d - this.reach)
+  }
+  dist(node) {
+    const dx = this.pos.x - node.x
+    const dy = this.pos.y + 0.5 - (node.y + 1.62)
+    const dz = this.pos.z - node.z
+    return Math.sqrt(dx * dx + dy * dy + dz * dz)
+  }
+  isEnd(node) {
+    if (node.x === this.pos.x && node.z === this.pos.z && (node.y === this.pos.y || node.y + 1 === this.pos.y)) return false
+    return this.dist(node) <= this.reach
+  }
+}
+
+const dropTarget = (c) => (c.dropTarget ? c.dropTarget() : c.stop())
+
+// Let the combat reflex deal with a nearby attacker. A target it picked on its
+// own that stays far away (unreachable creeper, mob behind a wall) is dropped
+// after 2 s so it cannot stall the task.
+export async function waitCombat(S, maxMs = 25000) {
+  await waitHazard(S)
+  const c = S.bot.reflex?.combat
+  if (!c?.target) return
+  const end = Date.now() + maxMs
+  S.bot.pathfinder.setGoal(null)
+  let farSince = null
+  while (c.target && Date.now() < end) {
+    check(S)
+    const d = c.target.position.distanceTo(S.bot.entity.position)
+    if (d > 10 && !c.explicit) {
+      farSince ??= Date.now()
+      if (Date.now() - farSince > 2000) { dropTarget(c); break }
+    } else farSince = null
+    await sleep(200)
+  }
+  if (c.target && !c.explicit) dropTarget(c)
+}
+
+// The survival reflex sets bot.hazard (lava, fire, drowning, suffocation)
+// while it handles a danger; long tasks pause until it is clear.
+export async function waitHazard(S, maxMs = 20000) {
+  const bot = S.bot
+  if (!bot.hazard || bot.hazard === 'fall') return
+  bot.pathfinder.setGoal(null)
+  const end = Date.now() + maxMs
+  while (bot.hazard && bot.hazard !== 'fall' && Date.now() < end) { check(S); await sleep(150) }
+  await sleep(200)
+}
+
+const combatNear = (bot) => {
+  const t = bot.reflex?.combat?.target
+  return !!t && t.position.distanceTo(bot.entity.position) <= 10
+}
+
+// pathfinder.goto with a watchdog: aborts on task stop, pauses for combat,
+// gives up after `timeout` ms. Returns true when the goal is reached.
+export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, wet = false } = {}) {
+  const bot = S.bot
+  let lastErr = null
+  let fights = 0
+  const t00 = Date.now()
+  const deadline = t00 + timeout * tries // interruptions never extend this
+  for (let i = 0; i < tries; i++) {
+    check(S)
+    if (Date.now() > deadline) { lastErr = new Error('path timeout'); break }
+    await waitCombat(S)
+    useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater })
+    if (goal.isEnd(bot.entity.position.floored())) return true
+    let why = null
+    const t0 = Date.now()
+    const watch = setInterval(() => {
+      if (S.task?.aborted) why = 'abort'
+      else if (bot.hazard && bot.hazard !== 'fall') why = 'hazard'
+      else if (combatNear(bot)) why = 'combat'
+      else if (bot.reflex?.combat?.target && !bot.reflex.combat.explicit) dropTarget(bot.reflex.combat)
+      else if (Date.now() - t0 > timeout || Date.now() > deadline) why = 'timeout'
+      if (why) bot.pathfinder.setGoal(null)
+    }, 150)
+    try {
+      await bot.pathfinder.goto(goal)
+      return true
+    } catch (err) {
+      lastErr = err
+    } finally {
+      clearInterval(watch)
+    }
+    if (why === 'abort') throw new Abort()
+    if (goal.isEnd(bot.entity.position.floored())) return true
+    if ((why === 'combat' || why === 'hazard' || /goal was changed/i.test(lastErr?.message ?? '')) && ++fights < 20) { i--; await waitCombat(S); continue }
+    if (why === 'timeout') lastErr = new Error('path timeout')
+  }
+  const secs = Math.round((Date.now() - t00) / 1000)
+  if (secs >= 10) S.log('survival', `slow goto failed after ${secs} s: ${lastErr?.message}`)
+  throw new Error(`goto failed: ${lastErr?.message ?? 'unknown'}`)
+}
+
+// ---------- blocks ----------
+
+const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]
+
+export function liquidNear(bot, pos, which = ['lava']) {
+  for (const [dx, dy, dz] of SIDES) {
+    const b = bot.blockAt(pos.offset(dx, dy, dz))
+    if (b && which.includes(b.name)) return b.name
+  }
+  return null
+}
+
+function eyeDist(bot, pos) {
+  return bot.entity.position.offset(0, 1.62, 0).distanceTo(pos.offset(0.5, 0.5, 0.5))
+}
+
+// Plain stone: use a stone pickaxe if we have one and save the better
+// pickaxe's durability for ores that need it.
+export function plainStoneTool(bot, block, tool) {
+  if (!tool || !tool.name.endsWith('_pickaxe') || tierOf(tool.name) <= 1 || /_ore$|ancient_debris|obsidian/.test(block.name)) return tool
+  return bot.inventory.items().find((it) => it.name === 'stone_pickaxe' && (!block.harvestTools || block.harvestTools[it.type])) ?? tool
+}
+
+// Equip the fastest tool that can harvest `block`. Returns false when the
+// block needs a tool we do not have.
+export async function equipFor(S, block) {
+  const bot = S.bot
+  let tool = null
+  try { tool = bot.pathfinder.bestHarvestTool(block) } catch {} // prismarine-item#147 on enchanted tools
+  if (block.harvestTools) {
+    const ok = (it) => it && block.harvestTools[it.type]
+    if (!ok(tool)) tool = bot.inventory.items().find(ok) ?? null
+    if (!tool) return false
+  }
+  tool = plainStoneTool(bot, block, tool)
+  if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand')
+  return true
+}
+
+// Walk next to a block and dig it. Returns true if it was broken.
+export async function digAt(S, pos, { reach = false } = {}) {
+  const bot = S.bot
+  check(S)
+  let block = bot.blockAt(pos)
+  if (!block || block.name === 'air' || block.name === 'cave_air' || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return false
+  if (liquidNear(bot, pos)) throw new Error(`lava next to ${block.name} at ${pos}`)
+  const t0 = Date.now()
+  if (eyeDist(bot, pos) > (reach ? 4.4 : 1.9) || !reach && !new GoalAdjacent(pos).isEnd(bot.entity.position.floored())) {
+    await goto(S, reach ? new GoalReach(pos) : new GoalAdjacent(pos), { timeout: reach ? 40000 : 30000, tries: reach ? 2 : 1 })
+  }
+  const t1 = Date.now()
+  await waitCombat(S)
+  block = bot.blockAt(pos)
+  if (!block || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return true
+  bot.handBusy = true
+  try {
+    if (!(await equipFor(S, block))) throw new Error(`no tool can harvest ${block.name}`)
+    if (eyeDist(bot, pos) > 5) throw new Error(`${block.name} out of reach`)
+    // digging in the air is 5x slower (server rule): settle first
+    for (let i = 0; i < 20 && !bot.entity.onGround && !bot.entity.isInWater; i++) await sleep(50)
+    await bot.dig(block, true)
+  } finally {
+    bot.handBusy = false
+  }
+  const t2 = Date.now()
+  if (t2 - t0 > 8000) S.log('survival', `slow dig ${block.name} at ${pos}: path ${((t1 - t0) / 1000).toFixed(1)} s, dig ${((t2 - t1) / 1000).toFixed(1)} s`)
+  // Gravel/sand may fall in; caller rechecks.
+  return true
+}
+
+// Pick up dropped items near `pos`.
+export async function collectDrops(S, pos, radius = 6, maxMs = 8000) {
+  const bot = S.bot
+  const end = Date.now() + maxMs
+  await sleep(250)
+  const tried = new Set()
+  while (Date.now() < end) {
+    check(S)
+    const items = Object.values(bot.entities)
+      .filter((e) => e.name === 'item' && !tried.has(e.id) && e.position.distanceTo(pos) <= radius)
+      .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+    if (!items.length) return
+    const it = items[0]
+    tried.add(it.id)
+    if (it.position.distanceTo(bot.entity.position) < 1.2) { await sleep(150); continue }
+    try {
+      await goto(S, new goals.GoalNear(it.position.x, it.position.y, it.position.z, 0.8), { timeout: Math.max(1000, end - Date.now()), tries: 1, dig: false })
+    } catch {}
+    await sleep(100)
+  }
+}
+
+const solid = (b) => b && b.boundingBox === 'block' && !['lava', 'water'].includes(b.name)
+const free = (b) => b && (b.boundingBox === 'empty') && !['lava', 'water'].includes(b.name)
+
+// Place `itemName` at `pos` (must be air/replaceable, next to a solid block).
+// Break a plant (flowers, petals, grass) standing in a spot we want to use:
+// not every plant is replaceable, and the server then refuses the block.
+export async function clearPlant(S, pos) {
+  const bot = S.bot
+  const b = bot.blockAt(pos)
+  if (!b || ['air', 'cave_air', 'void_air', 'water', 'lava'].includes(b.name) || b.boundingBox !== 'empty') return
+  bot.handBusy = true
+  try { await bot.dig(b, true) } catch {} finally { bot.handBusy = false }
+}
+
+// Right-clicking these opens or uses them instead of placing a block, unless
+// we sneak.
+const USABLE = /_bed$|crafting_table|furnace|smoker|chest|barrel|_door$|trapdoor|_gate$|button|lever|anvil|loom|grindstone|stonecutter|cartography_table|smithing_table|enchanting_table|shulker_box|hopper|dispenser|dropper|crafter|bell/
+
+export async function placeAt(S, itemName, pos) {
+  const bot = S.bot
+  check(S)
+  pos = pos.floored()
+  const tgt = bot.blockAt(pos)
+  if (!tgt) throw new Error('position not loaded')
+  if (tgt.name === itemName) return tgt
+  if (!free(tgt) && tgt.name !== 'water') throw new Error(`${pos} is occupied by ${tgt.name}`)
+  let ref = null
+  let face = null
+  for (const [dx, dy, dz] of [[0, -1, 0], ...SIDES.filter(([, y]) => y !== -1)]) {
+    const b = bot.blockAt(pos.offset(dx, dy, dz))
+    if (!solid(b)) continue
+    if (ref && USABLE.test(b.name)) continue
+    ref = b
+    face = new Vec3(-dx, -dy, -dz)
+    if (!USABLE.test(b.name)) break
+  }
+  if (!ref) throw new Error(`nothing to place against at ${pos}`)
+  if (eyeDist(bot, pos) > 4.3) {
+    await goto(S, new GoalReach(pos, 3.8), { timeout: 30000 })
+  }
+  await clearPlant(S, pos)
+  const item = findItem(bot, itemName)
+  if (!item) throw new Error(`no ${itemName} to place`)
+  bot.handBusy = true
+  try {
+    await bot.equip(item, 'hand')
+    if (bot.heldItem?.name !== itemName) {
+      // stuck on the cursor or in the grid: closing hands it back
+      try { bot.closeWindow(bot.inventory) } catch {}
+      await sleep(200)
+      await resync(bot)
+      const again = findItem(bot, itemName)
+      if (!again) throw new Error(`${itemName} vanished while equipping`)
+      await bot.equip(again, 'hand')
+    }
+    await bot.lookAt(pos.offset(0.5, 0.5, 0.5), true)
+    const had = count(bot, itemName)
+    if (USABLE.test(ref.name)) { bot.setControlState('sneak', true); await sleep(150) }
+    try { await bot.placeBlock(ref, face) } catch (err) {
+      await sleep(300)
+      if (bot.blockAt(pos)?.name !== itemName) throw err
+    }
+    // The used-up item leaves our slot one server update later; until then a
+    // second placement would be made with a block we no longer have.
+    for (let i = 0; i < 20 && count(bot, itemName) >= had; i++) await sleep(50)
+    if (count(bot, itemName) >= had) await resync(bot)
+  } finally {
+    // wait for the server to see us stand up, or the next right-click (opening
+    // a furnace) is taken as a sneaking one and does nothing
+    if (USABLE.test(ref.name)) { bot.setControlState('sneak', false); await sleep(200) }
+    bot.handBusy = false
+  }
+  return bot.blockAt(pos)
+}
+
+// Does block p overlap our hitbox (0.6 wide, 1.8 tall)? The server refuses
+// to place a block there.
+function occupiedByMe(bot, p) {
+  const me = bot.entity.position
+  const w = 0.31
+  return p.x < me.x + w && p.x + 1 > me.x - w && p.z < me.z + w && p.z + 1 > me.z - w && p.y < me.y + 1.81 && p.y + 1 > me.y
+}
+
+// Place a block somewhere near us: an empty spot on solid ground.
+export async function placeNear(S, itemName, { avoid = [] } = {}) {
+  const bot = S.bot
+  if (bot.entity.isInWater) await S.escapeWater?.() // nothing can be placed while swimming
+  const me = bot.entity.position.floored()
+  const cands = []
+  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) for (let dy = -1; dy <= 1; dy++) {
+    const p = me.offset(dx, dy, dz)
+    if (occupiedByMe(bot, p) || avoid.some((a) => a.equals(p))) continue
+    if (Math.abs(dx) + Math.abs(dz) === 0) continue
+    const b = bot.blockAt(p)
+    if (!free(b) || !solid(bot.blockAt(p.offset(0, -1, 0)))) continue
+    if (liquidNear(bot, p, ['lava'])) continue
+    const d = eyeDist(bot, p)
+    if (d > 4.3) continue
+    cands.push({ p, d: Math.abs(d - 2) + (dy !== 0 ? 0.5 : 0) + (liquidNear(bot, p, ['water']) ? 3 : 0) })
+  }
+  cands.sort((a, b) => a.d - b.d)
+  let lastErr = null
+  for (const { p } of cands.slice(0, 6)) {
+    try { return await placeAt(S, itemName, p) } catch (err) {
+      if (err instanceof Abort) throw err
+      lastErr = err
+      // the server may have taken it even though the client gave up waiting
+      await sleep(300)
+      if (bot.blockAt(p)?.name === itemName) return bot.blockAt(p)
+      S.log('survival', `place ${itemName} at ${p} failed: ${err.message}; there: ${bot.blockAt(p)?.name}, still holding ${count(bot, itemName)}`)
+      if (!findItem(bot, itemName)) break
+    }
+  }
+  // No free spot (narrow tunnel): dig a niche into a side wall at foot level
+  // and place it there.
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+    const p = me.offset(dx, 0, dz)
+    const b = bot.blockAt(p)
+    if (!b || avoid.some((a) => a.equals(p)) || S.placed.some((a) => a.equals(p)) || !solid(bot.blockAt(p.offset(0, -1, 0)))) continue
+    if (!solid(b) || b.name.endsWith('_ore') || liquidNear(bot, p, ['lava', 'water']) || occupiedByMe(bot, p)) continue
+    if (bot.registry.blocksByName[b.name]?.diggable === false) continue
+    try {
+      bot.handBusy = true
+      try { await equipFor(S, b); await bot.dig(b, true) } finally { bot.handBusy = false }
+      return await placeAt(S, itemName, p)
+    } catch (err) { if (err instanceof Abort) throw err; lastErr = err }
+  }
+  throw new Error(`could not place ${itemName} nearby${lastErr ? ': ' + lastErr.message : ''}`)
+}
+
+// ---------- crafting ----------
+
+// Read the inventory back from the server.
+async function resync(bot) { await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)]) }
+
+async function craftOnce(S, recipe, table) {
+  const bot = S.bot
+  const resId = recipe.result.id
+  const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)
+  bot.handBusy = true
+  try {
+    // Start from a clean 2x2 grid and cursor: anything a past click left
+    // there would spoil this recipe (the server returns it on close).
+    if (!table) { try { bot.closeWindow(bot.inventory) } catch {} }
+    await bot.craft(recipe, 1, table ?? null)
+    // After a table craft too: the client's slots lag behind once the table
+    // closes, and the next equip would then click the wrong ones.
+    await resync(bot)
+  } catch (err) {
+    // A failed 2x2 craft leaves items in the grid or on the cursor; closing
+    // the inventory makes the server hand them back.
+    try { bot.closeWindow(bot.inventory) } catch {}
+    await sleep(300)
+    await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+    throw err
+  } finally {
+    bot.handBusy = false
+  }
+  const end = Date.now() + 1500
+  while (Date.now() < end) {
+    if (count(bot, (n) => bot.registry.itemsByName[n]?.id === resId) > before) return true
+    await sleep(100)
+  }
+  await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+  return count(bot, (n) => bot.registry.itemsByName[n]?.id === resId) > before
+}
+
+function nameOf(bot, id) { return bot.registry.items[id]?.name }
+
+// Score how easily we could produce `need` of item `id` from the inventory
+// (one level of lookahead through its recipes).
+function availability(bot, id, need) {
+  const have = count(bot, nameOf(bot, id))
+  if (have >= need) return 1
+  let best = have / need
+  for (const r of bot.recipesAll(id, null, true)) {
+    const per = r.result.count
+    let m = Infinity
+    for (const d of r.delta) {
+      if (d.count >= 0) continue
+      m = Math.min(m, count(bot, nameOf(bot, d.id)) / -d.count)
+    }
+    best = Math.max(best, Math.min(1, (have + Math.floor(m) * per) / need))
+  }
+  return best
+}
+
+// Make sure we hold at least `n` of `name`, crafting it (and any craftable
+// intermediates like planks and sticks) as needed. Throws "need X" when a raw
+// material is missing.
+export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
+  const bot = S.bot
+  check(S)
+  if (count(bot, name) >= n) return
+  const item = bot.registry.itemsByName[name]
+  if (!item) throw new Error(`unknown item ${name}`)
+  if (depth > 4 || stack.includes(name)) throw new Error(`need ${n - count(bot, name)} ${name}`)
+  const recipes = bot.recipesAll(item.id, null, true)
+  if (!recipes.length) throw new Error(`need ${n - count(bot, name)} ${name} (not craftable)`)
+  // Prefer the recipe variant whose ingredients we already have.
+  const scored = recipes.map((r) => {
+    const times = Math.ceil((n - count(bot, name)) / r.result.count)
+    let score = 0
+    const ings = []
+    for (const d of r.delta) {
+      if (d.count >= 0) continue
+      ings.push({ id: d.id, need: -d.count * times })
+    }
+    for (const g of ings) score += availability(bot, g.id, g.need)
+    return { r, score: score / Math.max(1, ings.length), ings }
+  }).sort((a, b) => b.score - a.score)
+  let lastErr = null
+  for (const { r, ings } of scored.slice(0, 3)) {
+    try {
+      // table first: making it can eat the planks this recipe needs
+      let table = null
+      if (r.requiresTable) table = await getTable(S, [...stack, name])
+      for (const g of ings) await ensureItem(S, nameOf(bot, g.id), g.need, depth + 1, [...stack, name])
+      let guard = 0
+      while (count(bot, name) < n) {
+        check(S)
+        if (++guard > 64) throw new Error(`craft loop for ${name}`)
+        const ok = await craftOnce(S, r, table).catch((e) => { S.log('survival', `craft ${name}: ${e.message}`); return false })
+        if (!ok) {
+          // the recipe may have become unavailable (an ingredient went short)
+          const missing = r.delta.filter((d) => d.count < 0 && count(bot, nameOf(bot, d.id)) < -d.count)
+          if (missing.length) {
+            for (const d of missing) await ensureItem(S, nameOf(bot, d.id), -d.count, depth + 1, [...stack, name])
+            if (r.requiresTable) table = await getTable(S, [...stack, name])
+          } else if (guard > 6) throw new Error(`crafting ${name} keeps failing`)
+        }
+      }
+      S.log('survival', `crafted ${name} (now ${count(bot, name)})`)
+      return
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      lastErr ??= err // keep the error of the best-scored recipe
+      S.log('survival', `craft ${name} variant failed: ${err.message}`)
+    }
+  }
+  throw lastErr ?? new Error(`cannot craft ${name}`)
+}
+
+// A crafting table within reach: an existing one nearby, or one we place.
+export async function getTable(S, stack = []) {
+  const bot = S.bot
+  const id = bot.registry.blocksByName.crafting_table.id
+  let t = bot.findBlock({ matching: id, maxDistance: 20 })
+  if (!t) {
+    if (!has(bot, 'crafting_table')) await ensureItem(S, 'crafting_table', 1, 1, stack)
+    t = await placeNear(S, 'crafting_table')
+    S.placed.push(t.position)
+    S.log('survival', `placed crafting table at ${t.position}`)
+  }
+  if (eyeDist(bot, t.position) > 4) await goto(S, new GoalReach(t.position, 3.5), { timeout: 30000 })
+  return bot.blockAt(t.position)
+}
+
+// Break back the tables/furnaces we placed (keeps wood and cobble).
+export async function pickUpPlaced(S, name) {
+  const bot = S.bot
+  for (const p of [...S.placed]) {
+    const b = bot.blockAt(p)
+    if (!b || b.name !== name || b.position.distanceTo(bot.entity.position) > 12) continue
+    if (name === 'furnace' && !bestTool(bot, 'pickaxe')) continue
+    try {
+      // temporarily allow breaking it
+      await digPlaced(S, b)
+      await collectDrops(S, p, 4, 4000)
+      S.placed = S.placed.filter((q) => !q.equals(p))
+    } catch (err) { if (err instanceof Abort) throw err }
+  }
+}
+
+async function digPlaced(S, b) {
+  const bot = S.bot
+  if (eyeDist(bot, b.position) > 4.3) await goto(S, new GoalReach(b.position, 3.8), { timeout: 20000 })
+  bot.handBusy = true
+  try {
+    await equipFor(S, b)
+    await bot.dig(bot.blockAt(b.position), true)
+  } finally { bot.handBusy = false }
+}
+
+// ---------- smelting ----------
+
+export const SMELTS = {
+  iron_ingot: ['raw_iron', 'iron_ore', 'deepslate_iron_ore'],
+  gold_ingot: ['raw_gold', 'gold_ore', 'deepslate_gold_ore'],
+  copper_ingot: ['raw_copper'],
+  charcoal: ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log', 'pale_oak_log'],
+  stone: ['cobblestone'],
+  smooth_stone: ['stone'],
+  glass: ['sand'],
+  cooked_beef: ['beef'], cooked_porkchop: ['porkchop'], cooked_mutton: ['mutton'], cooked_chicken: ['chicken'],
+  cooked_cod: ['cod'], cooked_salmon: ['salmon'], cooked_rabbit: ['rabbit'], baked_potato: ['potato'],
+}
+const FUEL = [['coal_block', 80], ['coal', 8], ['charcoal', 8], ['blaze_rod', 12], ['_planks', 1.5], ['_log', 1.5], ['stick', 0.5]]
+export function fuelValue(name) {
+  for (const [k, v] of FUEL) if (name === k || (k.startsWith('_') && name.endsWith(k))) return v
+  return 0
+}
+export function fuelAvailable(bot, exclude = []) {
+  let v = 0
+  for (const it of bot.inventory.items()) if (!exclude.includes(it.name)) v += fuelValue(it.name) * it.count
+  return v
+}
+
+// Load `n` of input item `input` into up to `maxFurnaces` furnaces (placing
+// new ones from cobblestone when it can) and return a job; does not wait.
+export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4 } = {}) {
+  const bot = S.bot
+  n = Math.min(n, count(bot, input))
+  if (n <= 0) throw new Error(`no ${input} to smelt`)
+  const want = Math.max(1, Math.min(maxFurnaces, Math.ceil(n / 8)))
+  const fid = bot.registry.blocksByName.furnace.id
+  let furnaces = bot.findBlocks({ matching: fid, maxDistance: 12, count: want }).map((p) => bot.blockAt(p))
+  while (furnaces.length < want) {
+    if (!has(bot, 'furnace')) {
+      if (cobbleCount(bot) < 8 && furnaces.length) break
+      await ensureItem(S, 'furnace', 1) // throws "need cobblestone" when short
+    }
+    const f = await placeNear(S, 'furnace', { avoid: furnaces.map((x) => x.position) })
+    S.placed.push(f.position)
+    furnaces.push(f)
+  }
+  // Fuel: prefer explicit, then coal/charcoal, then planks (convert logs).
+  const perFurnace = Math.ceil(n / furnaces.length)
+  const needFuel = n
+  if (fuelAvailable(bot, [input]) < needFuel && count(bot, isLog) > 0 && input !== 'oak_log') {
+    // logs -> planks gives 4x more smelting
+    const logs = count(bot, isLog)
+    const toConvert = Math.min(logs, Math.ceil((needFuel - fuelAvailable(bot, [input])) / 4.5))
+    for (let i = 0; i < toConvert; i++) {
+      const log = findItem(bot, isLog)
+      const planks = log.name.replace(/_(log|wood|stem|hyphae)$/, '_planks').replace(/^stripped_/, '')
+      await ensureItem(S, planks, count(bot, planks) + 4)
+    }
+  }
+  if (fuelAvailable(bot, [input]) < needFuel) throw new Error(`need fuel: have ${fuelAvailable(bot, [input])}, need ${needFuel}`)
+  const inputId = bot.registry.itemsByName[input].id
+  const outName = Object.entries(SMELTS).find(([, ins]) => ins.includes(input))?.[0]
+  const outBefore = outName ? count(bot, outName) : 0
+  let left = n
+  for (const f of furnaces) {
+    if (left <= 0) break
+    const k = Math.min(perFurnace, left)
+    await withFurnace(S, f, async (fw) => {
+      await loadFuel(S, fw, k, input, fuel)
+      await fw.putInput(inputId, null, k)
+    })
+    left -= k
+  }
+  S.log('survival', `smelting ${n} ${input} in ${furnaces.length} furnace(s)`)
+  return { input, n, outName, outBefore, perFurnace, furnaces: furnaces.map((f) => f.position), fuel, started: Date.now() }
+}
+
+// Smelt and wait for it (smeltStart + smeltFinish).
+export async function smelt(S, input, n, opts = {}) {
+  return smeltFinish(S, await smeltStart(S, input, n, opts))
+}
+
+// Collect a smelt job's output, waiting until every furnace is empty.
+export async function smeltFinish(S, job) {
+  const bot = S.bot
+  const deadline = Date.now() + job.perFurnace * 10000 + 60000
+  const ready = job.started + job.perFurnace * 10000
+  if (Date.now() < ready) await sleep(Math.min(ready - Date.now(), job.perFurnace * 10000))
+  let got = 0
+  while (Date.now() < deadline) {
+    check(S)
+    let remaining = 0
+    for (const pos of job.furnaces) {
+      const f = bot.blockAt(pos)
+      if (!f || f.name !== 'furnace') continue
+      await withFurnace(S, f, async (fw) => {
+        const out = fw.outputItem()
+        if (out) { got += out.count; await fw.takeOutput() }
+        const left = fw.inputItem()?.count ?? 0
+        remaining += left
+        // out of fuel with input left: top it up
+        if (left && !fw.fuelItem() && !(fw.fuel > 0)) await loadFuel(S, fw, left, job.input, job.fuel)
+      })
+    }
+    if (remaining === 0) break
+    await sleep(Math.min(remaining * 10000 / job.furnaces.length + 500, 10000))
+  }
+  await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+  S.log('survival', `smelted ${got} ${job.outName ?? job.input}`)
+  return { got, furnaces: job.furnaces }
+}
+
+async function loadFuel(S, fw, items, input, fuel) {
+  const bot = S.bot
+  let need = items - fuelInFurnace(fw)
+  const order = fuel ? [fuel] : ['coal', 'charcoal', 'coal_block', 'blaze_rod']
+  for (const fname of [...order, ...bot.inventory.items().map((i) => i.name).filter((x) => isPlanks(x) || isLog(x)), 'stick']) {
+    if (need <= 0) break
+    if (fname === input) continue
+    const v = fuelValue(fname)
+    const it = findItem(bot, fname)
+    if (!v || !it) continue
+    const cur = fw.fuelItem()
+    if (cur && cur.name !== fname) continue
+    const c = Math.min(it.count, Math.ceil(need / v), 64 - (cur?.count ?? 0))
+    if (c <= 0) continue
+    await fw.putFuel(it.type, null, c)
+    need -= c * v
+  }
+}
+
+function fuelInFurnace(fw) {
+  const f = fw.fuelItem()
+  return f ? fuelValue(f.name) * f.count : 0
+}
+
+async function withFurnace(S, block, fn) {
+  const bot = S.bot
+  const far = eyeDist(bot, block.position)
+  // Climbing back to a furnace 35 blocks up takes well over 30 s: scale with
+  // the distance, or every retry starts over.
+  if (far > 4) await goto(S, new GoalReach(block.position, 3.5), { timeout: 30000 + far * 3000 })
+  bot.handBusy = true
+  let fw
+  try {
+    fw = await Promise.race([bot.openFurnace(bot.blockAt(block.position)), sleep(5000).then(() => { throw new Error(`furnace at ${block.position} did not open (from ${bot.entity.position.floored()}, sees ${bot.blockAt(block.position)?.name}, window ${bot.currentWindow?.type ?? 'none'})`) })])
+    await fn(fw)
+  } finally {
+    try { fw?.close() } catch {}
+    bot.handBusy = false
+  }
+}
+
+export { goals, Vec3 }

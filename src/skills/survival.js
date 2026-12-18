@@ -1,0 +1,509 @@
+// Survival progression skills: craft, smelt, gather wood, mine, tool and
+// armour tiers, and the full "progress" chain from an empty inventory to iron
+// (or diamond) gear, plus sleep/shelter for the night.
+//
+// Every long action runs as a task (bot.actions.startTask) and reports
+// through events; helpers live in src/lib/survival/.
+
+import {
+  Abort, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
+  ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, goals, Vec3,
+} from '../lib/survival/core.js'
+import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, sleepInBed, isNight, exposed, escapeWater } from '../lib/survival/gather.js'
+import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
+
+const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
+const ARMOR = { helmet: ['head', 5], chestplate: ['torso', 8], leggings: ['legs', 7], boots: ['feet', 4] }
+const PREFIX = { wood: 'wooden', wooden: 'wooden', stone: 'stone', iron: 'iron', diamond: 'diamond' }
+
+export async function install(bot, log) {
+  const S = { bot, log, task: null, bad: new Set(), placed: [] }
+  bot.survival = S
+  S.escapeWater = () => escapeWater(S) // core.js cannot import gather.js
+
+  // minecraft-data 1.21.11 gives ores the material "incorrect_for_wooden_tool"
+  // (etc.), which has no tool speed, so mineflayer waits 4x too long to dig
+  // them with a pickaxe (22 s instead of 1.1 s when not on the ground). They
+  // are pickaxe blocks. Also survive digTime throwing on enchanted tools
+  // (mineflayer #3717 / prismarine-item#147) by ignoring the enchantments.
+  if (!bot._survivalDigPatch) {
+    bot._survivalDigPatch = true
+    const orig = bot.digTime
+    bot.digTime = (block) => {
+      const m = block?.material
+      const fix = typeof m === 'string' && m.startsWith('incorrect_for_')
+      if (fix) block.material = 'mineable/pickaxe'
+      try {
+        return orig(block)
+      } catch (err) {
+        return block.digTime(bot.heldItem?.type ?? null, false, false, !bot.entity.onGround, [], [])
+      } finally {
+        if (fix) block.material = m
+      }
+    }
+  }
+
+  // Run fn as the bot's current task; returns immediately.
+  const task = (name, fn) => bot.actions.startTask(name, async (t) => {
+    // A stopped task only notices at its next check(S). S.task must stay the
+    // old (aborted) one until it has really ended, or it would carry on as a
+    // zombie and fight the new task over the pathfinder.
+    const before = S.running
+    let ended
+    S.running = new Promise((resolve) => { ended = resolve })
+    if (before) await Promise.race([before, sleep(15000)])
+    if (t.aborted) { ended(); return 'aborted' }
+    S.task = t
+    const prevMoves = bot.pathfinder.movements
+    const prevThink = bot.pathfinder.thinkTimeout
+    // The pathfinder digs with the best pickaxe; on long tunnels that wears
+    // out the iron one we need for diamonds. Stone pickaxe for plain stone.
+    const prevBest = bot.pathfinder.bestHarvestTool
+    bot.pathfinder.bestHarvestTool = (block) => plainStoneTool(bot, block, prevBest.call(bot.pathfinder, block))
+    try {
+      const r = await fn()
+      return typeof r === 'string' ? r : JSON.stringify(r)
+    } catch (err) {
+      if (err instanceof Abort) return 'aborted'
+      throw err
+    } finally {
+      bot.handBusy = false
+      // our digging, no-parkour movements must not leak into other skills
+      if (prevMoves && S.task === t) bot.pathfinder.setMovements(prevMoves)
+      bot.pathfinder.thinkTimeout = prevThink
+      bot.pathfinder.bestHarvestTool = prevBest
+      for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) bot.setControlState(c, false)
+      ended()
+    }
+  })
+
+  const R = (name, desc, fn) => bot.actions.register(name, desc, fn)
+
+  R('craft', 'Craft an item; crafts planks/sticks/table as needed and places or finds a crafting table. args: {item, count?=1}',
+    ({ item, count: n = 1 }) => task(`craft ${n} ${item}`, async () => {
+      const want = count(bot, item) + Number(n)
+      await ensureItem(S, item, want)
+      return { item, have: count(bot, item) }
+    }))
+
+  R('smelt', 'Smelt items in a furnace (places/finds one, up to 4 in parallel). args: {item: output like iron_ingot or input like raw_iron, count?=all, fuel?}',
+    ({ item, count: n, fuel }) => task(`smelt ${item}`, async () => {
+      const input = SMELTS[item] ? SMELTS[item].find((i) => has(bot, i)) : item
+      if (!input || !has(bot, input)) throw new Error(`nothing to smelt into ${item}`)
+      const k = n ? Number(n) : count(bot, input)
+      if (fuelAvailable(bot, [input]) < k) await ensureFuel(k, input)
+      let r
+      await attempt('smelt', async () => { r = await smelt(S, input, Math.min(k, count(bot, input)), { fuel }) }, 3) // short of cobble or wood: gathers it
+      await pickUpPlaced(S, 'furnace')
+      return r
+    }))
+
+  R('gather_wood', 'Chop trees until we hold `count` more logs; walks and searches when none are near. args: {count?=8}',
+    ({ count: n = 8 }) => task(`gather_wood ${n}`, async () => ({ logs: await gatherWood(S, Number(n)) })))
+
+  R('mine', 'Mine a block or ore (iron, coal, diamond, stone, ... or a block name). Uses a safe staircase to the best Y level, never digs straight down. args: {block, count?=1}',
+    ({ block, count: n = 1 }) => task(`mine ${n} ${block}`, async () => {
+      const kind = block.replace(/^(deepslate_)?(\w+)_ore$/, '$2')
+      return { got: await mine(S, kind, Number(n)) }
+    }))
+
+  R('get_tools', 'Get a full tool set (pickaxe, axe, shovel, sword) of a tier, doing the whole chain. args: {tier: wood|stone|iron|diamond}',
+    ({ tier = 'stone' }) => task(`get_tools ${tier}`, () => getTools(tier)))
+
+  R('get_armor', 'Get and wear a full armour set. args: {tier: iron|diamond}',
+    ({ tier = 'iron' }) => task(`get_armor ${tier}`, () => getArmor(tier)))
+
+  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"}',
+    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => progress(goal)))
+
+  R('sleep', 'If it is night: find, place or craft a bed and sleep. args: {force?, maxMs?}',
+    ({ force = false, maxMs }) => task('sleep', () => sleepInBed(S, { force, maxMs: maxMs ? Number(maxMs) : undefined })))
+
+  R('shelter', 'If it is night: seal ourselves in a 1x2 box of dirt/cobble and wait for morning. args: {force?, waitMs?, leave?=true}',
+    ({ force = false, waitMs, leave = true }) => task('shelter', () => shelter(S, { force, leave, maxWaitMs: waitMs ? Number(waitMs) : undefined })))
+
+  R('place_block', 'Place a block from the inventory. args: {item, x, y, z}',
+    ({ item, x, y, z }) => task(`place ${item}`, async () => {
+      const b = await placeAt(S, item, new Vec3(+x, +y, +z))
+      return { placed: b?.name, at: b?.position }
+    }))
+
+  R('mine_for', 'Mine a specific ore at its best Y level (wiki values): diamond, iron, gold, redstone, lapis, coal, ancient_debris (Nether). Follows veins, prefers ore exposed in caves, strip-mines when none is in sight, lights the tunnel, gets the right pickaxe first, keeps a trail back. Ores within range blocks are known from the chunk data, even behind stone; a small range (5) makes it tunnel like a player who cannot see them. args: {ore, count?=1, back?=false, range?=32}',
+    ({ ore, count: n = 1, back = false, range = 32 }) => task(`mine_for ${n} ${ore}`, () => mineFor(ore, Number(n), { back, range: Number(range) })))
+
+  R('grind', 'Repeat a gather loop until we hold `count` of an item; plans the chain (mine ore, get fuel, smelt in batches). item: iron_ingot, gold_ingot, log/planks, cobblestone/stone, coal, diamond, redstone, lapis_lazuli, food, cooked meat, or anything craftable. args: {item, count}',
+    ({ item, count: n = 16 }) => task(`grind ${n} ${item}`, () => grind(item, Number(n))))
+
+  R('go_back', 'Walk back along the trail recorded while mining (to where mine_for started).',
+    () => task('go_back', () => goBack(S)))
+
+  // ---------- chains ----------
+
+  async function mineFor(ore, n, { back = false, range = 32 } = {}) {
+    const kind = ORE_ALIASES[ore] ?? ore.replace(/^(deepslate_)?(\w+)_ore$/, '$2')
+    const info = ORE_INFO[kind]
+    if (!info) throw new Error(`unknown ore ${ore}; known: ${Object.keys(ORE_INFO).join(', ')}`)
+    const inNether = /nether/.test(bot.game.dimension)
+    if (info.nether && !inNether) throw new Error(`${kind} only generates in the Nether`)
+    await attempt(`pickaxe for ${kind}`, async () => {
+      await ensurePickaxe(S, info.tier).catch((err) => { if (err instanceof Abort) throw err })
+      await ensurePickTier(info.tier)
+    })
+    await attempt('mining kit', () => miningKit())
+    S.trail = [bot.entity.position.floored()]
+    const t0 = Date.now()
+    const before = count(bot, info.drop)
+    S.lightTunnels = true
+    try {
+      await attempt(`mine_for ${kind}`, async () => {
+        const left = n - (count(bot, info.drop) - before)
+        // it may have broken since the last try; craft from what we carry
+        // (diamonds included) before going out for wood and iron
+        await ensurePickaxe(S, info.tier).catch((err) => { if (err instanceof Abort) throw err })
+        await ensurePickTier(info.tier)
+        if (left > 0) await mine(S, kind, left, { y: info.bestY, maxDist: range, maxMs: 30 * 60000, side: kind === 'coal' ? null : coalSide })
+      }, 6)
+    } finally { S.lightTunnels = false }
+    const res = { got: count(bot, info.drop) - before, item: info.drop, y: Math.floor(bot.entity.position.y), ms: Date.now() - t0 }
+    if (back) res.back = await goBack(S)
+    return res
+  }
+
+  // Before a long dig: wood for sticks and tables, and two spare stone
+  // pickaxes for tunnelling, so a worn-out pickaxe deep underground is
+  // replaced on the spot (no anvil: tools are crafted fresh, not repaired).
+  async function miningKit() {
+    // already underground: never trek back up for wood, use what we carry
+    if (!exposed(bot)) {
+      if (count(bot, 'stone_pickaxe') < 2 && cobbleCount(bot) >= 3 && plankEquiv(bot) + count(bot, 'stick') >= 2) {
+        try { await ensureItem(S, 'stone_pickaxe', 2); await pickUpPlaced(S, 'crafting_table') } catch (err) { if (err instanceof Abort) throw err }
+      }
+      return
+    }
+    if (count(bot, 'stick') < 8 && plankEquiv(bot) < 12) await ensureWood(12)
+    if (count(bot, 'stone_pickaxe') < 2) {
+      if (cobbleCount(bot) < 6) await mine(S, 'stone', 6 - cobbleCount(bot))
+      await ensureItem(S, 'stone_pickaxe', 2)
+    }
+    await ensureItem(S, 'stick', 8)
+    await pickUpPlaced(S, 'crafting_table')
+    // coal for torches if some is close (best effort)
+    if (!count(bot, 'coal')) { try { await mine(S, 'coal', 2, { maxDist: 24, maxMs: 60000, descend: false }) } catch (err) { if (err instanceof Abort) throw err } }
+    if (!has(bot, 'crafting_table')) await ensureItem(S, 'crafting_table', 1)
+  }
+
+  // Repeat a gather loop until we hold n of item.
+  async function grind(item, n) {
+    item = { stone: 'cobblestone', wood: 'log', logs: 'log', iron: 'iron_ingot', gold: 'gold_ingot', diamonds: 'diamond', lapis: 'lapis_lazuli' }[item] ?? item
+    const t0 = Date.now()
+    const have = () => (item === 'food' ? foodCount(bot) : item === 'log' ? count(bot, isLog) : item === 'planks' ? count(bot, isPlanks) : item === 'cobblestone' ? cobbleCount(bot) : count(bot, item))
+    let rounds = 0
+    S.trail = [bot.entity.position.floored()]
+    const mining = !['log', 'planks', 'food'].includes(item)
+    if (mining && have() < n) await attempt('mining kit', () => miningKit())
+    while (have() < n) {
+      check(S)
+      if (++rounds > 40) throw new Error(`grind ${item}: gave up at ${have()}/${n}`)
+      const short = n - have()
+      await attempt(`grind ${item}`, async () => {
+        await toolUpkeep(S)
+        if (item === 'log') return gatherWood(S, short)
+        if (item === 'planks') {
+          await ensureWood(n + 1)
+          while (have() < n) {
+            const l = findItem(bot, isLog)
+            if (!l) return
+            const planks = l.name.replace(/^stripped_/, '').replace(/_(log|wood|stem|hyphae)$/, '_planks')
+            await ensureItem(S, planks, count(bot, planks) + 4)
+          }
+          return
+        }
+        if (item === 'cobblestone') { await ensurePickTier(0); return mine(S, 'stone', short) }
+        if (item === 'food') {
+          await harvestCrops(S)
+          if (have() < n && !(await hunt(S, undefined, 48))) await explore(S, 32)
+          return
+        }
+        if (item === 'iron_ingot' || item === 'gold_ingot') return ingots(item, short)
+        const ore = Object.entries(ORE_INFO).find(([, v]) => v.drop === item)?.[0]
+        if (ore) return mineFor(ore, short)
+        const input = SMELTS[item]?.[0]
+        if (input) {
+          if (count(bot, input) < short) {
+            if (['beef', 'porkchop', 'mutton', 'chicken', 'rabbit'].includes(input)) { if (!(await hunt(S, undefined, 48))) await explore(S, 32); if (!count(bot, input)) return }
+            else await grind(input, short)
+          }
+          const k = Math.min(short, count(bot, input))
+          await ensureFuel(k, input)
+          await smelt(S, input, k)
+          return pickUpPlaced(S, 'furnace')
+        }
+        return ensureItem(S, item, n)
+      })
+    }
+    return { item, have: have(), rounds, ms: Date.now() - t0 }
+  }
+
+  // Ingots in batches: mine up to 16 raw, smelt them in parallel furnaces
+  // while the next batch is mined, then collect.
+  async function ingots(item, short) {
+    const raw = item === 'iron_ingot' ? 'raw_iron' : 'raw_gold'
+    const kind = item === 'iron_ingot' ? 'iron' : 'gold'
+    await ensurePickTier(ORE_INFO[kind].tier)
+    if (S.ingotJob) {
+      const r = await smeltFinish(S, S.ingotJob)
+      S.ingotJob = null
+      await pickUpPlaced(S, 'furnace')
+      log('survival', `grind: batch done, +${r.got} ${item}`)
+      return
+    }
+    const want = Math.max(0, short - count(bot, raw))
+    let mineErr = null
+    if (want > 0) {
+      try { await mine(S, kind, Math.min(want, 24), { y: ORE_INFO[kind].bestY, side: coalSide, maxMs: 12 * 60000 }) } catch (err) { if (err instanceof Abort) throw err; mineErr = err }
+    }
+    const k = Math.min(short, count(bot, raw))
+    if (!k) { if (mineErr) throw mineErr; return }
+    if (mineErr) log('survival', `grind: ${mineErr.message}; smelting the ${k} we have first`)
+    await ensureFuel(k, raw)
+    if (cobbleCount(bot) < 8 * Math.min(3, Math.ceil(k / 8)) && !has(bot, 'furnace')) await mine(S, 'stone', 8)
+    S.ingotJob = await smeltStart(S, raw, k, { fuel: count(bot, 'coal') >= Math.ceil(k / 8) ? 'coal' : undefined, maxFurnaces: 3 })
+    // more to do: mine the next batch while this one cooks
+    if (short - k > 0) await mine(S, kind, Math.min(short - k, 24), { y: ORE_INFO[kind].bestY, side: coalSide, maxMs: 12 * 60000 }).catch((err) => { if (err instanceof Abort) throw err; log('survival', `grind: next batch: ${err.message}`) })
+    const r = await smeltFinish(S, S.ingotJob)
+    S.ingotJob = null
+    await pickUpPlaced(S, 'furnace')
+    log('survival', `grind: batch done, +${r.got} ${item}`)
+  }
+
+  async function ensureWood(planks) {
+    if (plankEquiv(bot) >= planks) return
+    await nightGuard()
+    await gatherWood(S, Math.ceil((planks - plankEquiv(bot)) / 4))
+  }
+
+  async function ensureFuel(items, input = 'raw_iron') {
+    if (fuelAvailable(bot, [input]) >= items) return
+    const coalNeed = Math.ceil((items - fuelAvailable(bot, [input])) / 8)
+    try { await mine(S, 'coal', coalNeed, { maxDist: 24, maxMs: 90000 }) } catch (err) {
+      if (err instanceof Abort) throw err
+      log('survival', `no coal (${err.message}); using wood for fuel`)
+    }
+    if (fuelAvailable(bot, [input]) >= items) return
+    await gatherWood(S, Math.ceil((items - fuelAvailable(bot, [input])) / 6) + 1)
+  }
+
+  async function ensureIngots(n, mineOpts = {}) {
+    const short = n - count(bot, 'iron_ingot')
+    if (short <= 0) return
+    const raw = count(bot, 'raw_iron')
+    if (raw < short) await mine(S, 'iron', short - raw, { side: coalSide, ...mineOpts })
+    const toSmelt = count(bot, 'raw_iron')
+    await ensureFuel(toSmelt)
+    await smelt(S, 'raw_iron', toSmelt)
+    await pickUpPlaced(S, 'furnace')
+  }
+
+  // While mining iron, grab coal that is right next to the path.
+  async function coalSide() {
+    const needCoal = Math.ceil(count(bot, 'raw_iron') / 8) + 1
+    if (count(bot, 'coal') >= needCoal) return
+    const ids = ['coal_ore', 'deepslate_coal_ore'].map((n) => bot.registry.blocksByName[n].id)
+    const p = bot.findBlock({ matching: ids, maxDistance: 6 })
+    if (p) { try { await mine(S, 'coal', 1, { maxDist: 6, maxMs: 30000, descend: false }) } catch (err) { if (err instanceof Abort) throw err } }
+  }
+
+  async function ensureMaterial(prefix, n) {
+    if (prefix === 'wooden') return ensureWood(n + 2)
+    if (prefix === 'stone') { if (cobbleCount(bot) < n) await mine(S, 'stone', n - cobbleCount(bot)); return }
+    if (prefix === 'iron') return ensureIngots(n)
+    if (prefix === 'diamond') { if (count(bot, 'diamond') < n) await mine(S, 'diamond', n - count(bot, 'diamond'), { maxMs: 15 * 60000 }); return }
+  }
+
+  async function ensurePickTier(tier) {
+    // tier: 0 wood, 1 stone, 2 iron, 3 diamond
+    const p = bestTool(bot, 'pickaxe')
+    if (p && tierOf(p.name) >= tier) return
+    if (tier >= 1) await ensurePickTier(tier - 1)
+    const prefix = ['wooden', 'stone', 'iron', 'diamond'][tier]
+    await ensureWood(8)
+    await ensureMaterial(prefix, 3)
+    await ensureItem(S, `${prefix}_pickaxe`, 1)
+  }
+
+  async function getTools(tier) {
+    const prefix = PREFIX[tier]
+    if (!prefix) throw new Error(`unknown tier ${tier}`)
+    const t = ['wooden', 'stone', 'iron', 'diamond'].indexOf(prefix)
+    if (t > 0) await ensurePickTier(t - 1)
+    const missing = Object.keys(TOOL_KINDS).filter((k) => !has(bot, `${prefix}_${k}`))
+    const mat = missing.reduce((s, k) => s + TOOL_KINDS[k], 0)
+    await ensureWood(8 + (prefix === 'wooden' ? mat : 0))
+    if (prefix !== 'wooden') {
+      const have = prefix === 'stone' ? cobbleCount(bot) : count(bot, prefix === 'iron' ? 'iron_ingot' : 'diamond')
+      if (have < mat) await ensureMaterial(prefix, mat)
+    }
+    for (const k of ['pickaxe', 'sword', 'axe', 'shovel']) await ensureItem(S, `${prefix}_${k}`, 1)
+    await pickUpPlaced(S, 'crafting_table')
+    return { tools: Object.keys(TOOL_KINDS).map((k) => `${prefix}_${k}`).filter((n) => has(bot, n)) }
+  }
+
+  async function getArmor(tier) {
+    const prefix = PREFIX[tier]
+    if (!['iron', 'diamond'].includes(prefix)) throw new Error('tier must be iron or diamond')
+    await ensurePickTier(prefix === 'iron' ? 1 : 2)
+    const missing = Object.keys(ARMOR).filter((k) => !has(bot, `${prefix}_${k}`))
+    const mat = missing.reduce((s, k) => s + ARMOR[k][1], 0)
+    await ensureMaterial(prefix, mat)
+    for (const k of Object.keys(ARMOR)) await ensureItem(S, `${prefix}_${k}`, 1)
+    await wearArmor()
+    return { worn: [5, 6, 7, 8].map((s) => bot.inventory.slots[s]?.name ?? null) }
+  }
+
+  async function wearArmor() {
+    for (const [k, [dest]] of Object.entries(ARMOR)) {
+      const slot = { head: 5, torso: 6, legs: 7, feet: 8 }[dest]
+      const cur = bot.inventory.slots[slot]
+      const best = bot.inventory.items().filter((i) => i.name.endsWith('_' + k)).sort((a, b) => tierOf(b.name) - tierOf(a.name))[0]
+      if (best && (!cur || tierOf(cur.name) < tierOf(best.name))) {
+        bot.handBusy = true
+        try { await bot.equip(best, dest) } catch (err) { log('survival', `equip ${best.name}: ${err.message}`) } finally { bot.handBusy = false }
+      }
+    }
+    const shield = findItem(bot, 'shield')
+    const off = bot.inventory.slots[45]
+    if (shield && !off) {
+      bot.handBusy = true
+      try { await bot.equip(shield, 'off-hand') } catch {} finally { bot.handBusy = false }
+    }
+  }
+
+  // Before surface work at night: sleep if we can, otherwise hide.
+  async function nightGuard() {
+    if (!isNight(bot) || !exposed(bot)) return
+    log('survival', 'night on the surface')
+    try { await sleepInBed(S); return } catch (err) { if (err instanceof Abort) throw err; log('survival', `no bed: ${err.message}`) }
+    await shelter(S)
+  }
+
+  async function foodGuard() {
+    if (bot.food > 12 || foodCount(bot) > 0) return
+    try { await hunt(S, undefined, 24) } catch (err) { if (err instanceof Abort) throw err }
+  }
+
+  // Run a phase; on failure, try to fix the cause or move, then retry.
+  async function attempt(name, fn, tries = 4) {
+    let lastErr
+    for (let i = 0; i < tries; i++) {
+      check(S)
+      try {
+        await foodGuard()
+        await fn()
+        return
+      } catch (err) {
+        if (err instanceof Abort) throw err
+        lastErr = err
+        log('survival', `${name} failed (try ${i + 1}): ${err.message}`)
+        bot.pathfinder.setGoal(null)
+        const m = String(err.message)
+        try {
+          if (/need \d+ \w+_(planks|log)|need \d+ stick|crafting_table/.test(m)) await gatherWood(S, 3)
+          else if (/need a pickaxe/.test(m) && !bestTool(bot, 'pickaxe')) {
+            // no pickaxe left: without wood, walk back up our trail and chop some
+            if (plankEquiv(bot) < 5) {
+              if (!exposed(bot) && S.trail?.length) await goBack(S).catch((e) => { if (e instanceof Abort) throw e })
+              await gatherWood(S, 3)
+            }
+            await ensurePickaxe(S, 0)
+          } else if (/need \d+ (cobblestone|cobbled_deepslate|blackstone)|need a pickaxe/.test(m)) await mine(S, 'stone', 8)
+          else if (/stuck|goto failed|path|cannot clear|liquid|no luck|failures/.test(m)) {
+            S.stairDir = null
+            S.stripDir = null
+            if (exposed(bot)) await explore(S, 24)
+            else await relocate(S, 24)
+          }
+        } catch (e2) { if (e2 instanceof Abort) throw e2; log('survival', `recovery failed: ${e2.message}`) }
+        await sleep(300)
+      }
+    }
+    throw new Error(`${name}: ${lastErr?.message}`)
+  }
+
+  const IRON_COST = {
+    iron_pickaxe: 3, iron_sword: 2, iron_axe: 3, iron_shovel: 1,
+    iron_helmet: 5, iron_chestplate: 8, iron_leggings: 7, iron_boots: 4, bucket: 3, shield: 1,
+  }
+
+  async function progress(goal) {
+    const t0 = Date.now()
+    const age0 = Number(bot.time.age)
+    const marks = {}
+    const mark = (k) => { marks[k] = Math.round((Date.now() - t0) / 1000); log('survival', `progress: ${k} at ${marks[k]} s`) }
+    const ironLeft = () => Object.entries(IRON_COST).filter(([k]) => !has(bot, k)).reduce((s, [, v]) => s + v, 0)
+
+    // Wood for: table, wooden pick, ~16 sticks, shield, a spare table, some fuel.
+    await attempt('wood', () => (bestTool(bot, 'pickaxe') && tierOf(bestTool(bot, 'pickaxe').name) >= 1 && plankEquiv(bot) >= 20) ? null : ensureWood(44))
+    mark('wood')
+    await attempt('wooden_pickaxe', () => (bestTool(bot, 'pickaxe') ? null : ensureItem(S, 'wooden_pickaxe', 1)))
+    mark('wooden_pickaxe')
+    await attempt('stone_tools', async () => {
+      const missing = Object.keys(TOOL_KINDS).filter((k) => !has(bot, `stone_${k}`) && !has(bot, `iron_${k}`))
+      const need = missing.reduce((s, k) => s + TOOL_KINDS[k], 0) + 8 + 3 // + furnace + spare pickaxe
+      // stone pickaxe first: it mines the rest twice as fast
+      if (!has(bot, 'stone_pickaxe') && !has(bot, 'iron_pickaxe')) {
+        if (cobbleCount(bot) < 3) await mine(S, 'stone', 3 - cobbleCount(bot))
+        await ensureItem(S, 'stone_pickaxe', 1)
+      }
+      if (cobbleCount(bot) < need - 3) await mine(S, 'stone', need - 3 - cobbleCount(bot))
+      for (const k of ['pickaxe', 'sword', 'axe', 'shovel']) if (!has(bot, `iron_${k}`)) await ensureItem(S, `stone_${k}`, 1)
+      await ensureItem(S, 'stick', 6)
+      await pickUpPlaced(S, 'crafting_table')
+      if (!has(bot, 'crafting_table')) await ensureItem(S, 'crafting_table', 1)
+    })
+    mark('stone_tools')
+    // Iron: everything at once, then smelt in parallel furnaces.
+    // Once a first batch is in, it smelts in furnaces left behind while we
+    // keep mining (only with coal, so the wood stays for sticks and shield).
+    S.ironJob = null
+    const inFurnace = () => S.ironJob?.n ?? 0
+    const ironSide = async () => {
+      await coalSide()
+      const raw = count(bot, 'raw_iron')
+      if (S.ironJob || raw < 14 || count(bot, 'coal') * 8 < raw || cobbleCount(bot) < 24) return
+      try {
+        S.ironJob = await smeltStart(S, 'raw_iron', raw, { fuel: 'coal', maxFurnaces: 3 })
+        mark('first_smelt_loaded')
+      } catch (err) { if (err instanceof Abort) throw err; log('survival', `early smelt skipped: ${err.message}`) }
+    }
+    await attempt('iron', async () => {
+      const need = ironLeft() - count(bot, 'iron_ingot') - inFurnace()
+      if (need > 0 && count(bot, 'raw_iron') < need) await mine(S, 'iron', need - count(bot, 'raw_iron'), { side: ironSide, credit: inFurnace, maxMs: 12 * 60000 })
+    }, 6)
+    mark('iron_mined')
+    await attempt('smelt', async () => {
+      if (S.ironJob) { await smeltFinish(S, S.ironJob); S.ironJob = null }
+      const raw = count(bot, 'raw_iron')
+      if (raw) {
+        await ensureFuel(raw)
+        await smelt(S, 'raw_iron', raw)
+      }
+      await pickUpPlaced(S, 'furnace')
+    })
+    mark('smelted')
+    await attempt('iron_gear', async () => {
+      if (ironLeft() > count(bot, 'iron_ingot')) await ensureIngots(ironLeft())
+      await ensureWood(10)
+      for (const k of Object.keys(IRON_COST)) await ensureItem(S, k, 1)
+      await pickUpPlaced(S, 'crafting_table')
+      await wearArmor()
+    }, 5)
+    mark('iron_gear')
+    if (goal === 'diamond_gear') {
+      await attempt('diamond_tools', () => getTools('diamond'), 3)
+      await attempt('diamond_armor', () => getArmor('diamond'), 3)
+      mark('diamond_gear')
+    }
+    const done = Object.keys(IRON_COST).every((k) => has(bot, k))
+    return { done, ms: Date.now() - t0, gameTicks: Number(bot.time.age) - age0, marks, missing: Object.keys(IRON_COST).filter((k) => !has(bot, k)) }
+  }
+}
