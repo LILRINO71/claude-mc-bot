@@ -42,6 +42,7 @@ export class SurvivalReflex {
     this.lastY = null
     this.eating = false
     this.clutchState = null // { placedAt: Vec3, tick }
+    this.pauseClutch = null // set to a function: while it returns true, start no new clutch (mace dives)
     this.tickN = 0
     this.pendingSend = null // function to run right after this tick's position packet
     this.water = null // { pos, tick, reason }: water we placed and want back
@@ -294,6 +295,7 @@ export class SurvivalReflex {
       return
     }
 
+    if (this.pauseClutch?.()) return
     if (process.env.DEBUG_CLUTCH && !me.onGround) this.log('debug', `y ${me.position.y.toFixed(2)} vy ${me.velocity.y.toFixed(2)} fall ${this.fall.toFixed(1)} held ${bot.heldItem?.name} water ${me.isInWater}`)
     if (me.onGround || me.isInWater || me.velocity.y > -0.3) return
     if (this.fall < 2.5) return

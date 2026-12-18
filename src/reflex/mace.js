@@ -95,6 +95,86 @@ function glideFall(fall, dy) {
   return dy > -0.5 ? Math.min(f, 1) : f
 }
 
+// ---- moving targets -------------------------------------------------------
+// The server sends no velocity for players, only positions (every 2 ticks), so
+// we keep our own history and work the velocity out from it.
+const HISTORY = 40 // ticks of positions kept per target
+const SHORT = 6 // window for "how is it moving right now"
+const LAG = 2 // the position we see is ~2 ticks old (players are sent every 2nd tick)
+const TAU = 8 // ticks we trust that: a random strafer keeps a direction ~this long
+
+export class TargetTracker {
+  constructor() { this.seen = new Map() } // entity id -> [{ tick, x, z }]
+
+  sample(tick, e) {
+    let h = this.seen.get(e.id)
+    if (!h) this.seen.set(e.id, h = [])
+    const last = h[h.length - 1]
+    // A jump of several blocks in one tick is a teleport: start over.
+    if (last && Math.hypot(e.position.x - last.x, e.position.z - last.z) > 4) h.length = 0
+    h.push({ tick, x: e.position.x, z: e.position.z })
+    if (h.length > HISTORY) h.shift()
+    // It stood still for 5 ticks: forget the rest, or the long-run average stays
+    // too low for 2 seconds once it starts to run.
+    const k = h[h.length - 6]
+    if (k && Math.hypot(e.position.x - k.x, e.position.z - k.z) < 0.02) h.splice(0, h.length - 3)
+  }
+
+  forget(id) { this.seen.delete(id) }
+
+  // Mean horizontal velocity (blocks/tick) over the last `ticks` ticks.
+  velocity(e, ticks = SHORT) {
+    const h = this.seen.get(e.id)
+    if (!h || h.length < 3) return { x: 0, z: 0 }
+    const b = h[h.length - 1]
+    const a = h[Math.max(0, h.length - 1 - ticks)]
+    const dt = Math.max(1, b.tick - a.tick)
+    return { x: (b.x - a.x) / dt, z: (b.z - a.z) / dt }
+  }
+
+  // How far it will have moved in `ticks` ticks: its current velocity for the
+  // first TAU ticks, its long-run average after that. Both agree for a target
+  // that runs straight; for one that strafes left and right the average is ~0,
+  // so we do not chase its last sidestep.
+  shift(e, ticks) {
+    const s = this.velocity(e)
+    const l = this.velocity(e, HISTORY)
+    ticks += LAG
+    const a = Math.min(ticks, TAU)
+    const b = Math.max(0, ticks - TAU)
+    return { x: s.x * a + l.x * b, z: s.z * a + l.z * b }
+  }
+}
+
+const AIR_DRAG = 0.91 // horizontal speed kept per tick in the air
+const AIR_ACCEL = 0.0255 // sprinting in the air, blocks/tick^2
+
+// Ticks until feet at height `y` with vertical speed `vy` come down to `floor`.
+export function fallTicks(y, vy, floor) {
+  let t = 0
+  while (t < 200) {
+    y += vy
+    vy = (vy - 0.08) * 0.98
+    t++
+    if (vy < 0 && y <= floor) break
+  }
+  return t
+}
+
+// Where do we end up relative to the target? rel: target minus us now, vel: our
+// horizontal velocity, shift: how far the target moves meanwhile, ticks: time
+// left in the air. Returns the error with no keys pressed (ex, ez), how far the
+// keys can still move us (authority) and the miss that even perfect steering
+// leaves.
+export function airPlan(rel, vel, shift, ticks) {
+  const coast = (1 - AIR_DRAG ** ticks) / (1 - AIR_DRAG)
+  const ex = rel.x + shift.x - vel.x * coast
+  const ez = rel.z + shift.z - vel.z * coast
+  const authority = (AIR_ACCEL / (1 - AIR_DRAG)) * Math.max(0, ticks - coast * AIR_DRAG)
+  const err = Math.hypot(ex, ez)
+  return { ex, ez, err, authority, miss: Math.max(0, err - authority) }
+}
+
 export class MaceReflex {
   constructor(bot, log) {
     enchantLevel.registry = bot.registry
@@ -115,12 +195,17 @@ export class MaceReflex {
     bot.on('entityUpdate', (e) => {
       if (shieldUp(e)) { if (!this.shieldSince.has(e.id)) this.shieldSince.set(e.id, this.tickN) } else this.shieldSince.delete(e.id)
     })
-    bot.on('entityGone', (e) => this.shieldSince.delete(e.id))
+    bot.on('entityGone', (e) => { this.shieldSince.delete(e.id); this.tracker.forget(e.id) })
+    this.tracker = new TargetTracker()
+    this.smashTick = -100 // when we last sent a hit that should be a smash
+    this.watch = null // a mob to track as well (players are always tracked)
     this.stats = { armed: 0, strikes: 0, smashes: 0, stunSlams: 0, misses: 0, confirmed: 0, lastFall: 0, lastPredicted: 0 }
 
     bot.on('move', () => this.afterPacket())
     bot.on('physicsTick', () => {
       this.tickN++
+      for (const n in bot.players) { const e = bot.players[n].entity; if (e && e !== bot.entity) this.tracker.sample(this.tickN, e) }
+      if (this.watch?.isValid && this.watch.type !== 'player') this.tracker.sample(this.tickN, this.watch)
       if (this.pending) this.flush() // no packet went out last tick
       if (!this.plan) return
       try { this.step() } catch (err) { this.log('error', `mace tick: ${err.message}`) }
@@ -132,11 +217,13 @@ export class MaceReflex {
       const vy = Number(p.velocity?.y ?? p.velocityY ?? NaN)
       // 0.01 blocks/tick: 80 in the old 1/8000 units, ~0.01 in the new float form.
       const isSmashReply = Math.abs(vy - 80) <= 2 || Math.abs(vy - 0.01) < 0.002
-      if (isSmashReply && this.plan?.struckTick !== undefined && this.tickN - this.plan.struckTick <= 6) {
-        this.fall = 0
-        this.stats.confirmed++
-        this.plan.confirmed = true
-      }
+      if (!isSmashReply || this.tickN - this.smashTick > 6) return
+      // The server cleared our fall, so survival must not save us from it.
+      this.fall = 0
+      const s = this.bot.reflex?.survival
+      if (s) s.fall = 0
+      this.stats.confirmed++
+      if (this.plan?.struck) this.plan.confirmed = true
     })
     bot.on('death', () => this.disarm('died'))
   }
@@ -193,12 +280,53 @@ export class MaceReflex {
   // we can hit `target` with a smash, and hits it then. Resolves with a result.
   // minFall: hit once the fall passes this (default cfg.minFall, a smash);
   // a jump uses ~0 to get a plain crit.
-  arm(target, { mode = 'auto', timeoutTicks = 200, minFall = null } = {}) {
+  // steer: fly us there too (air control toward where it will be on landing),
+  // and give up as soon as the target is certain to stay out of reach.
+  // commit { ticks, miss }: for a fall that would hurt. With `ticks` left, give
+  // up if the best possible miss is over `miss`; after that there is no way back.
+  arm(target, { mode = 'auto', timeoutTicks = 200, minFall = null, steer = false, commit = null } = {}) {
     this.disarm('replaced')
     this.stats.armed++
+    this.watch = target
     return new Promise((resolve) => {
-      this.plan = { target, mode, tick: this.tickN, timeoutTicks, resolve, struck: false, minFall }
+      this.plan = { target, mode, tick: this.tickN, timeoutTicks, resolve, struck: false, minFall, steer, commit }
     })
+  }
+
+  // The landing as it looks now: ticks left, and the airPlan for them.
+  // y, vy, vel: override our own state (to ask "what if we launched now?").
+  landing(target, { y, vy, vel } = {}) {
+    const me = this.bot.entity
+    const floor = this.groundY(me.position, 64)
+    const ticks = fallTicks(y ?? me.position.y, vy ?? me.velocity.y, Number.isFinite(floor) ? floor : target.position.y)
+    const rel = { x: target.position.x - me.position.x, z: target.position.z - me.position.z }
+    return { ticks, ...airPlan(rel, vel ?? me.velocity, this.tracker.shift(target, ticks), ticks) }
+  }
+
+  // Press the keys that push us toward (dx, dz), whatever way we are facing.
+  push(dx, dz, sprint = true) {
+    const bot = this.bot
+    const n = Math.hypot(dx, dz)
+    const yaw = bot.entity.yaw
+    const f = n > 0.15 ? (dx * -Math.sin(yaw) + dz * -Math.cos(yaw)) / n : 0
+    const r = n > 0.15 ? (dx * Math.cos(yaw) + dz * -Math.sin(yaw)) / n : 0
+    bot.setControlState('forward', f > 0.38)
+    bot.setControlState('back', f < -0.38)
+    bot.setControlState('right', r > 0.38)
+    bot.setControlState('left', r < -0.38)
+    bot.setControlState('sprint', sprint && f > 0.38)
+  }
+
+  steerAir(t) {
+    const bot = this.bot
+    const p = this.plan
+    const l = this.landing(t)
+    p.missBy = l.miss
+    const d = Math.hypot(t.position.x - bot.entity.position.x, t.position.z - bot.entity.position.z)
+    // Far away: face where we are steering, so sprinting helps. Close: face the target.
+    if (d > 3 && l.err > 0.15) bot.look(Math.atan2(-l.ex, -l.ez), Math.atan2(t.position.y - bot.entity.position.y, d), true)
+    this.push(l.ex, l.ez)
+    return l
   }
 
   disarm(reason = 'stopped') {
@@ -206,7 +334,7 @@ export class MaceReflex {
     if (!p) return
     this.plan = null
     this.releaseHand()
-    p.resolve({ struck: p.struck, confirmed: !!p.confirmed, fall: p.fall ?? 0, charge: p.charge ?? null, held: p.held ?? null, stun: !!p.stun, reason })
+    p.resolve({ struck: p.struck, confirmed: !!p.confirmed, fall: p.fall ?? 0, charge: p.charge ?? null, held: p.held ?? null, stun: !!p.stun, missBy: p.missBy === undefined ? undefined : +p.missBy.toFixed(2), reason })
   }
 
   // Combat and survival both read handBusy: hold it while we own the hand.
@@ -215,21 +343,14 @@ export class MaceReflex {
     this.ownsHand = true
   }
 
-  // Survival's water clutch ignores handBusy and grabs the bucket once a fall
-  // passes ~4 blocks, which would swap the mace out mid-dive. It has no off
-  // switch, so wrap its clutch() on our bot: skip it while we are diving for a
-  // hit (this.diving, set by the skill) or a strike is armed and not sent yet.
-  // After the hit or a miss it runs as usual and can save the landing.
+  // Survival's water clutch grabs the bucket once a fall passes ~4 blocks, which
+  // would swap the mace out mid-dive. Ask it to wait while we dive for a hit
+  // (this.diving, set by the skill), a strike is armed, or the server is about
+  // to answer a smash (that clears the fall). After a miss or "out of reach" it
+  // runs as usual and can save the landing.
   pauseClutchWhileDiving() {
     const s = this.bot.reflex?.survival
-    if (!s || s._maceWrapped || typeof s.clutch !== 'function') return
-    const orig = s.clutch.bind(s)
-    s.clutch = () => {
-      const ours = this.diving || (this.plan && !this.plan.struck)
-      if (this.cfg.pauseClutch && ours && !s.clutchState) return
-      orig()
-    }
-    s._maceWrapped = true
+    if (s) s.pauseClutch = () => this.cfg.pauseClutch && !!(this.diving || (this.plan && !this.plan.struck) || this.tickN - this.smashTick <= 3)
   }
 
   releaseHand() {
@@ -274,12 +395,23 @@ export class MaceReflex {
     const dist = hitboxDistance(bot, t, pos)
     // Look at the target so the swing (and any aim-based anticheat) is honest.
     bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true)
+    if (p.steer && !me.elytraFlying) {
+      const l = this.steerAir(t)
+      // Reach at the landing is ~3.2 blocks from its centre. If even perfect
+      // steering leaves more than that plus a margin for a target that turns
+      // back, stop now, while there is height left for a safe landing.
+      const hopeless = me.velocity.y < 0 && l.miss > 3.2 + 0.1 * l.ticks
+      const lastCall = p.commit && !p.committed && me.velocity.y < 0 && l.ticks <= p.commit.ticks
+      if (hopeless || (lastCall && l.miss > p.commit.miss)) { this.stats.misses++; return this.disarm('out of reach') }
+      if (lastCall) p.committed = true
+    }
     if (dist > reach || fall <= (p.minFall ?? this.cfg.minFall)) return
 
     // Next tick: still airborne and still in reach? Then wait, the fall grows.
     const v = me.velocity
     const next = pos.plus(new Vec3(v.x, v.y, v.z))
-    const tNext = t.position.plus(t.velocity ?? new Vec3(0, 0, 0))
+    const tv = this.tracker.velocity(t)
+    const tNext = t.position.offset(tv.x, 0, tv.z)
     const landsNext = next.y <= this.groundY(pos) + 1e-3
     const eye = next.offset(0, me.eyeHeight ?? 1.62, 0)
     const w = (t.width ?? 0.6) / 2
@@ -299,6 +431,7 @@ export class MaceReflex {
     const p = this.plan
     p.struck = true
     p.struckTick = this.tickN
+    this.smashTick = this.tickN
     p.fall = fall
     // Our charge of the held item (src/cooldown.js), which the server uses for
     // this hit even if we switch to the mace in the same tick.
@@ -363,14 +496,17 @@ export function maceWeaponChooser(bot, fallback) {
 // attack tick, right before bot.attack(). The server then uses the sword's
 // charge and damage attribute and adds the smash bonus (measured). Returns the
 // hotbar slot to switch to now, or -1 to hit with what we hold. Call it from
-// the code that sends the attack; switch back on a later tick.
+// the code that sends the attack, and switch back right after it: the server
+// resets our charge for the hit anyway, and never sees the mace on its tick.
+// Combat attacks before this tick's position packet goes out, so what counts
+// is the fall the server already has (m.fall), not the one after this tick.
 export function smashSlotForHit(bot) {
   const m = bot.reflex?.mace
   if (!m) return -1
   const slot = m.maceSlot()
   if (slot < 0 || bot.heldItem?.name === 'mace') return -1
-  const fall = m.fallAfterThisTick()
-  if (fall <= m.cfg.minFall) return -1
+  if (m.fall <= m.cfg.minFall || bot.entity.onGround || bot.entity.elytraFlying) return -1
+  m.smashTick = m.tickN
   return slot
 }
 

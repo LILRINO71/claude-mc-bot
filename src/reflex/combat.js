@@ -16,6 +16,7 @@
 //  - no sprint and 1/5 movement while the shield is raised, no swing with it raised
 
 import { Vec3 } from 'vec3'
+import { smashSlotForHit } from './mace.js'
 
 const REACH = 3.0
 const HOSTILE = new Set([
@@ -797,7 +798,14 @@ export class CombatReflex {
         this.lowerShield()
         if (crit) bot.setControlState('sprint', false)
         const sprintHit = !crit && bot.getControlState('sprint')
+        // Falling more than 1.5 blocks with a mace in the hotbar: switch to it for
+        // this one packet. The server keeps the sword's charge and damage and adds
+        // the smash bonus (docs/MACE.md).
+        const held = bot.quickBarSlot
+        const smash = smashSlotForHit(bot)
+        if (smash >= 0) bot.setQuickBarSlot(smash)
         bot.attack(t, true)
+        if (smash >= 0) bot.setQuickBarSlot(held)
         this.cd.onAttack()
         this.lastAttackTick = now
         this.stats.swings++

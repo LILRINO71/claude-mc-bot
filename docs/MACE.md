@@ -7,8 +7,11 @@ the benchmark in `test/mace.js`. Everything below is for Java Edition 1.21.11
 
 Run the benchmark with `node test/mace.js`. `ONLY=height,stun` runs only the
 scenarios whose names start with those words, and `ROUNDS=3` sets the repeats
-(default 6). The bot is `MaceBot` on control port 3111, and the arena is at
-x=5000 z=5000, y=200. Damage comes from the server: the target's `Health`, or
+(default 6). The `moving` scenario has its own settings: `MOVING=wind,elytra`,
+`PATTERNS=walk,sprint,strafe,sprintjump`, `MROUNDS=10` and `SEED=1`. The bot
+is `MaceBot` on control port 3111, and the arena is at x=5000 z=5000, y=200.
+`LANE=1` starts a second copy with other names, another port and another
+platform, for running `moving` twice at once. Damage comes from the server: the target's `Health`, or
 the `damage_taken` stat for a player target, because players regenerate
 between the hit and the read. Survival comes from the `deathCount` and
 `damage_taken` scoreboards.
@@ -55,6 +58,20 @@ Each fact carries a label:
 | A wind charge thrown straight down from the ground lifts us about 6.07 blocks, which gives a smash from about 5.4–5.9 blocks. It has a 10-tick cooldown. | MEASURED, WIKI (cooldown) |
 | The wiki's notes "Descending with an elytra counts as blocks fallen" and "elytra must be unequipped" are half right for 1.21.11. A dive counts only when it is steep (see above), and the glide only has to *stop*; the elytra can stay on. | MEASURED |
 
+### Wind charge launches
+
+MEASURED on the server, 2 launches each. "Behind" is how far behind our feet
+the charge is thrown.
+
+| Launch | Air time (ticks) | Height gained | Distance |
+|---|---|---|---|
+| Standing, straight down | 21–22 | 6.05 | 0 |
+| Sprinting, straight down | 19–21 | not recorded | 4.4–6.1 |
+| Standing jump, 0.5 behind | 22–25 | not recorded | 1.5–2.0 |
+| Sprint-jump, 1.0 behind | 16–20 | not recorded | 8.2–10.8 |
+| Sprint-jump, 0.5 behind (used for the leap) | 24 | 7.9 | 12.0 |
+| Sprint-jump, straight down | 26–29 | 10.2–11.6 | 7.3–11.5 |
+
 ### Mineflayer and elytra
 
 Elytra flight **works** in this Mineflayer version. Nothing here needed a
@@ -98,61 +115,169 @@ almost zero on the client. The mace code reads the raw packet.
   3. for a stun slam, select the axe and attack;
   4. select the mace;
   5. attack.
+- **Tracking a moving target.** The server sends other players' positions
+  about every second tick and never their velocity, so `TargetTracker` keeps
+  the last 40 positions. It uses the speed over the last 6 ticks for the first
+  8 ticks of a prediction, and the long-run average after that, because a
+  strafing player changes direction but a runner does not. It adds 2 ticks for
+  the age of the position we see, and it forgets old positions once the target
+  has stood still for 5 ticks.
+- **Steering in the air.** Every tick, `airPlan()` works out where we will
+  land without input and how far the keys can still move us. The reflex then
+  presses the movement keys toward the predicted point until the hit. If the
+  target is out of reach even with full steering, it disarms with the reason
+  `out of reach`. An elytra strike decides this with 9 ticks left, while there
+  is still time to glide again.
 - **Hand ownership.** While armed, the reflex holds `bot.handBusy`, so the
   combat reflex yields.
 - **Clutch pause.** Survival's water clutch ignores `handBusy` and would
-  swap the bucket in during a dive. `pauseClutchWhileDiving()` wraps
-  `survival.clutch` on this bot only, and skips it while a dive is under way.
-  After the hit or a miss, the clutch works as usual. This wraps the method at
-  runtime and does not edit `survival.js`.
+  swap the bucket in during a dive. `survival.js` therefore has a small hook:
+  while the function in `survival.pauseClutch` returns true, it starts no new
+  clutch. The mace reflex sets it, and returns true during a dive, while a
+  strike is armed, and for 3 ticks after a smash. After a miss the clutch works
+  as usual. When the server confirms a smash, which clears our fall, the reflex
+  also clears survival's own fall count. Without that, the bot placed water
+  after a hit that had already made the landing safe.
 
 ### Skill (`src/skills/mace.js`)
 
 | Action | What it does |
 |---|---|
-| `mace_attack {target, method?, rounds?, stun?}` | `method` is `auto`, `drop`, `wind`, `pillar` or `jump`. `auto` uses `drop` if we are already falling, then `wind` (wind charge at our feet), then `pillar` (3 blocks next to the target, then step off), then `jump` (a crit only, never a smash; it charges the sword on the ground first). It holds the best sword in the air, switches to the mace in the hit tick and goes back to the sword afterwards. `stun` is `auto`, `true` or `false`; `auto` does a stun slam only when we carry an axe and the target's shield would block us: up for at least 5 ticks and facing us. On an open target a stun slam does about half the damage of a plain smash, so a false alarm is costly. |
-| `elytra_strike {target, altitude?=20, style?}` | Takes off with a wind charge (or a jump), then climbs with rockets. In the `drop` style (default) it climbs near-vertically, stops the glide above the target and free-falls with air control onto it. In the `dive` style it glides level until close, then steers a dive and stops the glide in the hit tick. On a miss it glides again, pulls up and spirals down at about 0.4 blocks/tick, which keeps the server's fall at 1. It decides by the height left, not by the fall so far. Afterwards it puts the old chestplate back on. |
-| `set_mace {...}` | Tunes `method`, `altitude`, `elytraStyle`, `reach`, `minFall`, `pauseClutch`, `restoreChest` and `hookCombat`, and returns the settings and stats. |
+| `mace_attack {target, method?, rounds?, tries?=4, stun?}` | `method` is `auto`, `drop`, `wind`, `pillar` or `jump`. `auto` uses `drop` if we are already falling, then `wind`, then `pillar` (3 blocks next to the target, then step off), then `jump` (a crit only, never a smash; it charges the sword on the ground first). It holds the best sword in the air, switches to the mace in the hit tick and goes back to the sword afterwards. `stun` is `auto`, `true` or `false`; `auto` does a stun slam only when we carry an axe and the target's shield would block us: up for at least 5 ticks and facing us. On an open target a stun slam does about half the damage of a plain smash, so a false alarm is costly. `wind` runs at the point where the target will be. Within 3.5 blocks it throws the charge straight down. Further away it sprint-jumps and throws the charge half a block behind its feet, which carries it up to 12 blocks. After a miss it lands and tries again, up to `tries` times. |
+| `elytra_strike {target, altitude?=20, style?}` | Takes off with a wind charge (or a jump), then climbs with rockets. In the `drop` style (default) it leans the climb so that the climb and the fall end where the target will be, stops the glide and free-falls with air control. In the `dive` style it glides level until close, then steers a dive and stops the glide in the hit tick. If the target gets out of reach it glides again, fires a rocket upward and starts over, up to `tries` times (`set_mace`, default 4). After the last try it glides back to the takeoff spot and spirals down at about 0.4 blocks/tick, which keeps the server's fall at 1. Afterwards it puts the old chestplate back on. |
+| `set_mace {...}` | Tunes `method`, `altitude`, `elytraStyle`, `reach`, `minFall`, `pauseClutch`, `restoreChest`, `tries` and `hookCombat`, and returns the settings and stats. |
 
-### Hooking into the combat reflex
+### In normal fights
 
-The combat reflex is not wired up by default. There are two ways to do it.
+The combat reflex uses the mace on its own. In its main swing branch,
+`src/reflex/combat.js` calls `smashSlotForHit(bot)` right before
+`bot.attack()`. If we carry a mace in the hotbar and the server has already
+counted more than 1.5 blocks of fall, the reflex switches to the mace, attacks
+and switches back, all in one tick. The hit uses the sword's charge and damage
+plus the smash bonus. On the ground, while gliding, or without a mace, nothing
+changes. The axe hit on a raised shield is a separate branch and is unchanged.
 
-1. **Simple (available now):** `set_mace {hookCombat: true}` replaces
-   `bot.reflex.combat.chooseWeapon` with
-   `maceWeaponChooser(bot, originalChooser)`. That returns the mace whenever
-   the fall the server will see is past the threshold and a smash beats a
-   full-charge sword crit. Otherwise it returns the original choice.
-   `hookCombat: false` restores the original. The drawback is that combat
-   equips the mace a tick or more before the hit. That resets the charge and
-   loses the crit, though not the bonus.
-2. **Better (needs a small edit in `combat.js` by its owner):** call
-   `smashSlotForHit(bot)` right before `bot.attack(t)` in the swing code. If
-   it returns a slot, call `bot.setQuickBarSlot(slot)` first and switch back a
-   tick later. This is the attribute swap: the hit uses the sword's charge and
-   damage plus the smash bonus. It is worth +3 HP over holding the mace,
-   measured with a netherite sword.
+Combat does not steer toward a smash and does not launch itself. It only uses a
+fall that happens anyway, such as a knock-up or a ledge. It also swings as soon
+as the target is in reach instead of waiting for the last tick, so it uses less
+of the fall: in the benchmark it hit a zombie after about 2.7 blocks of a
+6-block drop. `mace_attack` and
+`elytra_strike` are the deliberate versions.
+
+The older `set_mace {hookCombat: true}` still exists. It makes
+`chooseWeapon` return the mace a tick or more before the hit, which resets the
+charge. It is off by default and no longer needed.
 
 ## Measured numbers
 
-All numbers come from one full run of `ROUNDS=6 node test/mace.js` on
-2026-12-17, 22:17 to 22:31. Every damage number is the server's. The server
-log has no MaceBot death during the run.
+Measured in the night of 2026-12-17, from 23:17 on, on the code this page
+describes. The "before" column was measured earlier the same evening.
+Every damage number is the server's.
+
+### Moving targets
+
+The target is a player bot on a flat, open 128×128 platform. It starts 4
+blocks away on a random heading and is already moving when the order is given.
+It carries no shield and does not react to us. Each cell is 10 rounds. "Before"
+is the code at commit b1c5364, which did not lead the target and made one
+attempt. "After" makes up to 4 attempts, so the first-attempt hits are listed
+too; those are the fair comparison with "before". A target that reaches the
+edge of the platform before the hit counts as a miss.
+
+| Attack and target | Before, seed 1 | After, seed 1 (first attempt) | After, seed 2 (first attempt) | Mean damage per hit: before / seed 1 / seed 2 |
+|---|---|---|---|---|
+| Wind smash, walking | 1 | 10 (9) | 10 (10) | 37.1 / 40.9 / 37.8 |
+| Wind smash, sprinting | 0 | 10 (3) | 10 (9) | none / 39.9 / 36.5 |
+| Wind smash, random strafing | 10 | 10 (6) | 9 (4) | 37.4 / 42.6 / 39.8 |
+| Wind smash, sprint-jumping | 0 | 10 (2) | 7 (6) | none / 39.7 / 37.8 |
+| Elytra strike, walking | 1 | 10 (10) | 10 (10) | 80.5 / 78.0 / 80.1 |
+| Elytra strike, sprinting | 0 | 10 (10) | 10 (10) | none / 75.0 / 78.0 |
+| Elytra strike, random strafing | 7 | 8 (7) | 10 (5) | 80.9 / 79.4 / 81.3 |
+| Elytra strike, sprint-jumping | 0 | 10 (10) | 10 (10) | none / 74.5 / 77.2 |
+| **Total of 80** | **19** | **78 (57)** | **76 (64)** | |
+
+The bot survived all 240 rounds and took 0 damage. Seed 2 was run only on the
+new code, so it has no "before" column. In seed 1 most targets run away from
+us, which is the hard case.
+
+The code was tuned on seed 1, so seed 2 is the better estimate. Results also
+vary from run to run: while tuning the wind smash against a sprint-jumping
+target, two runs of the same 10 rounds each gave 9 of 10 before the final run
+gave 10 of 10.
+
+The wind smash hits a strafing target less often on the first attempt than the
+old code did (6 and 4 of 10, against 10 of 10). It predicts a path, and a random
+strafe has none. With its retries it still took less time per hit in seed 1
+(3.5 s against 3.8 s).
+
+### A target that gets away in mid-fall
+
+In `dodge`, the target is teleported about 12 blocks to the side while we fall.
+Two runs, 24 rounds in total: with `tries: 1` the bot broke off and landed in
+12 of 12, and with `tries: 4` it went up again and hit in 11 of 11. (In the
+twelfth round the teleport came too late and the first attempt hit.) It survived
+every round. In the daylight run it took 0 damage (see "Night mobs" below).
+
+### The mace in a normal fight
+
+In `fight`, the bot duels with a sword in hand, and the server lifts it 6
+blocks above the target. The table shows the largest single hit on the way
+down.
+
+| Target | Mace in the hotbar | Falls | Smashes | Mean largest hit | Sword back in hand |
+|---|---|---|---|---|---|
+| Zombie with AI | no | 6 | 0 | 12.0 | 6 of 6 |
+| Zombie with AI | yes | 6 | 6 | 27.95 | 6 of 6 |
+| Strafing player | no | 6 | 0 | 11.75 | 6 of 6 |
+| Strafing player | yes | 6 | 3 | 17.9 | 6 of 6 |
+
+Against the strafing player only half the falls became a smash, and an earlier
+run gave the same (2 of 4). Combat does
+not steer in the air, so the likely reason (INFERRED) is that the player moves
+out from under us.
+
+The full `node test/combat.js` after the change: zombies, skeletons, creepers
+and spiders 0 HP lost, the pack of 4 cost 3 HP with 0 blast hits, the axe stun
+kill took 4.79 s on average, 10 of 10 wins against mineflayer-pvp, and 3 of 4
+in the mirror duel. None of those fights has a mace in the hotbar, so they show
+that ordinary combat did not change.
+
+### A water bucket in the hotbar
+
+`bucket`, 3 rounds each, the same damage in two runs:
+
+| Case | Damage dealt | Water placed | Survived |
+|---|---|---|---|
+| 30-block drop | 75.77 | never | 3 of 3 |
+| Wind smash | 37.1 | never | 3 of 3 |
+| Elytra strike | 81.0 to 83.8 | never | 3 of 3 |
+| 30-block drop, target removed in mid-fall | none | every time, after the break-off | 3 of 3 |
+| 30-block drop with `pauseClutch: false` | 65.27 | every time | 3 of 3 |
+
+Without the pause the smash still lands, but the bucket takes the sword's place
+in the hand and the hit loses 10.5 HP. The normal water clutch still works with
+the new hook: `ONLY=clutch node test/mobility.js` saved 5 of 5
+falls from each of 20, 60, 90 and 115 blocks and got the bucket back every time.
+
+### Still targets
+
+These are the scenarios from the first version, run again on the new code
+(`ROUNDS=6`).
 
 | Scenario | Rounds | Result | Damage dealt | Landing |
 |---|---|---|---|---|
 | `height`: dropped next to an unarmored 1024-HP zombie, mace held | 21 | 21 hits | within 0.03 HP of the formula (table below) | 21 of 21 survived, 0 damage taken |
-| `wind`: wind charge from the ground, sword switched to the mace in the hit tick | 6 | 6 hits | 37.23 mean (fall 5.4) | 6 of 6, 0 taken |
-| `pillar`: 3 dirt blocks, then step off | 3 | 3 hits | 28.17 (fall 2.69) | 3 of 3, 0 taken |
+| `wind`: wind charge from the ground, sword switched to the mace in the hit tick | 6 | 6 hits | 37.08 mean (fall 5.36) | 6 of 6, 0 taken |
+| `pillar`: 3 dirt blocks, then step off | 3 | 3 hits | 28.17 (fall 2.69) | 3 of 3, 0 taken in daylight |
 | `jump`: plain jump crit, no smash | 3 | 3 hits | 12.0 | 3 of 3, 0 taken |
 | `stun`, plain smash on a raised shield | 6 | 0 hits, all blocked | 0 (38.1 blocked) | 6 of 6, 3 taken each |
 | `stun`, stun slam on a raised shield | 6 | 6 hits, shield disabled each time | 19.0 | 6 of 6, 0 taken |
 | `stun`, `auto` on a raised shield | 3 | chose the stun slam 3 times, 3 hits | 19.0 | 3 of 3, 0 taken |
 | `stun`, `auto` with no shield | 3 | chose the plain smash 3 times, 3 hits | 38.1 | 3 of 3, 0 taken |
-| `elytra_player`: rockets to +20, glide stopped, free fall onto a player | 6 | 6 hits | 82.02 mean (fall 31.6 to 34.0) | 6 of 6, 0 taken |
-| `elytra_zombie`: the same onto a zombie | 6 | 6 hits | 80.45 | 6 of 6, 0 taken |
+| `elytra_player`: rockets to +20, glide stopped, free fall onto a player | 6 | 6 hits | 81.38 mean | 6 of 6, 0 taken |
+| `elytra_zombie`: the same onto a zombie | 6 | 6 hits | 80.8 | 6 of 6, 0 taken |
 | `miss`: the target is removed in mid-flight | 9 | 3 elytra with a wind charge takeoff, 3 elytra with a jump takeoff, 3 wind smash | none | 9 of 9, 0 taken |
-| `zombie`: zombie with AI, 20 HP, 2 armor | 6 | 6 kills, one smash each, 2.9 to 3.1 s | lethal | 6 of 6; one round took 6 HP |
+| `zombie`: zombie with AI, 20 HP, 2 armor | 6 | 6 kills, one smash each | lethal | 6 of 6, 0 taken |
 
 Smash damage against fall height (no armor, mace held at full charge, so it
 is a crit: `(6 + bonus) x 1.5`). Each row is 3 identical rounds.
@@ -173,9 +298,9 @@ so the two predictions are approximate, but only one of them fits.
 
 | Fall | Charge (estimate) | Dealt | If not scaled | If scaled |
 |---|---|---|---|---|
-| 2.69 | 0.285 | 12.29 | 12.35 | 4.44 |
-| 4.84 | 0.375 | 17.46 | 17.55 | 6.78 |
-| 6.59 | 0.045 | 21.17 | 20.39 | 5.08 |
+| 2.69 | 0.285 | 12.22 | 12.35 | 4.44 |
+| 4.84 | 0.375 | 17.37 | 17.55 | 6.78 |
+| 6.59 | 0.435 | 21.06 | 21.29 | 8.85 |
 | 8.58 | 0.495 | 24.69 | 24.96 | 11.32 |
 
 - **Attribute swap** (`swap`, fall 5.69): 35.07 twice with the mace held,
@@ -184,25 +309,20 @@ so the two predictions are approximate, but only one of them fits.
   diamond armor, a plain smash dealt 21.43 and Breach IV dealt 40.68. Density V
   on an unarmored zombie dealt 69.03. The formula says 69.03.
 
-The targets stood still except in `zombie`, so these hit rates do not predict
-the hit rate against a moving player.
-
 ## Known gaps
 
-- **Survival owner hook.** The clutch pause wraps `survival.clutch` at
-  runtime. A real `bot.reflex.survival.pauseClutch` flag in `survival.js`
-  would be cleaner.
-- **Moving targets.** All the tests used still targets: a NoAI zombie, or
-  the player dummy standing or holding a shield. The `zombie` scenario has AI
-  on, but it walks into us. Wind-charge and elytra drops steer only with air
-  control, so a sprinting player can leave the landing
-  zone. Leading the target is not done.
+- **Real opponents.** The moving targets follow a fixed pattern on open, flat
+  ground. They never look up, block, or hit us in the air. Hit rates against a
+  human, or between walls and trees, are UNKNOWN.
+- **Runaway targets.** A sprint-jumping player is slightly faster than we can
+  chase, so the wind smash relies on the long leap and often needs several
+  wind charges. It missed 3 of 10 in seed 2.
 - **Elytra dive style.** The `dive` style was the first design, and it was
   unreliable: 2 of 4 and 0 of 4 hits, with deaths from late pull-ups. The
   steering lags at dive speed. The default `drop` style (stop the glide above
   the target and free-fall) hit 12 of 12. So the "elytra strike" is a rocket
   climb plus a free-fall smash, not a steered dive. Both styles are in the
-  code.
+  code, but the retry after a missed dive has not been tested.
 - **Wind Burst** is not used or measured (no re-launch after a hit).
 - **Stun slam after a wind launch.** In earlier tests with wind charges,
   many rounds against a raised shield went unblocked (all 5 in the last such
@@ -211,12 +331,20 @@ the hit rate against a moving player.
   over the dummy's head and arrives on the side its shield does not face. The
   benchmark therefore uses a straight drop in front of the dummy. How often a
   real player's shield faces a wind-charge smash is UNKNOWN.
-- **Combat hook.** The `hook` scenario only checks that `hookCombat` installs
-  and removes the chooser. Neither hook has been tested in a real fight.
+- **Old combat hook.** The `hook` scenario only checks that `hookCombat`
+  installs and removes the chooser. It has not been tested in a fight; the
+  wiring in `combat.js` has.
 - **Shared server.** The benchmark sets the time to day once at the start,
   for the whole server. Its arena floor is sea lanterns, because husks that
   spawned at night killed the bot in one earlier run.
-- **Clutch pause with a water bucket** has not been tested.
+- **Night mobs.** A full benchmark run lasts longer than a Minecraft day.
+  While it was night, the bot took 2 to 10 HP per round in some `dodge`,
+  `bucket` and `pillar` rounds. The same 27 rounds by day cost 0 HP. Phantoms
+  are the likely cause (INFERRED, not seen in the act): the damage came in steps
+  of 2 HP, which is a phantom's hit on Normal, and they come for players that
+  have not slept for 72,000 ticks (WIKI,
+  [minecraft.wiki/w/Phantom](https://minecraft.wiki/w/Phantom)). The bot was at
+  119,448. For clean numbers run `ONLY=dodge,bucket,pillar` on its own.
 - **Charge estimate.** The bot's own charge counter (`src/cooldown.js`) can
   disagree with the server after inventory updates, so the `charge` field in
   results is only a hint. The damage checks use server numbers.

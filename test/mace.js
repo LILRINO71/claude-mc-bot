@@ -12,16 +12,21 @@
 import mineflayer from 'mineflayer'
 import { cmd, closeRcon, startBot, sleep, buildArena, resetPlayer, SERVER } from './lib.js'
 import { maceHitDamage, smashBonus } from '../src/reflex/mace.js'
+import { makeRng } from '../src/reflex/combat.js'
 
-const NAME = 'MaceBot'
-const DUMMY = 'MaceDummy'
+// LANE=1 runs a second copy beside the first: other names, port and platform
+// (only for ONLY=moving; the other scenarios share one arena).
+const LANE = Number(process.env.LANE ?? 0)
+const NAME = LANE ? `MaceBot${LANE}` : 'MaceBot'
+const DUMMY = LANE ? `MaceDummy${LANE}` : 'MaceDummy'
 const ROUNDS = Number(process.env.ROUNDS ?? 6)
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null
 const report = {}
-const bot = startBot({ name: NAME, control: 3111 })
+const bot = startBot({ name: NAME, control: 3111 + LANE })
 let a
 let dummy = null // in-process mineflayer player used as a target
-let dummyMode = 'idle' // idle | turtle (shield up, facing MaceBot)
+let dummyMode = 'idle' // idle | turtle (shield up, facing MaceBot) | run (see dummyRun)
+let dummyRun = null // { pattern, yaw, rng, left, side, edge, half, c }: how the target moves
 
 async function scenario(name, fn) {
   if (ONLY && !ONLY.some((o) => name.startsWith(o))) return
@@ -126,6 +131,24 @@ async function spawnDummy() {
     const dz = e.position.z - dummy.entity.position.z
     const ang = Math.acos(Math.max(-1, Math.min(1, (fx * dx + fz * dz) / (Math.hypot(dx, dz) || 1)))) * 180 / Math.PI
     dummy.swings = [...(dummy.swings ?? []), { using, angle: Math.round(ang), dy: +(e.position.y - dummy.entity.position.y).toFixed(1) }]
+  })
+  // Moving target. It never reacts to the bot: a fixed heading, or a seeded
+  // random strafe. At the platform's edge it stops and the round counts as a miss.
+  dummy.on('physicsTick', () => {
+    if (dummyMode !== 'run' || !dummy.entity) return
+    const r = dummyRun
+    const p = dummy.entity.position
+    if (Math.max(Math.abs(p.x - r.c.x), Math.abs(p.z - r.c.z)) > r.half - 3) { r.edge = true; dummyMode = 'idle'; dummy.clearControlStates(); return }
+    dummy.look(r.yaw, 0, true)
+    if (r.pattern === 'strafe') {
+      if (--r.left <= 0) { r.left = 4 + Math.floor(r.rng() * 17); r.side = r.rng() < 0.5 ? 'left' : 'right' }
+      dummy.setControlState('left', r.side === 'left')
+      dummy.setControlState('right', r.side === 'right')
+      return
+    }
+    dummy.setControlState('forward', true)
+    dummy.setControlState('sprint', r.pattern !== 'walk')
+    dummy.setControlState('jump', r.pattern === 'sprintjump')
   })
   dummy.on('physicsTick', () => {
     if (dummyMode !== 'turtle' || !dummy.entity) return
@@ -388,6 +411,187 @@ try {
     }
     const by = (k) => { const x = rows.filter((r) => r.kind === k); return { rounds: x.length, survived: x.filter((r) => !r.died).length, meanTaken: mean(x.map((r) => r.taken)) } }
     return { elytra: by('elytra'), elytraJump: by('elytra_jump'), wind: by('wind'), rows }
+  })
+
+  // ---- 5c. the target gets away in mid-fall: teleported 12 blocks sideways when
+  // we are falling and ~15 blocks (elytra) or ~4 blocks (wind) above the floor.
+  // tries 1: must break off and land unhurt. tries 4: may go up again and hit.
+  await scenario('dodge', async () => {
+    await spawnDummy()
+    const rows = []
+    for (const [kind, tries] of [['elytra', 1], ['elytra', 4], ['wind', 1], ['wind', 4]]) {
+      for (let i = 0; i < Math.ceil(ROUNDS / 2); i++) {
+        await resetDummy()
+        // Odd rounds take off by jump: no wind charge, so no fall protection.
+        const items = ['netherite_sword', 'mace', 'firework_rocket 16', 'chest:elytra']
+        if (kind === 'wind' || i % 2 === 0) items.splice(2, 0, 'wind_charge 16')
+        await freshBot(items, { x: a.x - 5.5, y: a.y, z: a.z + 2.5 })
+        await act('set_mace', { tries })
+        const d0 = await deaths()
+        await act(kind === 'elytra' ? 'elytra_strike' : 'mace_attack', kind === 'elytra' ? { target: DUMMY, altitude: 20 } : { target: DUMMY, method: 'wind' })
+        let top = 0
+        let movedAt = null
+        for (let k = 0; k < 300; k++) {
+          const y = num(await cmd(`data get entity ${NAME} Pos[1]`)) - a.y
+          top = Math.max(top, y)
+          if (top > (kind === 'elytra' ? 18 : 4) && y < top - 0.5 && y < (kind === 'elytra' ? 16 : 4)) { movedAt = +y.toFixed(1); await cmd(`tp ${DUMMY} ${a.x + 6.5} ${a.y} ${a.z - 9.5}`); break }
+          await sleep(10)
+        }
+        const res = [].concat(await waitTask(40000))[0]
+        await sleep(2000)
+        const y = num(await cmd(`data get entity ${NAME} Pos[1]`))
+        rows.push({ kind, tries, takeoff: items.includes('wind_charge 16') ? 'wind' : 'jump', movedAt, dealt: (await score('mc_dmg', DUMMY)) / 10, reason: res?.reason ?? res?.failed, used: res?.tries, recovery: res?.recovery, died: (await deaths()) > d0, taken: await taken(), yAboveFloor: +(y - a.y).toFixed(2) })
+        if (process.env.MROWS) console.log('  ', JSON.stringify(rows.at(-1)))
+      }
+    }
+    await act('set_mace', { tries: 4 })
+    const by = (k, t) => { const x = rows.filter((r) => r.kind === k && r.tries === t); return { rounds: x.length, survived: x.filter((r) => !r.died).length, meanTaken: mean(x.map((r) => r.taken)), hits: x.filter((r) => r.dealt > 0).length } }
+    return { elytraOneTry: by('elytra', 1), elytraRetry: by('elytra', 4), windOneTry: by('wind', 1), windRetry: by('wind', 4), rows }
+  })
+
+  // ---- 5d. moving player targets --------------------------------------------
+  // The target starts 4 blocks away in a seeded direction, moving on a seeded
+  // heading, and is already moving when the order is given. Same seeds for
+  // every version of the code (SEED, default 1), so before/after compares.
+  //   PATTERNS=walk,sprint  MOVING=wind,elytra  MROUNDS=10
+  await scenario('moving', async () => {
+    const half = 64
+    const c = { x: 5000, y: 200, z: 5200 + 200 * LANE }
+    // Load the platform one chunk row at a time, so no single tick waits long.
+    for (let z = c.z - half; z <= c.z + half; z += 16) { await cmd(`forceload add ${c.x - half} ${z} ${c.x + half} ${z}`); await sleep(700) }
+    await sleep(1500)
+    await cmd(`fill ${c.x - half} ${c.y - 1} ${c.z - half} ${c.x + half} ${c.y - 1} ${c.z + half} minecraft:sea_lantern`)
+    await spawnDummy()
+    const out = {}
+    try {
+      for (const kind of (process.env.MOVING ?? 'wind,elytra').split(',')) {
+        for (const pattern of (process.env.PATTERNS ?? 'walk,sprint,strafe,sprintjump').split(',')) {
+          const rows = []
+          for (let i = 0; i < Number(process.env.MROUNDS ?? 10); i++) {
+            const rng = makeRng(Number(process.env.SEED ?? 1) * 1000 + i)
+            const from = rng() * 2 * Math.PI // where the target stands, seen from us
+            const yaw = rng() * 2 * Math.PI - Math.PI // where it goes
+            dummyMode = 'idle'
+            dummy.clearControlStates()
+            await cmd(`tp ${DUMMY} ${c.x + 0.5 + 4 * Math.sin(from)} ${c.y} ${c.z + 0.5 + 4 * Math.cos(from)}`)
+            await resetPlayer(DUMMY, { x: c.x + 0.5 + 4 * Math.sin(from), y: c.y, z: c.z + 0.5 + 4 * Math.cos(from) })
+            await cmd(`attribute ${DUMMY} minecraft:max_health base set 1024`)
+            await cmd(`effect give ${DUMMY} minecraft:instant_health 1 8 true`)
+            await freshBot(kind === 'elytra' ? ['netherite_sword', 'mace', 'firework_rocket 16', 'wind_charge 8', 'chest:elytra'] : ['netherite_sword', 'mace', 'wind_charge 16'], { x: c.x + 0.5, y: c.y, z: c.z + 0.5 })
+            await cmd(`scoreboard players set ${DUMMY} mc_dmg 0`)
+            const d0 = await deaths()
+            dummyRun = { pattern, yaw, rng, left: 0, side: 'left', edge: false, half, c }
+            dummyMode = 'run'
+            await sleep(500)
+            const t0 = Date.now()
+            await act(kind === 'elytra' ? 'elytra_strike' : 'mace_attack', kind === 'elytra' ? { target: DUMMY, altitude: 20 } : { target: DUMMY, method: 'wind' })
+            const res = [].concat(await waitTask(40000))[0]
+            const edge = dummyRun.edge
+            dummyMode = 'idle'
+            dummy.clearControlStates()
+            await sleep(1200)
+            const dealt = (await score('mc_dmg', DUMMY)) / 10
+            // Angle between "straight away from us" (0) and its heading (180: at us).
+            const away = Math.atan2(-Math.sin(from), -Math.cos(from))
+            const rel = Math.abs(((yaw - away) * 180 / Math.PI + 540) % 360 - 180)
+            rows.push({ i, heading: Math.round(rel), hit: dealt > 0.01 && !edge, dealt, fall: res?.fall, reason: res?.reason ?? res?.failed, missBy: res?.missBy, tries: res?.tries, recovery: res?.recovery, edge, secs: +((Date.now() - t0) / 1000).toFixed(1), died: (await deaths()) > d0, taken: await taken() })
+            if (process.env.MROWS) console.log('  ', kind, pattern, JSON.stringify(rows.at(-1)))
+          }
+          const hits = rows.filter((r) => r.hit)
+          out[`${kind}_${pattern}`] = { rounds: rows.length, hits: hits.length, meanDealt: mean(hits.map((r) => r.dealt)), survived: rows.filter((r) => !r.died).length, meanTaken: mean(rows.map((r) => r.taken)), rows }
+          console.log(`  moving ${kind} ${pattern}: ${hits.length}/${rows.length} hits, dealt ${out[`${kind}_${pattern}`].meanDealt}, survived ${out[`${kind}_${pattern}`].survived}, taken ${out[`${kind}_${pattern}`].meanTaken}`)
+        }
+      }
+    } finally {
+      dummyMode = 'idle'
+      dummy.clearControlStates()
+      await freshBot(['mace'])
+      await resetPlayer(DUMMY, { x: a.x + 0.5, y: a.y, z: a.z + 2.5 })
+      await cmd(`fill ${c.x - half} ${c.y - 1} ${c.z - half} ${c.x + half} ${c.y - 1} ${c.z + half} minecraft:air`)
+      await cmd(`forceload remove ${c.x - half} ${c.z - half} ${c.x + half} ${c.z + half}`)
+    }
+    return out
+  })
+
+  // ---- 5e. the mace inside a normal fight ------------------------------------
+  // The combat reflex fights (duel), sword in hand; every 3 s the server lifts
+  // the bot 6 blocks above the target, as a knock-up or a ledge would. With a
+  // mace in the hotbar the hit on the way down must be a smash, and the sword
+  // must be back in hand after it. "biggest" is the largest single drop of the
+  // target's health (zombie) or rise of its damage_taken (player).
+  await scenario('fight', async () => {
+    const rows = []
+    for (const foe of ['zombie', 'player']) {
+      for (const mace of [false, true]) {
+        for (let i = 0; i < Math.ceil(ROUNDS / 2); i++) {
+          if (foe === 'zombie') await zombieDummy({ dz: 4, ai: true })
+          else {
+            await cmd('kill @e[tag=mtest]')
+            await spawnDummy()
+            await resetDummy()
+            dummyRun = { pattern: 'strafe', yaw: Math.PI, rng: makeRng(700 + i), left: 0, side: 'left', edge: false, half: 12, c: a }
+          }
+          await freshBot(mace ? ['netherite_sword', 'mace'] : ['netherite_sword'], { x: a.x + 0.5, y: a.y, z: a.z - 1.5 })
+          if (foe === 'player') dummyMode = 'run'
+          const d0 = await deaths()
+          const read = foe === 'player' ? dummyHp : zombieHp
+          const sel = foe === 'player' ? DUMMY : `@e[tag=${ztag},limit=1]`
+          await act('duel', { target: foe === 'player' ? DUMMY : 'zombie' })
+          await sleep(1500)
+          for (let k = 0; k < 2; k++) {
+            let last = await read()
+            let biggest = 0
+            let hits = 0
+            await cmd(`execute at ${sel} run tp ${NAME} ~0.8 ~6 ~`)
+            const end = Date.now() + 1600
+            while (Date.now() < end) {
+              const h = await read()
+              if (h < last - 0.01) { biggest = Math.max(biggest, last - h); hits++ }
+              last = h
+              await sleep(15)
+            }
+            rows.push({ foe, mace, biggest: +biggest.toFixed(2), hits, held: (await bot.state()).held, died: (await deaths()) > d0 })
+            await sleep(1400)
+          }
+          await act('stop')
+          dummyMode = 'idle'
+          dummy?.clearControlStates()
+        }
+      }
+    }
+    const by = (foe, mace) => { const x = rows.filter((r) => r.foe === foe && r.mace === mace); return { falls: x.length, smashes: x.filter((r) => r.biggest > 12.5).length, meanBiggest: mean(x.map((r) => r.biggest)), swordBack: x.filter((r) => r.held === 'netherite_sword').length, died: x.filter((r) => r.died).length } }
+    return { zombieSword: by('zombie', false), zombieMace: by('zombie', true), playerSword: by('player', false), playerMace: by('player', true), rows }
+  })
+
+  // ---- 5f. a water bucket in the hotbar: the clutch must not take the hand
+  // during a dive, and must still save the bot when the dive is hopeless.
+  await scenario('bucket', async () => {
+    const rows = []
+    for (const kind of ['drop', 'wind', 'elytra', 'drop_gone', 'drop_unpaused']) {
+      for (let i = 0; i < Math.ceil(ROUNDS / 2); i++) {
+        await zombieDummy({ dz: 2 })
+        const items = ['netherite_sword', 'mace', 'water_bucket']
+        if (kind === 'wind') items.push('wind_charge 8')
+        if (kind === 'elytra') items.push('wind_charge 8', 'firework_rocket 16', 'chest:elytra')
+        await freshBot(items)
+        // drop_unpaused: the flag off, to show what the bucket does to a dive.
+        await act('set_mace', { pauseClutch: kind !== 'drop_unpaused' })
+        const before = await zombieHp()
+        const d0 = await deaths()
+        const c0 = (await bot.state()).survival?.clutches ?? null
+        if (kind.startsWith('drop')) await cmd(`tp ${NAME} ${a.x + 0.5} ${a.y + 30} ${a.z + 0.5}`)
+        await act(kind === 'elytra' ? 'elytra_strike' : 'mace_attack', { target: 'zombie', ...(kind === 'elytra' ? { altitude: 20 } : { method: kind === 'wind' ? 'wind' : 'drop', tries: 1 }) })
+        if (kind === 'drop_gone') { await sleep(300); await cmd(`tp @e[tag=${ztag}] ${a.x + 0.5} ${a.y - 40} ${a.z + 0.5}`); await cmd(`kill @e[tag=${ztag}]`) }
+        const res = [].concat(await waitTask(40000))[0]
+        await sleep(2500)
+        const hit = kind === 'drop_gone' ? null : +(before - (await zombieHp())).toFixed(2)
+        const st = await bot.state()
+        rows.push({ kind, dealt: hit, fall: res?.fall, reason: res?.reason ?? res?.failed, held: st.held, clutches: st.survival && c0 !== null ? st.survival.clutches - c0 : null, bucketKept: st.inventory.some((x) => x.startsWith('water_bucket')), died: (await deaths()) > d0, taken: await taken() })
+        await cmd(`fill ${a.x - 12} ${a.y} ${a.z - 12} ${a.x + 12} ${a.y + 1} ${a.z + 12} minecraft:air`)
+      }
+    }
+    await act('set_mace', { pauseClutch: true })
+    return { rows }
   })
 
   // ---- 5b. pillar method (no wind charges): 3 blocks up next to it, step off
