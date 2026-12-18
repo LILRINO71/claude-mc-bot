@@ -227,7 +227,9 @@ async function leaveWater(S) {
   if (!inWater(bot)) return true
   S.log('survival', 'in water: getting out')
   if (exposed(bot)) {
-    try { if (await toLand(S)) return true } catch (err) { if (err instanceof Abort) throw err }
+    // Open sea, no land in sight: the only dry places near us are caves under
+    // the sea floor. Stay up here, the caller has to swim on.
+    try { return await toLand(S) } catch (err) { if (err instanceof Abort) throw err }
   }
   const me = bot.entity.position
   const dry = bot.findBlocks({
@@ -678,11 +680,12 @@ function burrowCost(bot, c) {
 }
 
 // Dig three down, close the hole above our head and wait for the morning.
+// With `until` it stays until that returns true instead.
 export async function burrow(S, opts = {}) {
   S.hurry = true
   try { return await digIn(S, opts) } finally { S.hurry = false }
 }
-async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true } = {}) {
+async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true, until = null } = {}) {
   const bot = S.bot
   let why = 'no safe column'
   for (let t = 0; t < 4; t++) {
@@ -726,8 +729,8 @@ async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true } 
     const here = c.offset(0, -3, 0)
     S.log('survival', `burrow at ${here}: sealed`)
     S.hurry = false
-    await waitMorning(S, force, maxWaitMs)
-    if (leave && !isNight(bot)) {
+    await waitMorning(S, force, maxWaitMs, until)
+    if (leave && (until || !isNight(bot))) {
       await digHere(S, c.offset(0, -1, 0)).catch((e) => { if (e instanceof Abort) throw e })
       await goto(S, new goals.GoalNear(c.x, c.y, c.z, 1.5), { timeout: 30000 }).catch((e) => { if (e instanceof Abort) throw e })
     }
@@ -736,13 +739,13 @@ async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true } 
   throw new Error(`burrow: ${why}`)
 }
 
-async function waitMorning(S, force, maxWaitMs) {
+async function waitMorning(S, force, maxWaitMs, until = null) {
   const bot = S.bot
   const t0 = Date.now()
   const hp = bot.health
-  while ((force || isNight(bot)) && Date.now() - t0 < maxWaitMs) {
+  while ((until ? !until() : force || isNight(bot)) && Date.now() - t0 < maxWaitMs) {
     check(S)
-    if (force && Date.now() - t0 > 3000 && !isNight(bot)) break
+    if (force && !until && Date.now() - t0 > 3000 && !isNight(bot)) break
     if (bot.health < hp - 5) throw new Error('the shelter is not safe') // something gets at us
     await sleep(500)
   }
@@ -792,7 +795,7 @@ export async function pillar(S, { high = 4, maxWaitMs = 12 * 60000 } = {}) {
 
 // Seal ourselves in a 1x2 box (walls at feet and head height + roof), using
 // existing solid blocks where they already are. Waits until morning.
-export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave = true } = {}) {
+export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave = true, until = null } = {}) {
   const bot = S.bot
   if (!force && !isNight(bot)) return 'it is day; no shelter needed'
   if (inWater(bot) && !(await escapeWater(S))) throw new Error('cannot build a shelter while swimming')
@@ -804,7 +807,7 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   const missing = need.filter((p) => !isSolid(bot.blockAt(p)))
   // Not enough blocks for walls: a hole in the ground needs only one.
   if (buildBlocks(bot) < missing.length + 2) {
-    try { return await burrow(S, { force, maxWaitMs, leave }) } catch (err) {
+    try { return await burrow(S, { force, maxWaitMs, leave, until }) } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `${err.message}; building a box instead`)
     }
@@ -849,8 +852,8 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   }
   const sealed = walls.every((p) => isSolid(bot.blockAt(p)))
   S.log('survival', `shelter at ${here}: placed ${placed}, sealed=${sealed}`)
-  await waitMorning(S, force, maxWaitMs)
-  if (leave && !isNight(bot)) {
+  await waitMorning(S, force, maxWaitMs, until)
+  if (leave && (until || !isNight(bot))) {
     // open the side we came from
     for (const p of [here.plus(DIRS[0]).offset(0, 1, 0), here.plus(DIRS[0])]) await digHere(S, p).catch(() => {})
   }

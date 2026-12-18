@@ -204,6 +204,30 @@ async function main() {
       r.explosions = r.per.filter((p) => p.exploded).length
       return r
     })
+    // No room to run: the closed end of a tunnel, one wide, with cobblestone.
+    await scenario('creeper_tunnel', async () => {
+      const rows = []
+      for (let i = 0; i < Number(process.env.TUNNELS ?? 5); i++) {
+        const tz = a.z + 8
+        await cmd(`fill ${a.x - 6} ${a.y - 1} ${tz - 1} ${a.x + 6} ${a.y + 2} ${tz + 1} minecraft:stone`)
+        await cmd(`fill ${a.x - 4} ${a.y} ${tz} ${a.x - 1} ${a.y + 1} ${tz} minecraft:air`)
+        await prepMobFight()
+        await cmd(`clear ${NAME}`)
+        await cmd(`give ${NAME} minecraft:stone_sword`)
+        await cmd(`give ${NAME} minecraft:cobblestone 16`)
+        await cmd(`tp ${NAME} ${a.x - 3.5} ${a.y} ${tz + 0.5}`)
+        await sleep(800)
+        const death0 = await score('cb_death')
+        const d0 = await score('cb_dmg')
+        await cmd(`summon minecraft:creeper ${a.x - 0.8} ${a.y} ${tz + 0.5} {Tags:["cb"]}`)
+        await sleep(10000)
+        rows.push({ lost: ((await score('cb_dmg')) - d0) / 10, died: (await score('cb_death')) > death0 })
+        await clearMobs()
+      }
+      await cmd(`fill ${a.x - 6} ${a.y} ${a.z + 7} ${a.x + 6} ${a.y + 2} ${a.z + 9} minecraft:air`)
+      const deaths = rows.filter((r) => r.died).length
+      return { pass: !deaths, deaths, runs: rows.length, meanLost: +(rows.reduce((s, r) => s + r.lost, 0) / rows.length).toFixed(1), rows }
+    })
     await scenario('spider_x2', () => oneByOne('spider', 2, 6, 25000))
 
     await scenario('pack_4', async () => {

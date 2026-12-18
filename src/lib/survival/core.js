@@ -229,7 +229,7 @@ export async function waitCombat(S, maxMs = 60000) {
   const bot = S.bot
   if (bears(bot, 8).length) await flee(S)
   const c = bot.reflex?.combat
-  if (!c?.target) return
+  if (!c?.target) { await S.recover?.(); return }
   if (passBy(S)) { dropTarget(c); return }
   const end = Date.now() + maxMs
   S.bot.pathfinder.setGoal(null)
@@ -246,6 +246,7 @@ export async function waitCombat(S, maxMs = 60000) {
     await sleep(200)
   }
   if (c.target && !c.explicit) dropTarget(c)
+  await S.recover?.()
   // Hurt and nothing near: heal before going on (food 18+ heals in seconds).
   const until = Date.now() + 20000
   while (bot.health < 9 && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { check(S); await sleep(250) }

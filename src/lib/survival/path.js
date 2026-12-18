@@ -11,6 +11,9 @@
 //     on from fractional coordinates.
 //  4. When the path runs out short of the goal it never plans again (see
 //     `nudge` in goto, core.js).
+//  5. After placing a block it walks back to the spot it placed from, and plans
+//     nothing until it is there. When something knocks us away (a creeper blast
+//     in a cave) it never gets there, and every later walk stands still.
 
 const AIR = /^(cave_|void_)?air$/
 
@@ -42,6 +45,7 @@ export function patchPathfinder(S) {
 
   // Runs before the follower takes over the same array.
   bot.prependListener('path_update', (r) => {
+    for (const n of r.path) for (const p of n.toPlace) if (p.returnPos) p.returnPos.clone = () => stepBack(bot, p.returnPos)
     if (!S.busy) return
     for (let i = 0; i < r.path.length; i++) {
       const n = r.path[i]
@@ -52,6 +56,18 @@ export function patchPathfinder(S) {
       r.path[i] = c
     }
   })
+}
+
+// The spot to walk back to (see 5 above). The follower clones it every tick to
+// see if we are there: after 2 s, or when we are far off, we say that we are.
+function stepBack(bot, pos) {
+  const until = Date.now() + 2000
+  const spot = pos.offset(0, 0, 0)
+  spot.clone = () => {
+    const me = bot.entity.position
+    return Date.now() < until && me.distanceTo(pos.offset(0.5, 0, 0.5)) < 2 ? pos.offset(0, 0, 0) : me.offset(-0.5, 0, -0.5)
+  }
+  return spot
 }
 
 // Give the search its whole-block coordinates back (see 3 above).

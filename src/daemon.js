@@ -69,6 +69,9 @@ function createBot() {
     auth: 'offline',
     hideErrors: false,
   })
+  // Biome names in the server's order; mineflayer only gives their numbers.
+  const me = bot
+  bot._client.on('registry_data', (p) => { if (p.id === 'minecraft:worldgen/biome') me.biomeNames = p.entries.map((e) => e.key.replace('minecraft:', '')) })
   bot.loadPlugin(pathfinder)
   bot.loadPlugin(collectBlockPkg.plugin)
   bot.loadPlugin(toolPkg.plugin)

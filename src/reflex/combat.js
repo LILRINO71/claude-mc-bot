@@ -68,6 +68,8 @@ export function hitboxDistance(bot, target, from = bot.entity.position) {
   return eye.distanceTo(new Vec3(cx, cy, cz))
 }
 
+// Blocks to put in a creeper's way.
+const WALL = new Set(['cobblestone', 'cobbled_deepslate', 'stone', 'dirt', 'netherrack', 'andesite', 'diorite', 'granite', 'tuff', 'deepslate', 'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks', 'acacia_planks', 'dark_oak_planks'])
 const hdist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const usingItem = (e) => (Number(e.metadata?.[META_LIVING_FLAGS] ?? 0) & 1) === 1
 const usingOffhand = (e) => (Number(e.metadata?.[META_LIVING_FLAGS] ?? 0) & 3) === 3
@@ -673,6 +675,59 @@ export class CombatReflex {
     this.drive({ forward: true, sprint: true, jump: this.bot.entity.onGround })
   }
 
+  // No way to get clear of a creeper's blast in the ~25 ticks its fuse leaves:
+  // every open direction ends at a wall within a few blocks.
+  cornered(c) {
+    const me = this.bot.entity.position
+    if (c.position.distanceTo(me) > 5) return false
+    for (let i = 0; i < 16; i++) {
+      const dx = Math.sin(i * Math.PI / 8)
+      const dz = Math.cos(i * Math.PI / 8)
+      let s = 0
+      while (s < 5 && !this.solid(me.offset(dx * (s + 0.6), 0, dz * (s + 0.6))) && !this.solid(me.offset(dx * (s + 0.6), 1, dz * (s + 0.6)))) s += 0.5
+      // run past it only when it is not in the way
+      const at = me.offset(dx * s, 0, dz * s)
+      const past = hdist(me.offset(dx * Math.min(s, 1.5), 0, dz * Math.min(s, 1.5)), c.position) < 1
+      if (!past && hdist(at, c.position) > 5) return false
+    }
+    return true
+  }
+
+  // Put a block between us: a creeper that cannot see us stops its fuse, and
+  // what still explodes hits the block. One block at head height is enough.
+  wallOff(c) {
+    const bot = this.bot
+    if (this.walling || bot.handBusy) return
+    const item = bot.inventory.items().find((i) => WALL.has(i.name))
+    if (!item) return
+    const me = bot.entity.position
+    const eye = me.offset(0, 1.62, 0)
+    const to = c.position.offset(0, (c.height ?? 1.7) * 0.85, 0).minus(eye)
+    const len = to.norm()
+    const taken = (p) => [bot.entity, ...Object.values(bot.entities)].some((e) => e.type !== 'object' && e.type !== 'orb' &&
+      Math.abs(e.position.x - p.x - 0.5) < 0.5 + (e.width ?? 0.6) / 2 && Math.abs(e.position.z - p.z - 0.5) < 0.5 + (e.width ?? 0.6) / 2 &&
+      p.y < e.position.y + (e.height ?? 1.8) && p.y + 1 > e.position.y)
+    let spot = null
+    for (let s = 0.4; s < len && !spot; s += 0.2) {
+      const p = eye.plus(to.scaled(s / len)).floored()
+      const b = bot.blockAt(p)
+      if (b?.boundingBox === 'block') return // it cannot see us any more
+      if (b && !taken(p)) spot = p
+    }
+    if (!spot) return
+    for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+      const against = bot.blockAt(spot.offset(x, y, z))
+      if (against?.boundingBox !== 'block') continue
+      this.walling = true
+      this.lowerShield()
+      this.stats.walls = (this.stats.walls ?? 0) + 1
+      this.log('combat', `cornered by a creeper: ${item.name} between us`)
+      bot.equip(item, 'hand').then(() => bot._genericPlace(against, new Vec3(-x, -y, -z), { swingArm: 'right', forceLook: true }))
+        .catch((err) => this.log('combat', `wall: ${err.message}`)).finally(() => { setTimeout(() => { this.walling = false }, 150) })
+      return
+    }
+  }
+
   // --- the tick ------------------------------------------------------------
 
   // Server-side crit needs fallDistance > 0 and onGround false, both taken from
@@ -705,6 +760,7 @@ export class CombatReflex {
     const boom = this.creeperEmergency()
     if (boom && (!bot.handBusy || bot.entity.onGround)) {
       if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
+      if (this.cornered(boom)) this.wallOff(boom)
       this.flee(boom)
       return
     }

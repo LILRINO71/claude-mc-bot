@@ -7,9 +7,9 @@
 
 import {
   Abort, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
-  attacker, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, goals, Vec3,
+  attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, goals, Vec3,
 } from '../lib/survival/core.js'
-import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, isNight, exposed, escapeWater } from '../lib/survival/gather.js'
+import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
@@ -392,6 +392,7 @@ export async function install(bot, log) {
   async function nightGuard() {
     if (!isNight(bot) || !exposed(bot) || S.guarding) return
     if (S.guardFailed && Date.now() - S.guardFailed < 60000) return
+    if (inWater(bot) && !(await escapeWater(S))) { S.guardFailed = Date.now(); return } // at sea: keep swimming
     // armed and healthy with a tree close by: quicker to just get the wood
     const sword = bestTool(bot, 'sword')
     if (sword && tierOf(sword.name) >= 1 && bot.health >= 14) {
@@ -418,6 +419,24 @@ export async function install(bot, log) {
     } finally { S.guarding = false }
   }
   S.nightGuard = nightGuard
+
+  // Badly hurt with mobs about: wall ourselves in and heal before going on.
+  async function recover() {
+    if (S.recovering || S.guarding || S.hurry || bot.health > 10 || inWater(bot)) return
+    if (bot.food < 18 && !foodCount(bot) || !hostiles(bot, 32).length) return // would not heal, or no need to hide
+    if (S.recoverFailed && Date.now() - S.recoverFailed < 30000) return
+    const up = exposed(bot)
+    if (!up && cobbleCount(bot) < 9) return
+    S.recovering = true
+    log('survival', `hurt (${bot.health.toFixed(0)} HP): hiding to heal`)
+    const healed = () => (bot.health >= 18 || bot.food < 18 && !foodCount(bot)) && !(up && isNight(bot))
+    try { await (up ? burrow : shelter)(S, { force: true, until: healed }) } catch (err) {
+      if (err instanceof Abort) throw err
+      S.recoverFailed = Date.now()
+      log('survival', `could not hide: ${err.message}`)
+    } finally { S.recovering = false }
+  }
+  S.recover = recover
 
   async function foodGuard() {
     if (bot.food > 12 || foodCount(bot) > 0) return
