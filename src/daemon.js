@@ -1,0 +1,107 @@
+// Long-lived bot process. Owns the Minecraft connection and the per-tick
+// reflexes. Claude talks to it through the control API on 127.0.0.1 (see
+// control.js) via the MCP shim (mcp.js) or the autonomous brain (brain.js).
+//
+// Usage: node src/daemon.js [--host localhost] [--port 25565] [--name ClaudeBot]
+//        [--control 3070]
+
+import mineflayer from 'mineflayer'
+import pathfinderPkg from 'mineflayer-pathfinder'
+import collectBlockPkg from 'mineflayer-collectblock'
+import toolPkg from 'mineflayer-tool'
+import armorManager from 'mineflayer-armor-manager'
+import { Cooldown } from './cooldown.js'
+import { CombatReflex } from './reflex/combat.js'
+import { SurvivalReflex } from './reflex/survival.js'
+import { Actions } from './actions.js'
+import { startControl } from './control.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const { pathfinder, Movements } = pathfinderPkg
+const args = Object.fromEntries(
+  process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1]]] : acc), []),
+)
+const cfg = {
+  host: args.host ?? process.env.MC_HOST ?? 'localhost',
+  port: Number(args.port ?? process.env.MC_PORT ?? 25565),
+  username: args.name ?? process.env.MC_NAME ?? 'ClaudeBot',
+  control: Number(args.control ?? process.env.BOT_CONTROL_PORT ?? 3070),
+  version: args.version ?? '1.21.11',
+}
+
+const events = []
+let seq = 0
+export function log(kind, text) {
+  const e = { seq: ++seq, t: Date.now(), kind, text }
+  events.push(e)
+  if (events.length > 500) events.shift()
+  console.log(`[${new Date().toISOString().slice(11, 19)}] ${kind}: ${text}`)
+}
+
+// Every file in src/skills exports install(bot, log); each one registers its
+// actions with bot.actions.register(name, description, run) and may add its
+// own physicsTick reflexes. One file per skill area, so they never collide.
+async function loadSkills(bot) {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'skills')
+  if (!fs.existsSync(dir)) return
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js')).sort()) {
+    try {
+      const mod = await import(pathToFileURL(path.join(dir, f)).href)
+      await mod.install(bot, log)
+      log('status', `skills loaded: ${f}`)
+    } catch (err) {
+      log('error', `skills ${f} failed to load: ${err.message}`)
+    }
+  }
+}
+
+let bot
+let reconnectDelay = 2000
+
+function createBot() {
+  bot = mineflayer.createBot({
+    host: cfg.host,
+    port: cfg.port,
+    username: cfg.username,
+    version: cfg.version,
+    auth: 'offline',
+    hideErrors: false,
+  })
+  bot.loadPlugin(pathfinder)
+  bot.loadPlugin(collectBlockPkg.plugin)
+  bot.loadPlugin(toolPkg.plugin)
+  bot.loadPlugin(armorManager)
+
+  bot.once('spawn', () => {
+    reconnectDelay = 2000
+    const moves = new Movements(bot)
+    moves.allowParkour = true
+    moves.allowSprinting = true
+    moves.canDig = true
+    bot.pathfinder.setMovements(moves)
+    const cooldown = new Cooldown(bot)
+    const combat = new CombatReflex(bot, cooldown, log)
+    const survival = new SurvivalReflex(bot, combat, log)
+    bot.reflex = { cooldown, combat, survival }
+    bot.actions = new Actions(bot, log)
+    loadSkills(bot).then(() => log('status', `spawned as ${bot.username} at ${bot.entity.position.floored()} on ${cfg.host}:${cfg.port}`))
+  })
+  bot.on('chat', (username, message) => {
+    if (username === bot.username) return
+    log('chat', `<${username}> ${message}`)
+  })
+  bot.on('death', () => log('status', 'died'))
+  bot.on('kicked', (reason) => log('status', `kicked: ${typeof reason === 'string' ? reason : JSON.stringify(reason)}`))
+  bot.on('error', (err) => log('error', err.message))
+  bot.on('end', (reason) => {
+    log('status', `disconnected (${reason}); reconnecting in ${reconnectDelay / 1000}s`)
+    setTimeout(createBot, reconnectDelay)
+    reconnectDelay = Math.min(reconnectDelay * 2, 60000)
+  })
+}
+
+createBot()
+startControl({ port: cfg.control, getBot: () => bot, events, log })
+log('status', `control API on http://127.0.0.1:${cfg.control}`)
