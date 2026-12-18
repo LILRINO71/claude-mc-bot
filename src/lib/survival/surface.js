@@ -367,7 +367,7 @@ export async function travelToAny(S, points, { reach = 3, what = 'target' } = {}
 }
 
 const WOODED = /forest|taiga|jungle|savanna|swamp|grove|plains|meadow/
-const BARREN = /ocean|snowy_plains|ice|beach|shore|desert|badlands|mushroom/
+const BARREN = /pale_garden|ocean|snowy_plains|ice|beach|shore|desert|badlands|mushroom/
 // Nothing there for an empty-handed player: a cost for going there.
 function barren(bot, x, y, z) {
   const name = bot.biomeNames?.[bot.world.getBiome(new Vec3(x, y, z))]

@@ -259,22 +259,26 @@ function outmatched(bot) {
   const armed = bot.inventory.items().some((i) => /_(sword|axe)$/.test(i.name))
   const mobs = hostiles(bot, 16)
   if (!mobs.length || mobs.some((e) => e.name === 'creeper')) return false // the reflex does run from those
-  if (bot.health <= 6) return true
+  // One zombie loses to a sword, and it hits us in the back when we run.
+  if (bot.health <= 6) return !armed || mobs.length > 1 || RANGED.test(mobs[0].name)
   return !armed && bot.health <= 12 && (mobs.length > 1 || RANGED.test(mobs[0].name))
 }
 
 const RANGED = /skeleton|stray|bogged|pillager|witch|blaze/
 
 // Polar bears with a cub attack whoever comes near: 6 damage a hit and 30 HP.
-// They are slower than a sprinting player, so keep away and run.
-export const bears = (bot, range) => Object.values(bot.entities).filter((e) => e.name === 'polar_bear' && e.isValid && e.position.distanceTo(bot.entity.position) <= range)
+// They are slower than a sprinting player, so keep away and run. The same goes
+// for a creaking, which nothing can hurt, and a warden. Those two follow from
+// further away: 32 blocks for a creaking.
+const BEARS = { polar_bear: 1, creaking: 2, warden: 2 }
+export const bears = (bot, range) => Object.values(bot.entities).filter((e) => BEARS[e.name] && e.isValid && e.position.distanceTo(bot.entity.position) <= range * BEARS[e.name])
 
 // What a route should bend around: { x, y, z, r }.
 let found = { at: 0 }
 export function dangers(bot) {
   if (found.bot === bot && Date.now() - found.at < 250) return found.out // asked once per map column
-  const out = bears(bot, 128).map((e) => ({ ...xyz(e), r: 16, bear: true }))
-  for (const e of hostiles(bot, 128)) out.push({ ...xyz(e), r: e.equipment?.[0]?.name === 'trident' ? 24 : RANGED.test(e.name) ? 16 : 9 }) // a trident does 8 damage from 10 blocks away
+  const out = bears(bot, 128).map((e) => ({ ...xyz(e), r: 16 * BEARS[e.name], bear: true }))
+  for (const e of hostiles(bot, 128)) if (!BEARS[e.name]) out.push({ ...xyz(e), r: e.equipment?.[0]?.name === 'trident' ? 24 : RANGED.test(e.name) ? 16 : 9 }) // a trident does 8 damage from 10 blocks away
   found = { bot, at: Date.now(), out }
   return out
 }
@@ -288,16 +292,16 @@ async function flee(S) {
   const bot = S.bot
   const c = bot.reflex?.combat
   const was = c.enabled
-  S.log('survival', bears(bot, 8).length ? 'polar bear: running' : `outmatched at ${bot.health.toFixed(0)} HP: running`)
+  S.log('survival', bears(bot, 8).length ? `${bears(bot, 8)[0].name}: running` : `outmatched at ${bot.health.toFixed(0)} HP: running`)
   dropTarget(c)
   c.enabled = false
-  const end = Date.now() + 12000
+  const end = Date.now() + (bears(bot, 8).length ? 20000 : 12000)
   try {
     while (Date.now() < end && !S.task?.aborted) {
       const near = [...hostiles(bot, 20), ...bears(bot, 16)]
       if (!near.length) break
       useMoves(S, { canDig: false })
-      const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, 22))))
+      const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, 18 * (BEARS[e.name] ?? 1) + 4))))
       bot.pathfinder.setGoal(run)
       bot.setControlState('sprint', true)
       await sleep(1500)

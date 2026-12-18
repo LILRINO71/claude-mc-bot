@@ -439,6 +439,20 @@ export async function install(bot, log) {
   }
   S.recover = recover
 
+  // Before going under ground for long: hungry, we do not heal down there.
+  async function stockUp() {
+    const low = () => bot.food < 18 && !foodCount(bot)
+    if (!low()) return
+    log('survival', `hungry (food ${bot.food}, ${bot.health.toFixed(0)} HP): looking for food first`)
+    const end = Date.now() + 240000
+    while (Date.now() < end && (low() || foodCount(bot) < 3)) {
+      try {
+        await nightGuard()
+        if (!(await hunt(S, undefined, 64))) await explore(S, 64)
+      } catch (err) { if (err instanceof Abort) throw err; log('survival', `food: ${err.message}`); await sleep(500) }
+    }
+  }
+
   async function foodGuard() {
     if (bot.food > 12 || foodCount(bot) > 0) return
     try { await hunt(S, undefined, 24) } catch (err) { if (err instanceof Abort) throw err }
@@ -517,6 +531,7 @@ export async function install(bot, log) {
     // Iron: everything at once, then smelt in parallel furnaces.
     // Once a first batch is in, it smelts in furnaces left behind while we
     // keep mining (only with coal, so the wood stays for sticks and shield).
+    if (ironLeft() > count(bot, 'iron_ingot') + count(bot, 'raw_iron')) await stockUp()
     S.ironJob = null
     const inFurnace = () => S.ironJob?.n ?? 0
     const ironSide = async () => {

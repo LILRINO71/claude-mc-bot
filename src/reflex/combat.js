@@ -25,6 +25,9 @@ const HOSTILE = new Set([
   'blaze', 'wither_skeleton', 'piglin_brute', 'hoglin', 'zoglin', 'phantom', 'silverfish', 'endermite',
   'guardian', 'elder_guardian', 'vex', 'breeze', 'creaking', 'warden',
 ])
+// Nobody picks a fight with these: a creaking cannot be hurt at all (its heart
+// is a block somewhere near), and a warden kills in two hits.
+const RUN_FROM = new Set(['creaking', 'warden'])
 const RANGED = new Set(['skeleton', 'stray', 'bogged', 'pillager', 'witch', 'blaze'])
 // Mob melee reach (1.20.5+): the mob's box grown by sqrt(2.04) - 0.6 = 0.828
 // sideways must touch our box. In centre-to-centre horizontal distance that is
@@ -249,7 +252,7 @@ export class CombatReflex {
     let best = null
     let bestT = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !isHostile(e) || !e.isValid) continue
+      if (e === this.bot.entity || !isHostile(e) || !e.isValid || RUN_FROM.has(e.name)) continue
       const hd = hdist(e.position, me)
       if (hd > radius || Math.abs(e.position.y - me.y) > 6) continue
       const t = this.threat(e)
@@ -302,7 +305,7 @@ export class CombatReflex {
     let best = null
     let bestT = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !isHostile(e) || !e.isValid) continue
+      if (e === this.bot.entity || !isHostile(e) || !e.isValid || RUN_FROM.has(e.name)) continue
       const hd = hdist(e.position, me)
       if (Math.abs(e.position.y - me.y) > 4) continue
       const ok = (e.name === 'creeper' && hd < this.cfg.creeperRadius) ||
