@@ -30,7 +30,14 @@ export class Cooldown {
     this.tick = 0
     this.lastReset = -100
     bot.on('physicsTick', () => { this.tick++ })
-    bot.on('heldItemChanged', () => { this.lastReset = this.tick })
+    // Only another item type resets the charge, as in vanilla (Player.tick,
+    // isSameItem). This event also fires when a hit wears the sword or the shield.
+    let held = bot.heldItem?.name
+    bot.on('heldItemChanged', (item) => {
+      if (item?.name === held) return
+      held = item?.name
+      this.lastReset = this.tick
+    })
   }
 
   periodTicks() {

@@ -2,10 +2,7 @@
 // string or starts a long task and reports progress through log() events.
 // The per-tick reflexes keep running underneath every action.
 
-import pathfinderPkg from 'mineflayer-pathfinder'
 import { isHostile } from './reflex/combat.js'
-
-const { goals } = pathfinderPkg
 
 export class Actions {
   constructor(bot, log) {
@@ -15,7 +12,6 @@ export class Actions {
     this.registry = {
       state: { desc: 'Full status: health, food, position, inventory, nearby entities, current task.', run: () => this.state() },
       say: { desc: 'Send a chat message. args: {text}', run: (a) => { this.bot.chat(String(a.text).slice(0, 256)); return 'sent' } },
-      fight: { desc: 'Attack an entity until it dies. args: {target} = player name, mob type, or "nearest_hostile"', run: (a) => this.fight(a) },
       defend: { desc: 'Turn auto-defend on/off (attack hostiles within reach). args: {on}', run: (a) => { this.bot.reflex.combat.autoDefend = !!a.on; return `autoDefend=${!!a.on}` } },
       collect: { desc: 'Mine/collect blocks. args: {block, count?}', run: (a) => this.collect(a) },
       equip: { desc: 'Equip an item. args: {item, dest?: hand|off-hand|head|torso|legs|feet}', run: (a) => this.equip(a) },
@@ -98,24 +94,6 @@ export class Actions {
     ))
     cands.sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
     return cands[0] ?? null
-  }
-
-  fight({ target }) {
-    const e = this.findTarget(target)
-    if (!e) throw new Error(`no ${target} in sight`)
-    const combat = this.bot.reflex.combat
-    return this.startTask(`fight ${target}`, async (task) => {
-      combat.engage(e)
-      // Path toward the target while combat handles the last few blocks.
-      while (!task.aborted && combat.target === e && e.isValid) {
-        const d = e.position.distanceTo(this.bot.entity.position)
-        if (d > 6) this.bot.pathfinder.setGoal(new goals.GoalFollow(e, 2), true)
-        else this.bot.pathfinder.setGoal(null)
-        await new Promise((r) => setTimeout(r, 250))
-      }
-      this.bot.pathfinder.setGoal(null)
-      return e.isValid ? 'target lost' : 'target dead'
-    })
   }
 
   collect({ block, count = 1 }) {

@@ -1,5 +1,5 @@
 node_modules/
-test-server/
+test-server*/
 *.log
 .env
 

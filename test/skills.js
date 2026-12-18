@@ -4,12 +4,14 @@
 //
 //   node test/skills.js                 all scenarios
 //   ONLY=progress node test/skills.js   scenarios whose name starts with ONLY
-//   SPOTS="-4400,-4400;-3504,-4464"     fresh spots for the progression runs
+//   SPOTS="-4400,-4400;-3504,-4464,night"  fresh spots for the progression
+//                                       runs; ",night" starts it at time 13500
+//   NAME=SkillBot2 CONTROL=3181         a second bot next to the first
 
 import { cmd, closeRcon, startBot, sleep, health as hp } from './lib.js'
 
-const NAME = 'SkillBot'
-const CONTROL = 3081
+const NAME = process.env.NAME ?? 'SkillBot'
+const CONTROL = Number(process.env.CONTROL ?? 3081)
 const report = {}
 const only = process.env.ONLY ? process.env.ONLY.split(',') : null
 const want = (name) => !only || only.some((o) => name.startsWith(o))
@@ -22,29 +24,72 @@ const SPOT = {
   diamond: (process.env.DIAMOND_SPOT ?? '-4928,-3904').split(',').map(Number),
   misc: (process.env.MISC_SPOT ?? '-4224,-3204').split(',').map(Number),
 }
-const PROGRESS_SPOTS = (process.env.SPOTS ?? '-4400,-4400;-3504,-4464').split(';').map((s) => s.split(',').map(Number))
+const PROGRESS_SPOTS = (process.env.SPOTS ?? '-4400,-4400;-3504,-4464').split(';').map((s) => s.split(','))
 
 // ---------- server truth ----------
 
+// With several RCON clients at once the server now and then hands one of them
+// the reply meant for another: ask again until the reply is about us.
+async function ask(c, re) {
+  for (let i = 0; i < 8; i++) {
+    const r = await cmd(c)
+    if (re.test(r)) return r
+    await sleep(60 + 40 * i)
+  }
+  throw new Error(`no proper reply to: ${c}`)
+}
+const data = (path) => ask(`data get entity ${NAME} ${path}`, new RegExp(`^${NAME} has the following|^Found no elements`))
+
 async function serverInv() {
-  const raw = await cmd(`data get entity ${NAME} Inventory`)
+  const raw = await data('Inventory')
   const inv = {}
   for (const m of raw.matchAll(/count: (\d+), Slot: -?\d+b, id: "minecraft:(\w+)"/g)) inv[m[2]] = (inv[m[2]] ?? 0) + Number(m[1])
   return inv
 }
 async function serverEquip() {
-  const raw = await cmd(`data get entity ${NAME} equipment`)
+  const raw = await data('equipment')
   const eq = {}
   for (const m of raw.matchAll(/(\w+): \{[^{}]*?id: "minecraft:(\w+)"/g)) eq[m[1]] = m[2]
   return eq
 }
 async function serverPos() {
-  const raw = await cmd(`data get entity ${NAME} Pos`)
+  const raw = await data('Pos').catch(() => '')
   const m = raw.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/)
   return m ? m.slice(1).map((v) => Math.floor(Number(v))) : null
 }
 async function gameTime() {
-  return Number((await cmd('time query gametime')).match(/(\d+)/)[1])
+  return Number((await ask('time query gametime', /^The time is/)).match(/(\d+)/)[1])
+}
+// Deaths of the bot as the server counts them.
+const DEATHS = `d_${NAME}`.slice(0, 16)
+async function serverDeaths() {
+  await cmd(`scoreboard objectives add ${DEATHS} deathCount`)
+  const r = await ask(`scoreboard players get ${NAME} ${DEATHS}`, new RegExp(`^${NAME} has |^Can't get value`))
+  return Number(r.match(/has (-?\d+)/)?.[1] ?? 0)
+}
+async function dayTime() {
+  return Number((await ask('time query daytime', /^The time is/)).match(/(\d+)/)[1])
+}
+// The clock is shared with other test bots: note when somebody else moves it
+// (a night start is worth less when the night was cut short).
+async function watchClock() {
+  const base = async () => ((await dayTime()) - (await gameTime()) % 24000 + 48000) % 24000
+  let last = await base()
+  const t0 = Date.now()
+  const jumps = []
+  let odd = 0
+  const iv = setInterval(async () => {
+    try {
+      const b = await base()
+      const d = Math.abs(b - last)
+      if (d < 400 || d > 23600) { last = b; odd = 0; return }
+      if (++odd < 2) return // one odd reading is not a jump
+      jumps.push({ afterMin: +((Date.now() - t0) / 60000).toFixed(1), now: await dayTime() })
+      last = b
+      odd = 0
+    } catch {}
+  }, 5000)
+  return { jumps, stop: () => clearInterval(iv) }
 }
 async function isSolidAt(x, y, z) {
   const r = await cmd(`execute if block ${x} ${y} ${z} #minecraft:replaceable`)
@@ -166,23 +211,38 @@ try {
 
   for (let i = 0; i < PROGRESS_SPOTS.length; i++) {
     await scenario(`progress_${i + 1}`, async () => {
-      const [x, z] = PROGRESS_SPOTS[i]
+      const [x, z] = PROGRESS_SPOTS[i].map(Number)
+      const night = PROGRESS_SPOTS[i][2] === 'night'
       const at = await freshSpot(x, z)
       const empty = Object.keys(await serverInv()).length === 0
+      const wetStart = /passed/i.test(await cmd(`execute as ${NAME} at @s if block ~ ~ ~ minecraft:water`))
+      const d0 = await serverDeaths()
+      const day0 = await dayTime()
       const g0 = await gameTime()
       const w0 = Date.now()
-      const r = await run('progress', { goal: 'iron_gear' }, 40 * 60000)
+      if (night) await cmd('time set 13500')
+      const startTime = await dayTime()
+      const clock = await watchClock()
+      let r
+      try {
+        r = await run('progress', { goal: 'iron_gear' }, 40 * 60000)
+      } finally {
+        clock.stop()
+        // put the clock back to where it would be without us
+        if (night && !clock.jumps.length) await cmd(`time set ${(day0 + (await gameTime()) - g0) % 24000}`)
+      }
       const inv = await serverInv()
       const eq = await serverEquip()
       const need = ['iron_pickaxe', 'iron_sword', 'iron_axe', 'iron_shovel', 'bucket', 'shield']
       const armor = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots']
       const holds = (n) => (inv[n] ?? 0) > 0 || Object.values(eq).includes(n)
       const missing = [...need, ...armor].filter((n) => !holds(n))
-      const deaths = r.deaths
+      const deaths = Math.max(r.deaths ?? 0, (await serverDeaths()) - d0)
       return {
-        pass: missing.length === 0, startedEmpty: empty, spot: [x, z], start: at.pos, end: await serverPos(),
+        ...r, pass: missing.length === 0 && deaths === 0, deaths, startedEmpty: empty, spot: [x, z], startTime, wetStart, clockJumps: clock.jumps,
+        start: at.pos, end: await serverPos(),
         wallMin: +((Date.now() - w0) / 60000).toFixed(1), gameMin: +(((await gameTime()) - g0) / 1200).toFixed(1),
-        missing, equipment: eq, inventory: inv, deaths, ...r,
+        missing, equipment: eq, inventory: inv,
       }
     })
   }
@@ -243,7 +303,7 @@ try {
     const r = await run('mine', { block: 'stone', count: 24 }, 5 * 60000)
     const inv = await serverInv()
     const picks = await cmd(`execute if items entity ${NAME} container.* minecraft:stone_pickaxe[damage~{durability:{min:80}}]`)
-    const raw = await cmd(`data get entity ${NAME} Inventory`)
+    const raw = await data('Inventory')
     const free = 36 - [...raw.matchAll(/Slot: (\d+)b/g)].filter((m) => +m[1] < 36).length // bag started with 0 free
     return { pass: r.ok && junk(inv) < junk(before) && free >= 4 && /passed/.test(picks), freeSlots: free, junkBefore: junk(before), junkAfter: junk(inv), freshPickaxe: picks.trim(), ...r }
   })
@@ -311,6 +371,31 @@ try {
   })
   // A real (short) night. Time is global and shared with other test bots, so
   // the night lasts at most ~70 s and the old time is put back afterwards.
+  // A pool in solid ice whose bank stands two blocks above the water, so it has
+  // to be dug away while swimming. This once held the bot for half an hour.
+  await scenario('icy_bank', async () => {
+    const [x, y, z] = (await freshSpot(...SPOT.shelter)).pos.map(Math.floor)
+    const t = y + 20
+    await cmd(`fill ${x - 8} ${t - 7} ${z - 8} ${x + 8} ${t + 2} ${z + 8} minecraft:packed_ice`)
+    await cmd(`fill ${x - 8} ${t + 3} ${z - 8} ${x + 8} ${t + 6} ${z + 8} minecraft:air`)
+    await cmd(`fill ${x - 3} ${t - 5} ${z - 3} ${x + 3} ${t + 2} ${z + 3} minecraft:air`)
+    await cmd(`fill ${x - 3} ${t - 5} ${z - 3} ${x + 3} ${t} ${z + 3} minecraft:water`)
+    await cmd(`tp ${NAME} ${x + 0.5} ${t} ${z + 0.5}`)
+    await sleep(1500)
+    const t0 = Date.now()
+    await bot.act('shelter', { force: true, waitMs: 1000 }) // its first step is leaving the water
+    let out = null
+    while (out === null && Date.now() - t0 < 120000) {
+      const p = (await serverPos()) ?? [x, t, z]
+      if (p[1] >= t + 2.9 || Math.max(Math.abs(p[0] - x - 0.5), Math.abs(p[2] - z - 0.5)) > 3.6) out = (Date.now() - t0) / 1000
+      else await sleep(500)
+    }
+    await bot.act('stop', {})
+    await cmd(`fill ${x - 8} ${t - 7} ${z - 8} ${x + 8} ${t + 6} ${z + 8} minecraft:air`)
+    const notes = (await drainEvents()).filter((e) => e.kind === 'survival').map((e) => e.text).slice(-8)
+    return { pass: out !== null && out < 90, outAfter: out, notes }
+  })
+
   await scenario('night', async () => {
     await freshSpot(...SPOT.shelter)
     await cmd(`give ${NAME} minecraft:white_bed`)
@@ -337,6 +422,7 @@ try {
       await poll
       out.sleep = { ok: s.ok && sleptOnServer, result: s.result ?? s.error, bedBack: ((await serverInv()).white_bed ?? 0) > 0 }
       // 2) no bed: shelter for 40 s of night
+      await cmd('time set 13500') // sleeping alone on the server ends the night
       await cmd(`clear ${NAME} minecraft:white_bed`)
       const sh = await run('shelter', { waitMs: 40000, leave: false }, 90000)
       const hp1 = await hp(NAME)
@@ -351,6 +437,7 @@ try {
 } finally {
   console.log('REPORT ' + JSON.stringify(report))
   bot.kill()
+  await cmd(`scoreboard objectives remove ${DEATHS}`).catch(() => {})
   await cmd(`kick ${NAME} test done`).catch(() => {})
   await closeRcon()
   process.exit(0)

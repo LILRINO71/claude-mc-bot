@@ -3,15 +3,16 @@
 
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk,
-  goto, waitCombat, digAt, collectDrops, liquidNear, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, goals, Vec3,
+  goto, gotoAny, waitCombat, attacker, hostiles, digBlock, digAt, collectDrops, liquidNear, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
+import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
 
 const key = (p) => `${p.x},${p.y},${p.z}`
 const DIRS = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 const LIQ = ['lava', 'water']
 const isFree = (b) => b && b.boundingBox === 'empty' && !LIQ.includes(b.name)
-const isSolid = (b) => b && b.boundingBox === 'block' && !LIQ.includes(b.name)
+const isSolid = (b) => b && b.boundingBox === 'block' && !LIQ.includes(b.name) && b.name !== 'pointed_dripstone'
 
 export function isNight(bot) {
   const t = bot.time.timeOfDay
@@ -31,9 +32,55 @@ export function exposed(bot) {
 
 // ---------- exploring ----------
 
+// From a cave or mine back to open sky: the way we came, else stairs up.
+// Searching for trees down there finds nothing.
+async function climb(S) {
+  const bot = S.bot
+  S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
+  if (S.trail?.length > 1) {
+    try { await goBack(S) } catch (err) { if (err instanceof Abort) throw err }
+    if (exposed(bot)) return true
+  }
+  // A search from a big cave runs out of time, so dig stairs like a player.
+  let dir = DIRS[0]
+  let fails = 0
+  for (let i = 0; i < 120 && !exposed(bot) && fails < 12; i++) {
+    check(S)
+    await sleep(10)
+    await waitCombat(S)
+    const p = bot.entity.position.floored()
+    const clear = (d) => [p.offset(0, 2, 0), p.plus(d).offset(0, 1, 0), p.plus(d).offset(0, 2, 0)]
+    const ok = (d) => clear(d).every((c) => bot.blockAt(c) && !LIQ.includes(bot.blockAt(c).name) && !liquidNear(bot, c, LIQ))
+    const open = [dir, ...DIRS.filter((d) => d !== dir)].filter(ok)
+    const d = open.find((q) => isSolid(bot.blockAt(p.plus(q)))) ?? open[0]
+    let up = false
+    if (d) {
+      dir = d
+      try {
+        if (await patchFloor(S, p.plus(d))) {
+          for (const c of clear(d)) if (!(await digHere(S, c, { drop: false }))) throw new Error('cannot dig')
+          up = await stepTo(S, p.plus(d).offset(0, 1, 0))
+        }
+      } catch (err) { if (err instanceof Abort) throw err }
+    }
+    if (up) { fails = 0; continue }
+    fails++
+    dir = DIRS[(DIRS.indexOf(dir) + 1) % 4]
+    if (fails % 4 === 0) { try { await strip(S, 4) } catch (err) { if (err instanceof Abort) throw err } }
+  }
+  return exposed(bot)
+}
+
+// Go and see new ground: over the surface map when the sky is open, else a
+// walk in a random direction.
 export async function explore(S, dist = 40) {
   const bot = S.bot
-  for (let t = 0; t < 6; t++) {
+  if (!exposed(bot)) await climb(S)
+  if (exposed(bot)) {
+    await waitCombat(S)
+    if (await roam(S, dist)) return
+  }
+  for (let t = 0; t < 4; t++) {
     check(S)
     if (S.exploreAngle === undefined || t > 0) S.exploreAngle = (S.exploreAngle ?? Math.random() * 2 * Math.PI) + (t ? (Math.random() - 0.5) * Math.PI : 0)
     const p = bot.entity.position
@@ -60,34 +107,52 @@ export async function gatherWood(S, n) {
   let explores = 0
   let fails = 0
   let pending = null
+  let cut = 0 // logs on the ground, not picked up yet
+  const good = (p) => !S.bad.has(key(p)) && !liquidNear(bot, p, LIQ)
   while (count(bot, isLog) < target) {
     check(S)
+    await sleep(50) // see mine(): never spin
     await dropJunk(bot)
+    await waitCombat(S)
+    await S.nightGuard?.() // dusk can fall while we are still looking for trees
+    if (inWater(bot) && !exposed(bot)) await escapeWater(S) // fell into a flooded cave
     const me = bot.entity.position
-    const found = bot.findBlocks({ matching: ids, maxDistance: 48, count: 120 })
-      .filter((p) => !S.bad.has(key(p)))
-      .map((p) => ({ p, s: Math.hypot(p.x - me.x, p.z - me.z) + 2 * Math.max(0, p.y - me.y - 3) + 0.5 * Math.abs(p.y - me.y) }))
-      .sort((a, b) => a.s - b.s)
-    if (!found.length) {
-      if (pending) { await collectDrops(S, pending, 8, 6000); pending = null; continue }
-      if (++explores > 8) throw new Error('no trees found after exploring')
-      await explore(S, 48)
-      continue
-    }
-    const p = found[0].p
-    // pick up once per tree: before leaving a tree, collect what fell from it
-    if (pending && Math.hypot(pending.x - p.x, pending.z - p.z) > 3) {
+    const score = (p) => Math.hypot(p.x - me.x, p.z - me.z) + 2 * Math.max(0, p.y - me.y - 3) + 0.5 * Math.abs(p.y - me.y)
+    const near = inWater(bot) ? [] : bot.findBlocks({ matching: ids, maxDistance: 20, count: 120 }).filter(good)
+      .map((p) => ({ p, s: score(p) })).sort((a, b) => a.s - b.s).map((o) => o.p)
+    // pick up once per tree, or as soon as enough logs lie there
+    if (pending && (count(bot, isLog) + cut >= target || !near.some((p) => Math.hypot(pending.x - p.x, pending.z - p.z) <= 3))) {
       await collectDrops(S, pending, 8, 6000)
       pending = null
-      if (count(bot, isLog) >= target) break
+      cut = 0
+      continue
     }
+    if (!near.length) {
+      // The whole loaded area: the cheapest tree to walk or swim to.
+      const far = bot.findBlocks({ matching: ids, maxDistance: 112, count: 400 }).filter(good)
+      let ok = false
+      try { ok = far.length > 0 && exposed(bot) && await travelToAny(S, far, { what: 'trees' }) } catch (err) {
+        if (err instanceof Abort) throw err
+        S.log('survival', `wood: ${err.message}`)
+      }
+      if (ok && bot.findBlocks({ matching: ids, maxDistance: 20, count: 60 }).some(good)) continue
+      if (++explores > 12) throw new Error('no trees found after exploring')
+      await explore(S, 80)
+      continue
+    }
+    const inReach = near.filter((p) => eyeTo(bot, p) <= 4.4)
+    const batch = inReach.length ? [inReach[0]] : near.slice(0, 12)
+    let p = batch[0]
     try {
+      if (!inReach.length) p = await gotoAny(S, batch.map((pos) => ({ pos, goal: new GoalReach(pos) })), { timeout: 40000, tries: 1 })
       await digAt(S, p, { reach: true })
       pending = p
+      cut++
       S.log('survival', `wood: ${count(bot, isLog)}/${target} logs`)
     } catch (err) {
       if (err instanceof Abort) throw err
-      S.bad.add(key(p))
+      // none of them can be reached from here, not only the nearest one
+      for (const q of inReach.length ? [p] : batch) S.bad.add(key(q))
       if (++fails > 25) throw new Error(`wood: too many failures (${err.message})`)
     }
   }
@@ -95,6 +160,8 @@ export async function gatherWood(S, n) {
   await collectDrops(S, pending ?? bot.entity.position, 8, 4000)
   return count(bot, isLog)
 }
+
+const eyeTo = (bot, p) => bot.entity.position.offset(0, 1.62, 0).distanceTo(p.offset(0.5, 0.5, 0.5))
 
 // ---------- pickaxe upkeep ----------
 
@@ -149,9 +216,17 @@ export function inWater(bot) {
   return bot.entity.isInWater || LIQ.includes(bot.blockAt(p)?.name) || LIQ.includes(bot.blockAt(p.offset(0, 1, 0))?.name)
 }
 export async function escapeWater(S) {
+  if (S.escaping) return !inWater(S.bot)
+  S.escaping = true
+  try { return await leaveWater(S) } finally { S.escaping = false }
+}
+async function leaveWater(S) {
   const bot = S.bot
   if (!inWater(bot)) return true
   S.log('survival', 'in water: getting out')
+  if (exposed(bot)) {
+    try { if (await toLand(S)) return true } catch (err) { if (err instanceof Abort) throw err }
+  }
   const me = bot.entity.position
   const dry = bot.findBlocks({
     matching: (b) => b && b.boundingBox === 'empty' && !LIQ.includes(b.name),
@@ -195,9 +270,9 @@ export async function escapeWater(S) {
 }
 
 // Dig a block we are already next to (no walking).
-async function digHere(S, pos) {
+async function digHere(S, pos, { drop = true } = {}) {
   const bot = S.bot
-  for (let k = 0; k < 8; k++) {
+  for (let k = 0; k < 14; k++) {
     check(S)
     const b = bot.blockAt(pos)
     if (!b || isFree(b)) return true
@@ -206,14 +281,14 @@ async function digHere(S, pos) {
     await waitCombat(S)
     bot.handBusy = true
     try {
-      if (!(await equipFor(S, b))) {
+      if (!(await equipFor(S, b)) && drop) {
         // stone-like blocks need a pickaxe: craft one if we can
         bot.handBusy = false
         await ensurePickaxe(S, 0)
         bot.handBusy = true
         if (!(await equipFor(S, b))) throw new Error(`no tool for ${b.name}`)
       }
-      await bot.dig(b, true)
+      if (!(await digBlock(S, b))) await sleep(300) // a mob: the loop waits for the fight
     } finally { bot.handBusy = false }
     await sleep(60)
   }
@@ -303,6 +378,7 @@ export async function staircase(S, targetY, maxSteps = 10, toward = null) {
   S.stairDir ??= DIRS[Math.floor(Math.random() * 4)]
   while (steps < maxSteps && bot.entity.position.y > targetY + 0.5) {
     check(S)
+    await sleep(10)
     await waitCombat(S)
     await dropJunk(bot)
     await ensurePickaxe(S, 0)
@@ -346,6 +422,7 @@ export async function strip(S, len = 8) {
   let turns = 0
   for (let i = 0; i < len; i++) {
     check(S)
+    await sleep(10)
     await waitCombat(S)
     await dropJunk(bot)
     await ensurePickaxe(S, 0)
@@ -396,7 +473,8 @@ function oreScore(bot, p, me, ids) {
     if (ids.includes(b.type)) vein++
     else if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) === 1 && (b.name === 'air' || b.name === 'cave_air')) open = true
   }
-  const d = p.distanceTo(me)
+  const d = p.distanceTo(me) + (liquidNear(bot, p, ['water']) ? 25 : 0) +
+    (/sand$|gravel$/.test(bot.blockAt(p.offset(0, 1, 0))?.name ?? '') ? 20 : 0) // it would fall on us
   return d + 1.5 * Math.max(0, p.y - me.y - 1) + (p.y < me.y - 1 ? 1.5 * (me.y - p.y) : 0) - Math.min(vein, 6) * 1.2 - (open ? Math.min(6, d * 0.3) : 0)
 }
 
@@ -419,15 +497,20 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
   const got = () => (dropPred ? count(bot, dropPred) + credit() - start : dug)
   let fails = 0
   let streak = 0 // skips in a row: the area is bad (water, no paths)
+  let idle = 0 // staircases in a row that went nowhere
   let moves = 0
   const moveOn = async (why) => {
     if (++moves > 8) throw new Error(`mine ${what}: no luck after ${moves - 1} relocations (${why})`)
     streak = 0
     await relocate(S, 28)
   }
+  const plain = !/_ore$|debris/.test(spec.blocks[0]) // plenty of it: never open a hole into water for it
   const vein = [] // connected ore blocks still to dig: finish a vein first
   while (got() < n) {
     check(S)
+    // Every round takes real time. Without this a round in which all steps
+    // return at once spins and freezes the whole bot, control API included.
+    await sleep(50)
     if (Date.now() - t0 > maxMs) throw new Error(`mine ${what}: time budget spent, got ${got()}/${n}`)
     await dropJunk(bot)
     if (inWater(bot) && !(await escapeWater(S))) await moveOn('stuck in water')
@@ -442,18 +525,26 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
       if (ids.includes(bot.blockAt(q)?.type) && !S.bad.has(key(q)) && !liquidNear(bot, q, ['lava'])) next = q
     }
     const found = next ? [{ p: next }] : bot.findBlocks({ matching: ids, maxDistance: maxDist, count: 64 })
-      .filter((p) => !S.bad.has(key(p)) && !liquidNear(bot, p, ['lava']) && p.y > -63)
+      .filter((p) => !S.bad.has(key(p)) && !liquidNear(bot, p, plain ? LIQ : ['lava']) && p.y > -63)
       .map((p) => ({ p, s: oreScore(bot, p, me, ids) }))
       .sort((a, b) => a.s - b.s)
     if (found.length) {
-      const p = found[0].p
+      let p = found[0].p
       const tDig = Date.now()
+      let tried = [p]
       try {
         // Far below: walk our own staircase down to its level (fast, never
         // straight down); the pathfinder then only tunnels sideways.
         const dy = bot.entity.position.y - p.y
         if (dy > 3) {
           try { await staircase(S, p.y, Math.ceil(dy) + 1, p) } catch (err) { if (err instanceof Abort) throw err }
+        }
+        // About level with us: let one search pick the cheapest of the best
+        // few, the straight-line nearest is often behind a wall or water.
+        if (!next && dy <= 3 && found.length > 1) {
+          tried = found.slice(0, 8).filter((o) => o.s < found[0].s + 10).map((o) => o.p)
+          p = await gotoAny(S, tried.map((pos) => ({ pos, goal: new GoalAdjacent(pos) })), { timeout: 45000, tries: 1 })
+          tried = [p]
         }
         if (await digAt(S, p)) dug++
         await collectDrops(S, p, 5, 3000)
@@ -469,8 +560,8 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
         if (err instanceof Abort) throw err
         // a reflex (hazard, combat) interrupted us: not the block's fault
         if (/aborted|goal was changed/i.test(err.message) && ++fails <= 40) { await waitCombat(S); continue }
-        S.bad.add(key(p))
-        S.log('survival', `mine ${what}: skip ${p} (${err.message})`)
+        for (const q of tried) S.bad.add(key(q))
+        S.log('survival', `mine ${what}: skip ${tried.length > 1 ? `${tried.length} near ` : ''}${p} (${err.message})`)
         if (++fails > 60) throw new Error(`mine ${what}: too many failures`)
         if (++streak >= 8) await moveOn('unreachable ores')
       }
@@ -480,7 +571,12 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
       if (!descend) throw new Error(`no ${what} within ${maxDist} blocks`)
       if (spec.y !== null && bot.entity.position.y > spec.y + 3) {
         S.log('survival', `no ${what} in range at y=${Math.floor(me.y)}, stairs down toward y=${spec.y}`)
-        try { await staircase(S, spec.y, 8) } catch (err) { if (err instanceof Abort) throw err; S.stairDir = null; await strip(S, 4) }
+        // An open cave ends the staircase at once. Try another side, and walk
+        // away when every side is open: calling it again changes nothing.
+        const from = bot.entity.position.clone()
+        try { if (await staircase(S, spec.y, 8) === 'cave') S.stairDir = null } catch (err) { if (err instanceof Abort) throw err; S.stairDir = null; await strip(S, 4) }
+        if (bot.entity.position.distanceTo(from) > 1) idle = 0
+        else if (++idle >= 6) { idle = 0; await moveOn('a cave below on every side') }
       } else if (spec.y !== null) {
         S.log('survival', `no ${what} in range at y=${Math.floor(me.y)}, strip-mining`)
         await strip(S, 10)
@@ -546,6 +642,149 @@ const BUILD = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack', 'stone'
 const buildBlocks = (bot) => count(bot, (n) => BUILD.includes(n) || n.endsWith('_planks'))
 const pickBuild = (bot) => findItem(bot, (n) => BUILD.includes(n)) ?? findItem(bot, (n) => n.endsWith('_planks'))
 
+// ---- burrow: what a player does with an empty bag ----
+
+// Soil that drops a block we can use as the lid. Sand and gravel would fall
+// on our head, so they never make a lid (they are fine as walls).
+const SOIL = ['dirt', 'grass_block', 'coarse_dirt', 'podzol', 'rooted_dirt', 'mycelium', 'mud', 'moss_block']
+const pickLid = (bot) => pickBuild(bot) ?? findItem(bot, isLog)
+
+// Seconds to dig a 1x1 hole 3 deep at column c (c = feet level), or null
+// when it is not safe: water, lava or a cave next to it, or no lid.
+function burrowCost(bot, c) {
+  const at = (x, y, z) => bot.blockAt(c.offset(x, y, z))
+  if (!at(0, 0, 0) || at(0, 0, 0).boundingBox !== 'empty' || LIQ.includes(at(0, 0, 0).name)) return null
+  if (!isSolid(at(0, -4, 0)) || at(0, -4, 0).name === 'magma_block') return null
+  let lid = !!pickLid(bot)
+  let secs = 0
+  for (let d = 1; d <= 3; d++) {
+    const b = at(0, -d, 0)
+    if (!isSolid(b) || !b.diggable || /_bed$|chest|spawner/.test(b.name)) return null
+    // the lid goes in at the top level: there one solid side is enough
+    const sides = DIRS.map((s) => at(s.x, -d, s.z))
+    if (sides.some((b) => !b || LIQ.includes(b.name)) || sides.filter(isSolid).length < (d === 1 ? 1 : 4)) return null
+    let tool = null
+    try { tool = bot.pathfinder.bestHarvestTool(b) } catch {}
+    secs += b.digTime(tool?.type ?? null, false, false, false, [], {}) / 1000
+    if (SOIL.includes(b.name) || BUILD.includes(b.name) && tool && b.harvestTools?.[tool.type]) lid = true
+  }
+  for (const s of DIRS) if (LIQ.includes(at(s.x, 0, s.z)?.name)) return null // would run in on us
+  return lid && secs < 40 ? secs : null
+}
+
+// Dig three down, close the hole above our head and wait for the morning.
+export async function burrow(S, opts = {}) {
+  S.hurry = true
+  try { return await digIn(S, opts) } finally { S.hurry = false }
+}
+async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true } = {}) {
+  const bot = S.bot
+  let why = 'no safe column'
+  for (let t = 0; t < 4; t++) {
+    check(S)
+    await waitCombat(S)
+    if (inWater(bot) && !(await escapeWater(S))) throw new Error('burrow: still in the water')
+    const me = bot.entity.position
+    const spots = (await columnsNear(S, 14)).filter((c) => !S.bad.has('burrow' + key(c)))
+      .map((c) => ({ c, s: burrowCost(bot, c) })).filter((o) => o.s !== null)
+      .map((o) => ({ ...o, s: o.s + o.c.distanceTo(me) * 0.3 })).sort((a, b) => a.s - b.s)
+    if (!spots.length) {
+      // beach, desert, bare rock or a thin shore: go to the nearest good spot
+      S.log('survival', 'burrow: no good ground here, looking for some')
+      const end = await travel(S, (x, z, c) => (c.kind === 1 && !S.bad.has('burrow' + key(new Vec3(x, c.y, z))) && burrowCost(bot, new Vec3(x, c.y, z)) !== null ? 0 : null), { what: 'ground to dig in', tries: 3 })
+      if (!end) break
+      continue
+    }
+    const c = spots[0].c
+    const inColumn = () => { const p = bot.entity.position.floored(); return p.x === c.x && p.z === c.z && !inWater(bot) }
+    try {
+      await goto(S, new goals.GoalBlock(c.x, c.y, c.z), { timeout: 15000, tries: 1 })
+      await center(bot, true)
+      for (let d = 1; d <= 3 && inColumn(); d++) {
+        if (!(await digHere(S, c.offset(0, -d, 0), { drop: false }))) throw new Error('cannot dig')
+        for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(50)
+      }
+      if (!inColumn()) throw new Error('moved out of the hole')
+      for (let i = 0; i < 20 && !pickLid(bot); i++) await sleep(100) // the drops
+      const lid = pickLid(bot)
+      if (!lid) throw new Error('no block for the lid')
+      await placeAt(S, lid.name, c.offset(0, -1, 0))
+      if (!isSolid(bot.blockAt(c.offset(0, -1, 0)))) throw new Error('the lid is missing')
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      why = err.message
+      S.bad.add('burrow' + key(c))
+      S.log('survival', `burrow at ${c} failed: ${why}`)
+      if (bot.entity.position.y < c.y - 0.5) await goto(S, new goals.GoalNear(c.x, c.y, c.z, 1), { timeout: 15000, tries: 1 }).catch((e) => { if (e instanceof Abort) throw e })
+      continue
+    }
+    const here = c.offset(0, -3, 0)
+    S.log('survival', `burrow at ${here}: sealed`)
+    S.hurry = false
+    await waitMorning(S, force, maxWaitMs)
+    if (leave && !isNight(bot)) {
+      await digHere(S, c.offset(0, -1, 0)).catch((e) => { if (e instanceof Abort) throw e })
+      await goto(S, new goals.GoalNear(c.x, c.y, c.z, 1.5), { timeout: 30000 }).catch((e) => { if (e instanceof Abort) throw e })
+    }
+    return { sealed: true, placed: 1, at: here, burrow: true }
+  }
+  throw new Error(`burrow: ${why}`)
+}
+
+async function waitMorning(S, force, maxWaitMs) {
+  const bot = S.bot
+  const t0 = Date.now()
+  const hp = bot.health
+  while ((force || isNight(bot)) && Date.now() - t0 < maxWaitMs) {
+    check(S)
+    if (force && Date.now() - t0 > 3000 && !isNight(bot)) break
+    if (bot.health < hp - 5) throw new Error('the shelter is not safe') // something gets at us
+    await sleep(500)
+  }
+  // The sun needs a while to burn the undead: do not step out among them.
+  const day = Date.now()
+  while (!force && Date.now() - day < 60000 && hostiles(bot, 20).some((e) => e.position.y > bot.entity.position.y - 4)) { check(S); await sleep(500) }
+}
+
+// Last resort where there is only sand: stand on a pillar of it. Zombies
+// cannot reach three up; skeletons still can, so this is the third choice.
+export async function pillar(S, { high = 4, maxWaitMs = 12 * 60000 } = {}) {
+  const bot = S.bot
+  const block = () => pickBuild(bot) ?? findItem(bot, (n) => ['sand', 'red_sand', 'gravel'].includes(n))
+  const have = () => count(bot, (n) => BUILD.includes(n) || n.endsWith('_planks') || ['sand', 'red_sand', 'gravel'].includes(n))
+  if (have() < high) {
+    for (const b of ['sand', 'red_sand', 'gravel', 'dirt']) {
+      if (have() >= high) break
+      try { await mine(S, b, high - have(), { maxDist: 10, maxMs: 30000, descend: false }) } catch (err) { if (err instanceof Abort) throw err }
+    }
+  }
+  if (have() < high) throw new Error('pillar: no blocks')
+  await waitCombat(S)
+  await center(bot, true)
+  const base = bot.entity.position.floored()
+  for (let k = 0; k < high; k++) {
+    check(S)
+    const below = bot.blockAt(base.offset(0, k - 1, 0))
+    if (!isSolid(below)) throw new Error('pillar: lost the footing')
+    bot.handBusy = true
+    try {
+      await bot.equip(block(), 'hand')
+      await bot.look(bot.entity.yaw, -Math.PI / 2, true)
+      bot.setControlState('jump', true)
+      for (let i = 0; i < 20 && bot.entity.position.y < base.y + k + 1.02; i++) await sleep(25)
+      await bot.placeBlock(below, new Vec3(0, 1, 0)).catch(() => {})
+    } finally { bot.setControlState('jump', false); bot.handBusy = false }
+    for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(50)
+  }
+  if (bot.entity.position.y < base.y + 2.5) throw new Error('pillar: too low')
+  S.log('survival', `waiting for the morning on a pillar at ${bot.entity.position.floored()}`)
+  const combat = bot.reflex?.combat
+  const was = combat?.enabled
+  if (combat) combat.enabled = false // it would step off to fight
+  try { await waitMorning(S, false, maxWaitMs) } finally { if (combat) combat.enabled = was }
+  return { pillar: true }
+}
+
 // Seal ourselves in a 1x2 box (walls at feet and head height + roof), using
 // existing solid blocks where they already are. Waits until morning.
 export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave = true } = {}) {
@@ -558,6 +797,13 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   for (const d of DIRS) need.push(me.plus(d), me.plus(d).offset(0, 1, 0))
   need.push(me.offset(0, 2, 0))
   const missing = need.filter((p) => !isSolid(bot.blockAt(p)))
+  // Not enough blocks for walls: a hole in the ground needs only one.
+  if (buildBlocks(bot) < missing.length + 2) {
+    try { return await burrow(S, { force, maxWaitMs, leave }) } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `${err.message}; building a box instead`)
+    }
+  }
   if (buildBlocks(bot) < missing.length) {
     S.log('survival', `shelter: need ${missing.length} blocks, digging some`)
     try { await mine(S, 'dirt', missing.length - buildBlocks(bot) + 1, { maxDist: 8, maxMs: 60000 }) } catch (err) { if (err instanceof Abort) throw err }
@@ -598,12 +844,7 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   }
   const sealed = walls.every((p) => isSolid(bot.blockAt(p)))
   S.log('survival', `shelter at ${here}: placed ${placed}, sealed=${sealed}`)
-  const end = Date.now() + maxWaitMs
-  while ((force || isNight(bot)) && Date.now() < end) {
-    check(S)
-    if (force && Date.now() > end - maxWaitMs + 3000 && !isNight(bot)) break
-    await sleep(1000)
-  }
+  await waitMorning(S, force, maxWaitMs)
   if (leave && !isNight(bot)) {
     // open the side we came from
     for (const p of [here.plus(DIRS[0]).offset(0, 1, 0), here.plus(DIRS[0])]) await digHere(S, p).catch(() => {})
@@ -617,7 +858,9 @@ export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) 
   const bot = S.bot
   if (!force && !isNight(bot)) return 'it is day; cannot sleep'
   const bedIds = bot.registry.blocksArray.filter((b) => b.name.endsWith('_bed')).map((b) => b.id)
-  let bed = bot.findBlock({ matching: bedIds, maxDistance: 32 })
+  // A block over either half makes a bed "obstructed".
+  const lids = (b) => [b.position, ...DIRS.map((d) => b.position.plus(d)).filter((p) => bedIds.includes(bot.blockAt(p)?.type))].map((p) => p.offset(0, 1, 0)).filter((p) => !isFree(bot.blockAt(p)))
+  let bed = bot.findBlock({ matching: bedIds, maxDistance: 32, useExtraInfo: (b) => !lids(b).length })
   let placedBed = null
   if (!bed) {
     let item = findItem(bot, (n) => n.endsWith('_bed'))
@@ -638,10 +881,15 @@ export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) 
     placedBed = bed.position
   }
   await goto(S, new GoalReach(bed.position, 2.5), { timeout: 30000 })
+  for (const p of lids(bed)) await digAt(S, p, { reach: true })
   bot.handBusy = true // #4242: equipping while asleep desyncs the hotbar
   let slept = false
   try {
-    await bot.sleep(bot.blockAt(bed.position))
+    // The server says why it refuses only in the action bar.
+    let why = ''
+    const onBar = (m) => { why = m.toString() }
+    bot.on('actionBar', onBar)
+    try { await bot.sleep(bot.blockAt(bed.position)) } catch (err) { throw new Error(`${err.message}${why ? ` (${why})` : ''}`) } finally { bot.removeListener('actionBar', onBar) }
     slept = true
     S.log('survival', 'sleeping')
     const end = Date.now() + maxMs
@@ -653,9 +901,9 @@ export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) 
     if (bot.isSleeping) { try { await bot.wake() } catch {} await sleep(500) }
   } finally {
     bot.handBusy = false
-  }
-  if (placedBed) {
-    try { await digAt(S, placedBed, { reach: true }); await collectDrops(S, placedBed, 4, 3000) } catch {}
+    if (placedBed && !S.task?.aborted) {
+      try { await digAt(S, placedBed, { reach: true }); await collectDrops(S, placedBed, 4, 3000) } catch {}
+    }
   }
   return { slept, time: bot.time.timeOfDay }
 }
@@ -675,7 +923,7 @@ async function placeBed(S, item) {
   for (const d of DIRS) {
     const a = me.plus(d)
     const b = a.plus(d)
-    if (isFree(bot.blockAt(a)) && isFree(bot.blockAt(b)) && isSolid(bot.blockAt(a.offset(0, -1, 0))) && isSolid(bot.blockAt(b.offset(0, -1, 0)))) {
+    if ([a, b, a.offset(0, 1, 0), b.offset(0, 1, 0)].every((p) => isFree(bot.blockAt(p))) && isSolid(bot.blockAt(a.offset(0, -1, 0))) && isSolid(bot.blockAt(b.offset(0, -1, 0)))) {
       await clearPlant(S, b)
       await bot.lookAt(b.offset(0.5, 0, 0.5), true)
       try {

@@ -4,6 +4,7 @@
 //   node test/combat.js                 all scenarios, prints "REPORT {json}"
 //   ONLY=duel node test/combat.js       scenarios whose name starts with "duel"
 //   ROUNDS=4 node test/combat.js        duel rounds (default 10)
+//   OLD_DIR=path ONLY=duel_mirror node test/combat.js   mirror duels against another checkout
 //   node test/combat.js --spar NAME TARGET   (internal) baseline mineflayer-pvp bot
 //
 // Arena: buildArena(3000, 3000), sky platform at y=200.
@@ -76,8 +77,8 @@ async function main() {
   const resetScores = async (who = NAME) => { for (const o of Object.keys(OBJ)) await cmd(`scoreboard players set ${who} ${o} 0`) }
 
   // Gear goes straight into slots so both fighters start identical.
-  async function gear(who, { armor = false, shield = true } = {}) {
-    await cmd(`item replace entity ${who} weapon.mainhand with minecraft:iron_sword`)
+  async function gear(who, { armor = false, shield = true, weapon = 'iron_sword' } = {}) {
+    await cmd(`item replace entity ${who} weapon.mainhand with minecraft:${weapon}`)
     if (shield) await cmd(`item replace entity ${who} weapon.offhand with minecraft:shield`)
     if (armor) {
       for (const [slot, item] of [['head', 'iron_helmet'], ['chest', 'iron_chestplate'], ['legs', 'iron_leggings'], ['feet', 'iron_boots']]) {
@@ -246,7 +247,7 @@ async function main() {
 
     // --- Duels -------------------------------------------------------------
     // cfg goes to CombatBot through set_combat; seeds make rounds repeatable.
-    async function duel(label, oppName, startOpp, goOpp, stopOpp, rounds, { cfg = {}, oppBot = null } = {}) {
+    async function duel(label, oppName, startOpp, goOpp, stopOpp, rounds, { cfg = {}, oppBot = null, oppWeapon } = {}) {
       const res = []
       for (let r = 0; r < rounds; r++) {
         await clearMobs()
@@ -258,12 +259,13 @@ async function main() {
         await cmd(`tp ${NAME} ${a.x + 4 * s} ${a.y} ${a.z} facing ${a.x - 4 * s} ${a.y + 1} ${a.z}`)
         await cmd(`tp ${oppName} ${a.x - 4 * s} ${a.y} ${a.z} facing ${a.x + 4 * s} ${a.y + 1} ${a.z}`)
         await gear(NAME, { armor: true })
-        await gear(oppName, { armor: true })
+        await gear(oppName, { armor: true, weapon: oppWeapon })
         await sleep(1500)
         await resetScores(NAME)
         await resetScores(oppName)
         await bot.act('set_combat', { ...cfg, seed: 100 + r }).catch(() => {})
         if (oppBot) await oppBot.act('set_combat', { seed: 500 + r }).catch(() => {})
+        const start = [await health(NAME), await health(oppName)]
         await orderDuel(bot, oppName)
         await goOpp()
         const t0 = Date.now()
@@ -298,6 +300,7 @@ async function main() {
         if (!winner) winner = (hpMe ?? 0) > (hpOp ?? 0) ? NAME : (hpOp ?? 0) > (hpMe ?? 0) ? oppName : 'draw'
         const row = {
           winner,
+          start,
           hpLeft: winner === NAME ? hpMe : winner === oppName ? hpOp : null,
           secs,
           dealt: (await score('cb_dealt', NAME)) / 10,
@@ -409,10 +412,10 @@ async function main() {
       return { pass: r.applesEaten >= 1 && r.zombieKilled && !r.died, ...r }
     })
 
-    const baselineDuel = (label, cfg) => async () => {
+    const baselineDuel = (label, cfg, oppWeapon) => async () => {
       const opp = 'Sparring1'
       const child = await spar(opp)
-      const r = await duel(label, opp, null, async () => child.stdin.write('go\n'), async () => child.stdin.write('stop\n'), ROUNDS, { cfg })
+      const r = await duel(label, opp, null, async () => child.stdin.write('go\n'), async () => child.stdin.write('stop\n'), ROUNDS, { cfg, oppWeapon })
       child.stdin.write('quit\n')
       await sleep(500)
       await cmd(`kick ${opp} done`).catch(() => {})
@@ -421,9 +424,12 @@ async function main() {
     if (process.env.COMPARE) await scenario('duel_vs_pvp_baseline_old', baselineDuel('baseline-old', { combo: false }))
     await scenario('duel_vs_pvp_baseline', baselineDuel('baseline', { combo: true }))
 
+    // Its axe knocks our shield out for 5 s, so blocking alone cannot win this.
+    await scenario('duel_vs_axe', baselineDuel('axe', { combo: true }, 'iron_axe'))
+
     const mirrorDuel = (label, cfg) => async () => {
       const opp = 'CombatBot2'
-      const b2 = startBot({ name: opp, control: 3093 })
+      const b2 = startBot({ name: opp, control: 3093, dir: process.env.OLD_DIR })
       extra.push(() => b2.kill())
       await b2.waitConnected()
       await sleep(1000)

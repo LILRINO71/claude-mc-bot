@@ -1,0 +1,369 @@
+// Tracking: know where players are, where they went, and catch up with them.
+//
+//  - PlayerTracker remembers the last place and speed of every player we have
+//    seen. The server only tells us about players within its view distance, and
+//    never their real spot beyond it, so after that we search like a person.
+//  - pursue() closes in on one entity:
+//      open ground in between   run straight at it, jumping up steps (no path
+//                               search, so no pauses)
+//      a hill or wall between   run along its own footprints, cutting corners:
+//                               where it walked, we can walk
+//      anything else            a path to where it is heading, renewed only when
+//                               it has really moved
+//      far away, or stalled     travel(), which can get itself unstuck
+//      out of sight             the last spot, then on in the direction it was
+//                               going, then rings around that
+
+import pathfinderPkg from 'mineflayer-pathfinder'
+import { Vec3 } from 'vec3'
+import { makeMovements } from './movements.js'
+import { travel, groundBelow, sprintJumpTick } from './travel.js'
+
+const { goals } = pathfinderPkg
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
+const NAMES = ['south', 'south-west', 'west', 'north-west', 'north', 'north-east', 'east', 'south-east']
+const SPEED = 6 // blocks a second we manage over mixed ground
+const DIRECT = 24 // run straight only when it is closer than this
+const HAZARD = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush', 'powder_snow', 'campfire', 'soul_campfire', 'cobweb', 'wither_rose', 'pointed_dripstone'])
+
+export class PlayerTracker {
+  constructor(bot) {
+    this.bot = bot
+    this.seen = new Map() // name -> record
+    bot.on('physicsTick', () => {
+      for (const [name, p] of Object.entries(bot.players)) if (name !== bot.username && p.entity) this.note(name, p.entity)
+    })
+  }
+
+  note(key, entity) {
+    const now = Date.now()
+    let r = this.seen.get(key)
+    if (!r || now - r.at > 1000 || flat(r.pos, entity.position) > 8) { r = { trail: [], steps: [], vel: new Vec3(0, 0, 0) }; this.seen.set(key, r) } // new sighting, or a teleport
+    r.pos = entity.position.clone()
+    r.at = now
+    r.dimension = this.bot.game.dimension
+    r.trail.push([now, r.pos])
+    const step = r.steps.at(-1)
+    if (!step || step.distanceTo(r.pos) > 1) { r.steps.push(groundBelow(this.bot, r.pos)); if (r.steps.length > 80) r.steps.shift() }
+    while (now - r.trail[0][0] > 1000) r.trail.shift()
+    const [t0, p0] = r.trail[0]
+    if (now - t0 >= 250) r.vel = r.pos.minus(p0).scaled(1000 / (now - t0))
+    return r
+  }
+
+  // For Claude: everyone online, and where we last saw them.
+  report() {
+    const me = this.bot.entity.position
+    return Object.keys(this.bot.players).filter((n) => n !== this.bot.username).map((name) => {
+      const r = this.seen.get(name)
+      if (!r) return { name, seen: false }
+      const speed = Math.hypot(r.vel.x, r.vel.z)
+      return {
+        name,
+        visible: !!this.bot.players[name].entity,
+        at: r.pos.floored(),
+        dist: Math.round(r.pos.distanceTo(me)),
+        secondsAgo: Math.round((Date.now() - r.at) / 1000),
+        heading: speed > 1 ? NAMES[((Math.round(Math.atan2(-r.vel.x, r.vel.z) / (Math.PI / 4)) % 8) + 8) % 8] : 'standing',
+      }
+    })
+  }
+}
+
+// What can be walked between two spots in a straight line: steps of one block
+// up, drops of up to three, swimming at the surface. Returns the distance of the first step up, or null
+// when something is in the way.
+export function walkLine(bot, from, to) {
+  const len = flat(from, to)
+  if (len < 0.3) return Math.abs(from.y - to.y) < 1.5 ? { stepAt: Infinity, gapless: true } : null
+  const ux = (to.x - from.x) / len
+  const uz = (to.z - from.z) / len
+  const at = (x, y, z) => bot.blockAt(new Vec3(Math.floor(x), y, Math.floor(z)), false)
+  const solid = (b) => b?.boundingBox === 'block'
+  const water = (b) => b?.name === 'water'
+  const open = (b) => b && b.boundingBox === 'empty' && !water(b) && !HAZARD.has(b.name)
+  let y = Math.floor(from.y + 0.01)
+  while (water(at(from.x, y, from.z)) && water(at(from.x, y + 1, from.z))) y++
+  let stepAt = Infinity
+  let gapless = true
+  for (let d = 0.4; d < len; d += 0.4) {
+    // Both edges of our 0.6 wide body have to fit.
+    let rise = 0
+    let floor = false
+    for (const side of [-0.3, 0.3]) {
+      const x = from.x + ux * d - uz * side
+      const z = from.z + uz * d + ux * side
+      const feet = at(x, y, z)
+      if (solid(feet)) {
+        const top = Math.max(0, ...(feet.shapes ?? []).map((s) => s[4]))
+        if (top > 1) return null // fence or wall
+        rise = Math.max(rise, 1)
+        if (!open(at(x, y + 1, z)) || !open(at(x, y + 2, z))) return null
+        floor = true
+      } else if (water(feet)) {
+        if (!open(at(x, y + 1, z))) return null // under water
+        floor = true
+      } else {
+        if (!open(feet) || !open(at(x, y + 1, z))) return null
+        let k = 1
+        while (k <= 3 && open(at(x, y - k, z))) k++
+        const b = at(x, y - k, z)
+        if (k > 3 || !(solid(b) || water(b)) || HAZARD.has(b.name)) return null // one foot over an edge is enough to slip
+        if (k === 1) floor = true
+      }
+    }
+    if (rise) {
+      const px = from.x + ux * (d - 0.4)
+      const pz = from.z + uz * (d - 0.4)
+      if (!open(at(px, y + 2, pz))) return null // no room to jump
+      y++
+      if (stepAt === Infinity) stepAt = d
+      gapless = false
+    } else if (!floor) {
+      const x = from.x + ux * d
+      const z = from.z + uz * d
+      while (!solid(at(x, y - 1, z)) && !water(at(x, y, z)) && y > to.y - 8) y--
+      gapless = false
+    }
+  }
+  return Math.abs(y - to.y) <= 1.3 ? { stepAt, gapless } : null
+}
+
+// Our place on its trail: the last footprint close to us, or -1.
+const placeOnTrail = (r, me) => r.steps.findLastIndex((s) => s.distanceTo(me) < 2.5)
+
+// The newest footprint we can run to in a straight line, never one behind us.
+function footprint(bot, r) {
+  const me = bot.entity.position
+  const here = placeOnTrail(r, me)
+  for (let i = r.steps.length - 1; i > here; i--) {
+    if (flat(r.steps[i], me) < DIRECT && walkLine(bot, me, r.steps[i])) return r.steps[i]
+  }
+  return null
+}
+
+// Where to path to when nothing can be run to: ten footprints on from the one
+// we are at, or where the target is heading when we are not on its trail.
+function pathSpot(bot, r, to, d) {
+  const me = bot.entity.position
+  const here = placeOnTrail(r, me)
+  if (here >= 0 && here + 10 < r.steps.length) return r.steps[here + 10]
+  return to.plus(new Vec3(r.vel.x, 0, r.vel.z).scaled(d > 8 ? Math.min(d / SPEED, 2) : 0))
+}
+
+// One tick of running at a spot over ground that walkLine() cleared.
+function runAt(bot, to, line, far) {
+  const p = bot.entity.position
+  bot.look(Math.atan2(p.x - to.x, p.z - to.z), 0, true)
+  bot.setControlState('back', false)
+  bot.setControlState('left', false)
+  bot.setControlState('right', false)
+  bot.setControlState('forward', true)
+  bot.setControlState('sprint', true)
+  // Jump up a step, or sprint-jump to gain ground when there is far to go.
+  bot.setControlState('jump', bot.entity.isInWater || bot.entity.onGround && (line.stepAt < 1.3 || (far && line.gapless)))
+}
+
+// Spots to look at once the trail is cold: ahead, then rings around the spot.
+function searchSpots(r) {
+  const speed = Math.hypot(r.vel.x, r.vel.z)
+  const a0 = speed > 1 ? Math.atan2(r.vel.z, r.vel.x) : 0
+  const spots = []
+  const add = (a, d) => spots.push({ x: r.pos.x + Math.cos(a) * d, z: r.pos.z + Math.sin(a) * d })
+  if (speed > 1) { add(a0, 50); add(a0, 100) }
+  for (const d of [70, 140]) for (const k of [1, -1, 2, -2, 3, -3, 4]) add(a0 + k * Math.PI / 4, d)
+  return spots
+}
+
+// Close in on an entity until `until()` says so. `ref` = { key, get() }, where
+// get() returns the entity while we can see it. Throws when it stays lost for
+// `searchMs`. With no `until` it keeps following for as long as the task runs.
+export async function pursue(bot, task, ref, { range = 2, until = null, searchMs = 180000 } = {}, stats, log) {
+  const pf = bot.pathfinder
+  const tracker = bot.tracker
+  const prevMovements = pf.movements
+  let mode = 'idle'
+  let line = null
+  let aim = null // the spot we run at: the entity itself, or a footprint
+  let runFrom = null // running, but within 2 blocks of here since runAt0
+  let runAt0 = 0
+  let noRunUntil = 0
+  let goalAt = null // where the current path leads
+  let livePath = null
+  let lostAt = null
+  let spots = null
+  let anchor = bot.entity.position.clone() // 3 s within 3 blocks of it = stalled
+  let anchorAt = Date.now()
+  let best = null // closest we got to where it stands now
+  const moved = () => { anchor = bot.entity.position.clone(); anchorAt = Date.now() }
+  const combat = bot.reflex?.combat
+  const busy = () => !!(bot.hazard || bot.handBusy || combat?.target)
+  const dbg = process.env.DEBUG_TRACK ? setInterval(() => {
+    const e = ref.get()
+    const p = bot.entity.position
+    log('debug', `track ${mode}${e ? ` gap ${flat(e.position, p).toFixed(1)} dy ${(e.position.y - p.y).toFixed(1)}` : ''} at ${p.floored()}${bot.hazard ? ` hazard ${bot.hazard}` : ''}${bot.entity.isInWater ? ' water' : ''} path ${livePath?.length ?? '-'} ${pf.isMining() ? 'mining' : ''}${pf.isBuilding() ? 'building' : ''} keys ${Object.entries(bot.controlState).filter(([, v]) => v).map(([k]) => k[0]).join('')}`)
+  }, 1000) : null
+  const halt = () => {
+    if (goalAt) { pf.setGoal(null); goalAt = null }
+    if (mode === 'run') bot.clearControlStates()
+    mode = 'idle'
+  }
+  const onPath = (r) => { livePath = r.path }
+  const onTick = () => {
+    if (task.aborted) return
+    if (mode === 'path') return sprintJumpTick(bot, livePath, stats)
+    if (mode !== 'run' || busy()) return
+    const e = ref.get()
+    if (!e) return
+    const d = flat(e.position, bot.entity.position)
+    if (d <= range && Math.abs(e.position.y - bot.entity.position.y) < 3) { bot.clearControlStates(); return }
+    const to = aim ?? groundBelow(bot, e.position)
+    line = bot.entity.onGround || bot.entity.isInWater ? walkLine(bot, bot.entity.position, to) : line
+    if (line) runAt(bot, to, line, !aim && d > range + 4)
+    else bot.clearControlStates()
+  }
+  bot.on('path_update', onPath)
+  bot.on('physicsTick', onTick)
+  try {
+    while (!task.aborted) {
+      const e = ref.get()
+      if (until?.(e)) return 'caught'
+      const me = bot.entity.position
+      if (anchor.distanceTo(me) > 3) moved()
+      if (busy()) { halt(); moved(); await sleep(100); continue }
+
+      if (e) {
+        if (lostAt) { log('mobility', `found ${ref.key} again after ${Math.round((Date.now() - lostAt) / 1000)} s`); stats.refound = (stats.refound ?? 0) + 1 }
+        lostAt = spots = null
+        const r = tracker.note(ref.key, e)
+        const to = groundBelow(bot, e.position)
+        const d = flat(to, me)
+        const near = d <= range + 0.5 && Math.abs(to.y - me.y) <= 2
+        if (near) { halt(); moved(); best = null; await sleep(50); continue }
+        // Going back and forth also counts as stalled: 8 s without getting closer
+        // to a target that stays put.
+        if (!best || d < best.d - 1 || flat(to, best.to) > 6) best = { d, to, at: Date.now() }
+        if (Date.now() - anchorAt > 3000 || Date.now() - best.at > 8000 || d > 40) {
+          best = null
+          // Stalled or far: travel() to where it will be, until that is stale.
+          halt()
+          const dest = to.plus(new Vec3(r.vel.x, 0, r.vel.z).scaled(Math.min(d / SPEED, 5)))
+          const slack = Math.max(8, d / 3)
+          const from = d
+          const leg = { get aborted() {
+            const q = ref.get()
+            if (task.aborted || until?.(q)) return true
+            if (!q) return false
+            const gap = flat(q.position, bot.entity.position)
+            return flat(q.position, dest) > slack + 4 || (from > 40 ? gap < 30 : gap < range + 1)
+          } }
+          try { await travel(bot, leg, { x: dest.x, y: d > 40 ? undefined : to.y, z: dest.z, range: Math.max(range, d > 40 ? 6 : 1) }, stats, log) } catch (err) {
+            log('mobility', `pursue ${ref.key}: ${err.message}`)
+            await sleep(1500)
+          }
+          moved()
+          continue
+        }
+        if (Date.now() < noRunUntil) line = null
+        else if (bot.entity.onGround || bot.entity.isInWater) {
+          line = d < DIRECT ? walkLine(bot, me, to) : null
+          aim = line ? null : footprint(bot, r)
+          if (aim) line = walkLine(bot, me, aim)
+        } else if (mode !== 'run') line = null
+        if (line) {
+          if (goalAt) { pf.setGoal(null); goalAt = null }
+          if (mode !== 'run' || runFrom.distanceTo(me) > 2) { runFrom = me.clone(); runAt0 = Date.now() }
+          mode = 'run'
+          // Not getting up there: let the path search have a go for a while.
+          if (Date.now() - runAt0 > 1200) { noRunUntil = Date.now() + 2500; bot.clearControlStates(); mode = 'idle' }
+        } else {
+          const spot = pathSpot(bot, r, to, d)
+          if (!goalAt || mode !== 'path' || !pf.goal || flat(spot, goalAt) > Math.max(1.5, d / 4)) {
+            if (mode === 'run') bot.clearControlStates()
+            goalAt = spot
+            mode = 'path'
+            livePath = null
+            pf.setMovements(makeMovements(bot))
+            pf.setGoal(d > 8 && !r.steps.includes(spot) ? new goals.GoalNearXZ(spot.x, spot.z, range) : new goals.GoalNear(spot.x, spot.y, spot.z, Math.min(range, d > 8 ? 1 : range)))
+          }
+        }
+        await sleep(100)
+        continue
+      }
+
+      // Out of sight.
+      halt()
+      const r = tracker.seen.get(ref.key)
+      if (ref.gone?.()) throw new Error(`${ref.key} left`)
+      if (!r) throw new Error(`never saw ${ref.key}`)
+      if (!lostAt) {
+        lostAt = Date.now()
+        stats.lost = (stats.lost ?? 0) + 1
+        log('mobility', `lost sight of ${ref.key} at ${r.pos.floored()}, going there`)
+        spots = [{ x: r.pos.x + r.vel.x * 2, z: r.pos.z + r.vel.z * 2 }, ...searchSpots(r)]
+      }
+      const spot = spots.shift()
+      if (!spot || Date.now() - lostAt > searchMs) throw new Error(`lost ${ref.key}; last seen at ${r.pos.floored()} ${Math.round((Date.now() - r.at) / 1000)} s ago`)
+      const leg = { get aborted() { return task.aborted || !!ref.get() || Date.now() - lostAt > searchMs } }
+      try { await travel(bot, leg, { x: spot.x, z: spot.z, range: 8 }, stats, log) } catch (err) { log('mobility', `search: ${err.message}`) }
+      moved()
+      await sleep(50)
+    }
+    return 'stopped'
+  } finally {
+    clearInterval(dbg)
+    bot.removeListener('path_update', onPath)
+    bot.removeListener('physicsTick', onTick)
+    // A task that replaced this one owns the pathfinder now.
+    if (!(task.aborted && bot.actions?.task)) {
+      halt()
+      pf.setGoal(null)
+      if (prevMovements) pf.setMovements(prevMovements)
+    }
+  }
+}
+
+export function playerRef(bot, name) {
+  return { key: name, get: () => bot.players[name]?.entity ?? null, gone: () => !bot.players[name] }
+}
+
+// Can the combat reflex take over? It walks straight at its target, so it needs
+// clear ground, unless the target is already in reach.
+export function canFight(bot, e, holding = false) {
+  const me = bot.entity.position
+  const d = e.position.distanceTo(me)
+  if (d <= 3.6) return true
+  if (d > (holding ? 14 : 10)) return false
+  if (!bot.entity.onGround) return holding
+  return !!walkLine(bot, me, groundBelow(bot, e.position))
+}
+
+// Chase one target and fight it wherever the ground allows, until it is dead.
+export async function hunt(bot, task, ref, stats, log) {
+  const combat = bot.reflex.combat
+  let dead = false
+  let last = ref.get()
+  const onDead = (e) => { if (e === last || e === ref.get()) dead = true }
+  bot.on('entityDead', onDead)
+  try {
+    while (!task.aborted && !dead) {
+      if (combat.target && combat.target !== ref.get()) { await sleep(100); continue } // a mob cut in
+      await pursue(bot, task, ref, { range: 2, until: (e) => dead || (e && (combat.target === e || canFight(bot, e))) }, stats, log)
+      const e = ref.get()
+      if (task.aborted || dead || !e) continue
+      last = e
+      combat.engage(e)
+      let blockedAt = null
+      while (!task.aborted && !dead && combat.target === e && e.isValid) {
+        if (canFight(bot, e, true)) blockedAt = null
+        else if (!blockedAt) blockedAt = Date.now()
+        else if (Date.now() - blockedAt > 400) { combat.dropTarget(); break }
+        await sleep(50)
+      }
+    }
+    return dead ? 'target dead' : 'stopped'
+  } finally {
+    bot.removeListener('entityDead', onDead)
+  }
+}

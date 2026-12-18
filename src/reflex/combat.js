@@ -86,6 +86,7 @@ export class CombatReflex {
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.lastSwing = new Map() // entity id -> tick it last swung its arm
+    this.swingGaps = new Map() // entity id -> ticks between its last few swings
     this.useSince = new Map() // entity id -> tick it started using an item (bow draw / shield)
     this.shieldDisabledUntil = new Map() // entity id -> tick its shield works again
     this.strafeDir = 1
@@ -100,7 +101,7 @@ export class CombatReflex {
     this.shieldSince = 0
     this.myShieldDisabledUntil = -1
     this.baitUntil = -1
-    this.counterSince = null
+    this.closeSince = null // tick we came within swinging range of a player
     this.waitingSince = null
     this.eatingGapple = false
     // What the server knows: positions we already sent. physicsTick runs before
@@ -128,7 +129,11 @@ export class CombatReflex {
         if (s) this.log('combat', `hurt by ${s.name ?? s.username} at hd ${hdist(s.position, bot.entity.position).toFixed(2)} hit ${hitboxDistance(bot, s).toFixed(2)} hp ${bot.health.toFixed(1)} shield ${this.shieldUp ? this.cd.tick - this.shieldSince : '-'} drawFlag ${usingItem(s)} drawn ${this.useSince.has(s.id) ? this.cd.tick - this.useSince.get(s.id) : '-'} hasShield ${this.hasShield()} off ${this.offhand()?.name}`)
       }
     })
-    bot.on('entitySwingArm', (e) => this.lastSwing.set(e.id, this.cd.tick))
+    bot.on('entitySwingArm', (e) => {
+      const gap = this.cd.tick - (this.lastSwing.get(e.id) ?? -100)
+      if (gap >= 8 && gap <= 40) this.swingGaps.set(e.id, [...(this.swingGaps.get(e.id) ?? []), gap].slice(-5))
+      this.lastSwing.set(e.id, this.cd.tick)
+    })
     // The server's crit particles on whatever we just hit: ground truth for crits.
     bot.on('entityCriticalEffect', (e) => { if (e !== bot.entity && this.cd.tick - this.lastAttackTick <= 3) this.stats.serverCrits++ })
     bot._client.on('entity_status', (p) => {
@@ -154,7 +159,7 @@ export class CombatReflex {
     })
     bot.on('entityGone', (e) => {
       if (this.target && e.id === this.target.id) this.dropTarget()
-      for (const m of [this.lastHurt, this.lastSwing, this.useSince, this.shieldDisabledUntil, this.arrowGuard]) m.delete(e.id)
+      for (const m of [this.lastHurt, this.lastSwing, this.swingGaps, this.useSince, this.shieldDisabledUntil, this.arrowGuard]) m.delete(e.id)
       this.seenIdle.delete(e.id)
     })
     bot.on('death', () => this.stop())
@@ -464,6 +469,12 @@ export class CombatReflex {
     return true
   }
 
+  // Ticks between its swings: the middle one of the last few, or a sword's 13.
+  swingGap(t) {
+    const g = [...(this.swingGaps.get(t.id) ?? [13])].sort((a, b) => a - b)
+    return g[g.length >> 1]
+  }
+
   // Is it standing on the ground? (No onGround for other entities in mineflayer.)
   grounded(t) {
     const rec = this.targetY.get(t.id)
@@ -518,6 +529,23 @@ export class CombatReflex {
     return false
   }
 
+  // Is what blocks this direction only a step of one block that we can jump up?
+  canStep(dx, dz) {
+    const p = this.bot.entity.position
+    if (this.solid(p.offset(0, 2, 0))) return false
+    let step = false
+    for (const s of [0.7, 1.3]) {
+      const q = p.offset(dx * s, 0, dz * s)
+      if (this.solid(q)) {
+        const top = Math.max(0, ...this.bot.blockAt(q.floored()).shapes.map((b) => b[4]))
+        if (top > 1 || this.solid(q.offset(0, 2, 0))) return false // fence, or no room on top
+        step = true
+      }
+      if (this.solid(q.offset(0, 1, 0))) return false
+    }
+    return step
+  }
+
   // Set controls relative to where we look. move = {forward, back, left, right, sprint, jump}
   drive(move) {
     this.owned = true
@@ -527,7 +555,10 @@ export class CombatReflex {
     const yaw = bot.entity.yaw
     const fx = -Math.sin(yaw)
     const fz = -Math.cos(yaw)
-    if (forward && this.blocked(fx, fz)) forward = false
+    if (forward && this.blocked(fx, fz)) {
+      if (this.canStep(fx, fz)) jump ||= bot.entity.onGround
+      else forward = false
+    }
     if (back && this.blocked(-fx, -fz)) { back = false; if (!left && !right) { left = this.strafeDir < 0; right = !left } }
     if (left && this.blocked(fz, -fx)) { left = false; right = !this.blocked(-fz, fx); this.strafeDir = 1 }
     if (right && this.blocked(-fz, fx)) { right = false; left = !this.blocked(fz, -fx); this.strafeDir = -1 }
@@ -757,13 +788,15 @@ export class CombatReflex {
         const inTheirReach = hd < 3.8
         const axeReady = this.cfg.fastStun && blocking && this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0
         const baiting = now <= this.baitUntil
-        if (!baiting && inTheirReach && sinceSwing >= 4 && ttr > 1) wantShield = true
-        // Shield counter: we are charged, our shield works and its swing is due.
-        // Let it hit the shield, then punish the open window after its swing.
-        const due = ready && inTheirReach && this.shieldReady() && sinceSwing >= 4 && sinceSwing <= 18
-        if (!due) this.counterSince = null
-        else if (this.counterSince === null) this.counterSince = now
-        if (!baiting && due && now - this.counterSince < 8) { wantShield = true; counter = true }
+        if (!baiting && inTheirReach && sinceSwing >= 4 && ttr > 0) wantShield = true // not one tick of gap before the counter: it starts the 5 again
+        // Shield counter: let its next swing hit the shield, then hit back while
+        // it recharges. We learn how often it swings and wait a little longer than
+        // that. On first contact it has not swung yet: give it 10 ticks to.
+        if (hd > 6) this.closeSince = null
+        else if (hd < 5.2) this.closeSince ??= now
+        const opening = this.closeSince !== null && now - this.closeSince < 10 && sinceSwing > now - this.closeSince
+        const due = sinceSwing >= 4 && (opening || sinceSwing <= this.swingGap(t) + 5)
+        if (!baiting && due && (inTheirReach || opening) && (ready || opening)) { wantShield = true; counter = true }
         // Both blocking and both ready: someone has to open, see the bait timer below.
         if (ready && blocking && !baiting && inTheirReach && !axeReady) wantShield = true
       }

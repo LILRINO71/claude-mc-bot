@@ -1,11 +1,12 @@
 // Combat actions for Claude. The per-tick work lives in src/reflex/combat.js;
 // these only point it at a target and tune it.
-//   duel        fight one player (or any entity) to the end
+//   fight, duel hunt down one player or mob and fight it to the end
 //   fight_group clear every hostile in a radius, best target first
 //   set_combat  tune the reflex (auto-defend, shield, crits, gapples, radii)
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { makeRng } from '../reflex/combat.js'
+import { hunt, playerRef } from '../lib/mobility/track.js'
 
 const { goals } = pathfinderPkg
 
@@ -26,15 +27,20 @@ export function install(bot, log) {
     })()
   }
 
-  actions.register('duel', 'Fight one player or entity to the end with shield, crits and W-taps. args: {target} = player name', ({ target }) => {
-    const e = bot.players[target]?.entity ?? Object.values(bot.entities).find((x) => x !== bot.entity && (x.username === target || x.name === target))
-    if (!e) throw new Error(`can't see ${target}`)
-    return actions.startTask(`duel ${target}`, async (task) => {
-      combat.engage(e, { explicit: true })
-      await approach(task, () => combat.target !== e || !e.isValid)
-      return e.isValid ? 'target lost' : 'target dead'
-    })
-  })
+  // Players are known by name, so we can search for one that got away. A mob
+  // that leaves our view is gone for good.
+  const order = ({ target }) => {
+    let ref = playerRef(bot, target)
+    if (!bot.players[target]) {
+      const e = actions.findTarget(target)
+      if (!e) throw new Error(`no ${target} in sight`)
+      ref = { key: `${e.name} ${e.id}`, get: () => (e.isValid ? e : null), gone: () => true }
+    } else if (!bot.tracker.seen.has(target)) throw new Error(`have not seen ${target} yet`)
+    return actions.startTask(`fight ${target}`, (task) => hunt(bot, task, ref, bot.mobility.stats, log))
+  }
+  const ORDER = 'Chases over any ground, and searches for a player that gets out of sight. args: {target} = player name, mob type, or "nearest_hostile"'
+  actions.register('fight', `Hunt down one player or mob and fight it to the end. ${ORDER}`, order)
+  actions.register('duel', `The same as fight. ${ORDER}`, order)
 
   actions.register('fight_group', 'Clear all hostile mobs within a radius, creepers first, then whatever can hit us, then the weakest. args: {radius?=16}', ({ radius = 16 } = {}) => {
     // startTask stops the old task (and combat) first, so arm the group inside it.

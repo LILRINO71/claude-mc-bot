@@ -1,0 +1,370 @@
+// Getting around on the surface. The block pathfinder is precise but slow and
+// cannot swim well, so longer trips are planned here on a map of the loaded
+// chunks (one height per column) and walked in short pieces.
+//
+// Ideas taken from Baritone: one search with many goals, so the cheapest one
+// to reach wins and not the nearest in a straight line; costs for water,
+// climbing and drops; and planning again from where we are when a piece fails.
+
+import { check, Abort, sleep, goto, digAt, goals, Vec3 } from './core.js'
+
+const PASS = 0
+const SOLID = 1
+const WATER = 2
+const DANGER = 3
+const LEAVES = 4
+const TRUNK = 5
+
+const isDanger = (n) => /^(lava|fire|soul_fire|magma_block|cactus|sweet_berry_bush|powder_snow|campfire|soul_campfire|pointed_dripstone)$/.test(n)
+const isWater = (n) => /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(n)
+
+let classes = null
+function classTable(bot) {
+  if (classes) return classes
+  const reg = bot.registry
+  let max = 0
+  for (const b of reg.blocksArray) max = Math.max(max, b.maxStateId)
+  classes = new Uint8Array(max + 1)
+  for (const b of reg.blocksArray) {
+    let c = b.boundingBox === 'block' ? SOLID : PASS
+    if (isDanger(b.name)) c = DANGER
+    else if (isWater(b.name)) c = WATER
+    else if (b.name.endsWith('_leaves')) c = LEAVES
+    else if (/_(log|wood|stem|hyphae)$/.test(b.name) || /^(mushroom_stem|.*mushroom_block|bamboo)$/.test(b.name)) c = TRUNK
+    for (let s = b.minStateId; s <= b.maxStateId; s++) classes[s] = c
+  }
+  return classes
+}
+
+// Height (feet level) and kind of ground for each of the 256 columns.
+function chunkMap(bot, col) {
+  const cls = classTable(bot)
+  const y = new Int16Array(256)
+  const kind = new Uint8Array(256)
+  const minY = col.minY ?? -64
+  let top = col.sections.length - 1
+  while (top > 0 && !(col.sections[top]?.solidBlockCount > 0)) top--
+  const y0 = minY + top * 16 + 15
+  const p = { x: 0, y: 0, z: 0 }
+  for (p.z = 0; p.z < 16; p.z++) {
+    for (p.x = 0; p.x < 16; p.x++) {
+      const i = p.z * 16 + p.x
+      let trunk = false
+      for (p.y = y0; p.y > minY; p.y--) {
+        const c = cls[col.getBlockStateId(p)]
+        if (c === PASS || c === LEAVES) continue
+        if (c === TRUNK) { trunk = true; continue }
+        y[i] = p.y + 1
+        kind[i] = trunk ? TRUNK : c
+        break
+      }
+    }
+  }
+  return { y, kind, at: Date.now() }
+}
+
+// { get(x, z) -> index or -1, y[], kind[] } over every loaded chunk near us.
+async function surfaceMap(S, radius = 112) {
+  const bot = S.bot
+  S.surface ??= new Map()
+  const p = bot.entity.position
+  const cx = Math.floor(p.x) >> 4
+  const cz = Math.floor(p.z) >> 4
+  const r = radius >> 4
+  let n = 0
+  for (let dx = -r; dx <= r; dx++) {
+    for (let dz = -r; dz <= r; dz++) {
+      const k = `${cx + dx},${cz + dz}`
+      const old = S.surface.get(k)
+      if (old && Date.now() - old.at < (Math.abs(dx) + Math.abs(dz) < 3 ? 10000 : 120000)) continue
+      const col = bot.world.getColumn(cx + dx, cz + dz)
+      if (!col) continue
+      S.surface.set(k, chunkMap(bot, col))
+      if (++n % 4 === 0) { await sleep(0); check(S) } // keep the reflexes ticking
+    }
+  }
+  if (S.surface.size > 1500) S.surface.clear()
+  return (x, z) => {
+    const m = S.surface.get(`${x >> 4},${z >> 4}`)
+    if (!m) return null
+    const i = (z & 15) * 16 + (x & 15)
+    return { y: m.y[i], kind: m.kind[i] }
+  }
+}
+
+class Heap {
+  constructor() { this.k = []; this.v = [] }
+  get size() { return this.k.length }
+  push(k, v) {
+    let i = this.k.length
+    this.k.push(k); this.v.push(v)
+    while (i > 0) {
+      const p = (i - 1) >> 1
+      if (this.k[p] <= k) break
+      this.k[i] = this.k[p]; this.v[i] = this.v[p]
+      i = p
+    }
+    this.k[i] = k; this.v[i] = v
+  }
+  pop() {
+    const v = this.v[0]
+    this.last = this.k[0]
+    const k = this.k.pop()
+    const w = this.v.pop()
+    const n = this.k.length
+    if (n) {
+      let i = 0
+      for (;;) {
+        let c = 2 * i + 1
+        if (c >= n) break
+        if (c + 1 < n && this.k[c + 1] < this.k[c]) c++
+        if (this.k[c] >= k) break
+        this.k[i] = this.k[c]; this.v[i] = this.v[c]
+        i = c
+      }
+      this.k[i] = k; this.v[i] = w
+    }
+    return v
+  }
+}
+
+const STEPS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+
+// Cheapest way over the surface. goal(x, z, cell, cost) returns an extra cost
+// for ending there, or null when the column is no goal. Costs are about one
+// per 0.2 s. Returns { cost, path: [{x, y, z, water}] } or null.
+export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}) {
+  const bot = S.bot
+  const at = await surfaceMap(S, radius)
+  const x0 = Math.floor(bot.entity.position.x)
+  const z0 = Math.floor(bot.entity.position.z)
+  const W = radius * 2 + 1
+  const cost = new Float32Array(W * W).fill(Infinity)
+  const from = new Int32Array(W * W).fill(-1)
+  const done = new Uint8Array(W * W)
+  const cells = new Array(W * W)
+  const idx = (x, z) => (z - z0 + radius) * W + (x - x0 + radius)
+  const cell = (x, z, i) => (cells[i] === undefined ? (cells[i] = at(x, z)) : cells[i])
+  const heap = new Heap()
+  const s = idx(x0, z0)
+  cost[s] = 0
+  heap.push(0, s)
+  let best = null
+  let n = 0
+  while (heap.size) {
+    const i = heap.pop()
+    if (done[i]) continue
+    done[i] = 1
+    const g = cost[i]
+    if (g > maxCost || best && g >= best.cost) break
+    if (++n % 8000 === 0) { await sleep(0); check(S) }
+    const x = (i % W) + x0 - radius
+    const z = Math.floor(i / W) + z0 - radius
+    const c = cell(x, z, i)
+    if (!c) continue
+    const extra = goal(x, z, c, g)
+    if (extra !== null && (!best || g + extra < best.cost)) best = { cost: g + extra, i }
+    for (const [dx, dz] of STEPS) {
+      const nx = x + dx
+      const nz = z + dz
+      if (Math.abs(nx - x0) > radius || Math.abs(nz - z0) > radius) continue
+      const j = idx(nx, nz)
+      if (done[j]) continue
+      const d = cell(nx, nz, j)
+      if (!d || d.kind === DANGER || d.kind === TRUNK) continue
+      let k = (dx && dz ? 1.45 : 1)
+      const dy = d.y - c.y
+      if (d.kind === WATER) k *= 2.4
+      if (dy > 0 && c.kind === WATER) { if (dy > 3) continue; k += 25 + 60 * (dy - 1) } // a bank above the water line has to be dug away first
+      else if (dy > 1) { if (dy > 4) continue; k += 9 * (dy - 1) } // has to dig or build its way up
+      else if (dy < -3) { if (d.kind === WATER) k += 1; else if (dy < -8) continue; else k += 4 * -dy }
+      else if (dy) k += 0.4
+      if (S.blocked?.has(`${nx >> 2},${nz >> 2}`)) k += 30 // a piece through here failed before
+      if (g + k < cost[j]) { cost[j] = g + k; from[j] = i; heap.push(g + k, j) }
+    }
+  }
+  if (!best) return null
+  const path = []
+  for (let i = best.i; i !== -1; i = from[i]) {
+    const x = (i % W) + x0 - radius
+    const z = Math.floor(i / W) + z0 - radius
+    path.push({ x, y: cells[i]?.y ?? Math.floor(bot.entity.position.y), z, water: cells[i]?.kind === WATER })
+  }
+  return { cost: best.cost, path: path.reverse() }
+}
+
+export const wet = (bot) => bot.entity.isInWater || isWater(bot.blockAt(bot.entity.position.floored())?.name ?? '')
+
+// Swim along the water part of a path by hand: head up, straight at a point a
+// few blocks ahead. The block pathfinder dives, and then the drowning reflex
+// keeps stopping it. Ends on dry ground, or after `cells` is used up.
+async function swim(S, cells) {
+  const bot = S.bot
+  const combat = bot.reflex?.combat
+  const was = combat?.enabled
+  if (combat) combat.enabled = false // it would steer us back to every drowned
+  bot.pathfinder.setGoal(null)
+  let i = 0
+  let best = Infinity
+  let bestAt = Date.now()
+  try {
+    const last = cells[cells.length - 1]
+    for (;;) {
+      check(S)
+      const p = bot.entity.position
+      // furthest point of the next few that we are already close to
+      for (let k = Math.min(cells.length - 1, i + 8); k >= i; k--) {
+        if (Math.hypot(cells[k].x + 0.5 - p.x, cells[k].z + 0.5 - p.z) < 1.6) { i = k + 1; best = Infinity; bestAt = Date.now(); break }
+      }
+      if (!wet(bot) && bot.entity.onGround && (i >= cells.length || !cells[i].water)) break
+      if (i >= cells.length && last.water) break
+      const t = cells[Math.min(cells.length - 1, i + 2)]
+      const d = Math.hypot(t.x + 0.5 - p.x, t.z + 0.5 - p.z)
+      if (d < best - 0.3) { best = d; bestAt = Date.now() }
+      if (Date.now() - bestAt > 4000) return false
+      await bot.lookAt(new Vec3(t.x + 0.5, p.y + 1.62, t.z + 0.5), true)
+      bot.setControlState('forward', true)
+      bot.setControlState('jump', true)
+      await sleep(50)
+    }
+    for (let k = 0; k < 10 && !bot.entity.onGround && !wet(bot); k++) await sleep(50)
+    return true
+  } finally {
+    for (const c of ['forward', 'jump']) bot.setControlState(c, false)
+    if (combat) combat.enabled = was
+  }
+}
+
+// Follow a planned path. Returns true at the end; false when a piece failed
+// (that area then costs more, so the next plan avoids it).
+export async function followSurface(S, path) {
+  const bot = S.bot
+  let i = 0
+  while (i < path.length - 1 || wet(bot) && path.length > 1 && !path[path.length - 1].water) {
+    check(S)
+    await sleep(20) // a round must never be instant, see mine()
+    const p = bot.entity.position
+    // where on the path are we?
+    let near = i
+    let nd = Infinity
+    for (let k = i; k < Math.min(path.length, i + 24); k++) {
+      const d = Math.hypot(path[k].x + 0.5 - p.x, path[k].z + 0.5 - p.z)
+      if (d <= nd) { nd = d; near = k }
+    }
+    i = near
+    if (i >= path.length - 1) {
+      if (!wet(bot) || path[path.length - 1].water) break
+      i = path.length - 2 // beside the shore, not on it yet
+    }
+    let ok = false
+    if (wet(bot) || path[i + 1].water) {
+      let e = i + 1
+      while (e < path.length - 1 && path[e].water) e++
+      ok = await swim(S, path.slice(i + 1, Math.min(path.length, e + 2)))
+      // too high to climb out: dig the top of the bank away
+      const bank = path[Math.min(path.length - 1, e)]
+      if (!ok && !bank.water && Math.hypot(bank.x + 0.5 - bot.entity.position.x, bank.z + 0.5 - bot.entity.position.z) < 2.5) {
+        const line = Math.min(bank.y - 1, path[Math.max(0, e - 1)].y) // feet level at the water line
+        try {
+          for (let y = bank.y - 1; y >= line; y--) await digAt(S, new Vec3(bank.x, y, bank.z), { reach: true })
+          ok = await swim(S, [{ ...bank, y: line }])
+        } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `bank at ${bank.x} ${bank.y} ${bank.z}: ${err.message}`) }
+      }
+      if (ok) i = Math.min(path.length - 1, e)
+    } else {
+      let e = i + 1
+      while (e < path.length - 1 && e - i < 14 && !path[e + 1].water) e++
+      const t = path[e]
+      try {
+        await goto(S, new goals.GoalNear(t.x, t.y, t.z, e === path.length - 1 ? 1 : 2), { timeout: 20000, tries: 1, place: false })
+        ok = true
+        i = e
+      } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `piece to ${t.x} ${t.y} ${t.z} failed: ${err.message}`) }
+    }
+    if (!ok) {
+      if (wet(bot) || path[i + 1].water) S.log('survival', `swim stopped at ${bot.entity.position.floored()}, next ${JSON.stringify(path.slice(i, i + 3))}`)
+      S.blocked ??= new Set()
+      for (const c of path.slice(i + 1, i + 8)) S.blocked.add(`${c.x >> 2},${c.z >> 2}`)
+      return false
+    }
+  }
+  return true
+}
+
+// Plan and go, planning again when a piece fails. Returns the cell we ended
+// at, or null when there is no such place in the loaded area.
+export async function travel(S, goal, { tries = 5, what = 'target', ...opts } = {}) {
+  for (let t = 0; t < tries; t++) {
+    check(S)
+    const r = await planSurface(S, goal, opts)
+    if (!r) return null
+    const end = r.path[r.path.length - 1]
+    if (r.path.length > 12) S.log('survival', `heading for ${what} at ${end.x} ${end.y} ${end.z}: ${r.path.length} steps, ${r.path.filter((c) => c.water).length} through water`)
+    if (await followSurface(S, r.path)) return end
+  }
+  throw new Error(`stuck: could not reach ${what}`)
+}
+
+const dry = (c) => c.kind === SOLID
+
+// Nearest dry ground that is not one block from the water.
+export async function toLand(S) {
+  if (!wet(S.bot)) return true
+  const end = await travel(S, (x, z, c) => (dry(c) ? 0 : null), { what: 'land' })
+  return !!end && !wet(S.bot)
+}
+
+// Walk to the cheapest column within `reach` (horizontally) of one of the
+// points (trees). Returns false when none can be reached.
+export async function travelToAny(S, points, { reach = 3, what = 'target' } = {}) {
+  const near = new Map()
+  for (const p of points) {
+    for (let dx = -reach; dx <= reach; dx++) for (let dz = -reach; dz <= reach; dz++) {
+      const k = `${p.x + dx},${p.z + dz}`
+      if (!near.has(k) || near.get(k) > p.y) near.set(k, p.y)
+    }
+  }
+  const end = await travel(S, (x, z, c) => {
+    const y = near.get(`${x},${z}`)
+    if (y === undefined || !dry(c) || Math.abs(y - c.y) > 6) return null
+    return 2 * Math.max(0, y - c.y - 3)
+  }, { what })
+  return !!end
+}
+
+// Go somewhere we have not been: the cheapest place about `dist` blocks away
+// that is not near an earlier stop. Land is much cheaper than water.
+export async function roam(S, dist = 80) {
+  const bot = S.bot
+  S.roamed ??= []
+  S.roamed.push(bot.entity.position.clone())
+  const o = bot.entity.position.clone()
+  for (const d of [dist, dist * 0.6, dist * 0.3]) {
+    const end = await travel(S, (x, z, c) => {
+      const far = Math.hypot(x - o.x, z - o.z)
+      if (far < d) return null
+      let extra = c.kind === WATER ? 60 : 0
+      for (const r of S.roamed) extra += Math.max(0, dist * 1.2 - Math.hypot(x - r.x, z - r.z)) * 2
+      return extra
+    }, { what: 'new ground', tries: 3 })
+    if (end) return true
+  }
+  return false
+}
+
+// Feet-level ground of a column, from the map.
+export async function groundAt(S, x, z) {
+  return (await surfaceMap(S, 16))(x, z)
+}
+
+// Candidate columns for a burrow, cheapest first; see burrow in gather.js.
+export async function columnsNear(S, r) {
+  const at = await surfaceMap(S, 48)
+  const me = S.bot.entity.position.floored()
+  const out = []
+  for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+    const c = at(me.x + dx, me.z + dz)
+    if (c && c.kind === SOLID && Math.abs(c.y - me.y) <= 6) out.push(new Vec3(me.x + dx, c.y, me.z + dz))
+  }
+  return out.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+}

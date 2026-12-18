@@ -6,7 +6,9 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
-export const SERVER = { host: '127.0.0.1', port: 25570, rconPort: 25575, rconPassword: 'localtest' }
+// MC_PORT picks another local server; its RCON port is five higher.
+const PORT = Number(process.env.MC_PORT ?? 25570)
+export const SERVER = { host: '127.0.0.1', port: PORT, rconPort: PORT + 5, rconPassword: 'localtest' }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -18,8 +20,9 @@ export async function cmd(c) {
 }
 export async function closeRcon() { if (rcon) await rcon.end(); rcon = null }
 
-export function startBot({ name = 'ClaudeBot', control = 3071 } = {}) {
-  const child = spawn(process.execPath, [path.join(root, 'src/daemon.js'), '--host', SERVER.host, '--port', String(SERVER.port), '--name', name, '--control', String(control)], { stdio: ['ignore', 'pipe', 'pipe'] })
+// `dir` runs another checkout of this repo, to fight an older version.
+export function startBot({ name = 'ClaudeBot', control = 3071, dir = root } = {}) {
+  const child = spawn(process.execPath, [path.join(dir, 'src/daemon.js'), '--host', SERVER.host, '--port', String(SERVER.port), '--name', name, '--control', String(control)], { stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = []
   child.stdout.on('data', (d) => { const s = d.toString(); child.output.push(s); if (process.env.VERBOSE) process.stdout.write(`[${name}] ${s}`) })
   child.stderr.on('data', (d) => { const s = d.toString(); child.output.push(s); process.stderr.write(`[${name} ERR] ${s}`) })

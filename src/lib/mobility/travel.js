@@ -183,55 +183,8 @@ export async function travel(bot, task, args, stats, log) {
   }
 }
 
-// Stay near a player until stopped. Close by, a live pathfinder goal keeps the
-// walk smooth; far away, or when that stops closing the gap, travel() takes
-// over because it can get itself unstuck.
-export async function follow(bot, task, { player, range = 2 }, stats, log) {
-  range = Number(range)
-  const pf = bot.pathfinder
-  const prevMovements = pf.movements
-  const spot = () => {
-    const e = bot.players[player]?.entity
-    return e ? groundBelow(bot, e.position) : null
-  }
-  let to = spot()
-  let live = null // entity the live goal follows
-  let anchor = bot.entity.position.clone() // 4 s within 4 blocks of it = stalled
-  let anchorAt = Date.now()
-  const moved = () => { anchor = bot.entity.position.clone(); anchorAt = Date.now() }
-  try {
-    while (!task.aborted) {
-      to = spot() ?? to // out of view: go to where we last saw them
-      const d = to.distanceTo(bot.entity.position)
-      const e = bot.players[player]?.entity
-      if (anchor.distanceTo(bot.entity.position) > 4) moved()
-      if (bot.hazard || bot.reflex?.combat?.target || d <= range + 0.5) {
-        if (live) { pf.setGoal(null); live = null }
-        moved()
-      } else if (e && d < 32 && Date.now() - anchorAt < 4000) {
-        if (live !== e) { pf.setMovements(makeMovements(bot)); pf.setGoal(new goals.GoalFollow(e, range), true); live = e }
-      } else if (e || d > range + 2) {
-        live = null
-        const dest = to
-        const leg = { get aborted() { return task.aborted || (spot() ?? dest).distanceTo(dest) > 6 } }
-        try { await travel(bot, leg, { x: dest.x, y: dest.y, z: dest.z, range }, stats, log) } catch (err) {
-          log('mobility', `follow ${player}: ${err.message}`)
-          await sleep(2000)
-        }
-        moved()
-      }
-      await sleep(200)
-    }
-  } finally {
-    if (!(task.aborted && bot.actions?.task)) {
-      pf.setGoal(null)
-      if (prevMovements) pf.setMovements(prevMovements)
-    }
-  }
-}
-
 // Where someone in the air (jumping, or flying in creative) could be joined.
-function groundBelow(bot, pos) {
+export function groundBelow(bot, pos) {
   for (let y = 0; y < 48; y++) {
     const b = bot.blockAt(pos.offset(0, -y - 0.2, 0))
     if (b && (b.boundingBox === 'block' || b.name === 'water')) return new Vec3(pos.x, b.position.y + 1, pos.z)
@@ -281,7 +234,7 @@ function nextToLiquid(bot, pos) {
 // ahead, need no digging or placing, and have headroom: sprint-jumping covers
 // ~7 m/s against ~5.6 m/s for a plain sprint. Runs after pathfinder's own
 // physicsTick handler, which set jump=false for this tick.
-function sprintJumpTick(bot, path, stats) {
+export function sprintJumpTick(bot, path, stats) {
   const me = bot.entity
   const c = bot.controlState
   if (bot.hazard || !c.forward || !c.sprint || c.jump || !me.onGround || me.isInWater || me.isInLava) return

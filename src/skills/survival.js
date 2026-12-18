@@ -7,9 +7,10 @@
 
 import {
   Abort, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
-  ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, goals, Vec3,
+  attacker, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, goals, Vec3,
 } from '../lib/survival/core.js'
-import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, sleepInBed, isNight, exposed, escapeWater } from '../lib/survival/gather.js'
+import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, isNight, exposed, escapeWater } from '../lib/survival/gather.js'
+import { patchPathfinder } from '../lib/survival/path.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
@@ -43,6 +44,8 @@ export async function install(bot, log) {
     }
   }
 
+  patchPathfinder(S)
+
   // Run fn as the bot's current task; returns immediately.
   const task = (name, fn) => bot.actions.startTask(name, async (t) => {
     // A stopped task only notices at its next check(S). S.task must stay the
@@ -54,6 +57,8 @@ export async function install(bot, log) {
     if (before) await Promise.race([before, sleep(15000)])
     if (t.aborted) { ended(); return 'aborted' }
     S.task = t
+    S.busy = true
+    const stopWatch = watchMobs(S)
     const prevMoves = bot.pathfinder.movements
     const prevThink = bot.pathfinder.thinkTimeout
     // The pathfinder digs with the best pickaxe; on long tunnels that wears
@@ -68,6 +73,8 @@ export async function install(bot, log) {
       throw err
     } finally {
       bot.handBusy = false
+      S.busy = false
+      stopWatch()
       // our digging, no-parkour movements must not leak into other skills
       if (prevMoves && S.task === t) bot.pathfinder.setMovements(prevMoves)
       bot.pathfinder.thinkTimeout = prevThink
@@ -211,6 +218,8 @@ export async function install(bot, log) {
         if (item === 'planks') {
           await ensureWood(n + 1)
           while (have() < n) {
+            check(S)
+            await sleep(50)
             const l = findItem(bot, isLog)
             if (!l) return
             const planks = l.name.replace(/^stripped_/, '').replace(/_(log|wood|stem|hyphae)$/, '_planks')
@@ -378,13 +387,37 @@ export async function install(bot, log) {
     }
   }
 
-  // Before surface work at night: sleep if we can, otherwise hide.
+  // Before surface work at night: sleep if we can, otherwise hide. This never
+  // ends a run: when nothing works we carry on, away from the mobs.
   async function nightGuard() {
-    if (!isNight(bot) || !exposed(bot)) return
-    log('survival', 'night on the surface')
-    try { await sleepInBed(S); return } catch (err) { if (err instanceof Abort) throw err; log('survival', `no bed: ${err.message}`) }
-    await shelter(S)
+    if (!isNight(bot) || !exposed(bot) || S.guarding) return
+    if (S.guardFailed && Date.now() - S.guardFailed < 60000) return
+    // armed and healthy with a tree close by: quicker to just get the wood
+    const sword = bestTool(bot, 'sword')
+    if (sword && tierOf(sword.name) >= 1 && bot.health >= 14) {
+      const tree = bot.findBlock({ matching: (b) => isLog(b.name), maxDistance: 16 })
+      if (tree) return
+    }
+    S.guarding = true
+    try {
+      log('survival', 'night on the surface')
+      const wool = bot.inventory.items().some((i) => i.name.endsWith('_wool') && i.count >= 3)
+      const ways = [['burrow', () => burrow(S)], ['box', () => shelter(S)], ['pillar', () => pillar(S)]]
+      // only with a bed at hand: hunting sheep in the dark is how bots die
+      if (wool || findItem(bot, (n) => n.endsWith('_bed'))) ways.unshift(['bed', () => sleepInBed(S)])
+      for (const [name, fn] of ways) {
+        if (!isNight(bot)) return
+        try { await fn(); return } catch (err) {
+          if (err instanceof Abort) throw err
+          log('survival', `night: ${name} failed: ${err.message}`)
+        }
+      }
+      S.guardFailed = Date.now()
+      log('survival', 'night: no shelter possible, carrying on')
+      if (attacker(bot, 16)) { try { await explore(S, 32) } catch (err) { if (err instanceof Abort) throw err } }
+    } finally { S.guarding = false }
   }
+  S.nightGuard = nightGuard
 
   async function foodGuard() {
     if (bot.food > 12 || foodCount(bot) > 0) return
@@ -442,7 +475,7 @@ export async function install(bot, log) {
     const ironLeft = () => Object.entries(IRON_COST).filter(([k]) => !has(bot, k)).reduce((s, [, v]) => s + v, 0)
 
     // Wood for: table, wooden pick, ~16 sticks, shield, a spare table, some fuel.
-    await attempt('wood', () => (bestTool(bot, 'pickaxe') && tierOf(bestTool(bot, 'pickaxe').name) >= 1 && plankEquiv(bot) >= 20) ? null : ensureWood(44))
+    await attempt('wood', () => (bestTool(bot, 'pickaxe') && tierOf(bestTool(bot, 'pickaxe').name) >= 1 && plankEquiv(bot) >= 20) ? null : ensureWood(52), 8)
     mark('wood')
     await attempt('wooden_pickaxe', () => (bestTool(bot, 'pickaxe') ? null : ensureItem(S, 'wooden_pickaxe', 1)))
     mark('wooden_pickaxe')

@@ -10,6 +10,8 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+import { wholeBlocks } from './path.js'
+import { isHostile } from '../../reflex/combat.js'
 
 const { Movements, goals } = pathfinderPkg
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -80,7 +82,7 @@ export async function dropJunk(bot, minFree = 5) {
 
 // wet: may open blocks next to water. Only for getting out of a flooded cave,
 // where the no-water rule would lock us in. Lava stays forbidden.
-export function makeMovements(bot, { canDig = true, wet = false } = {}) {
+export function makeMovements(bot, { canDig = true, wet = false, place = true, square = false } = {}) {
   const reg = bot.registry
   const m = new Movements(bot)
   m.canDig = canDig
@@ -94,6 +96,8 @@ export function makeMovements(bot, { canDig = true, wet = false } = {}) {
   m.digCost = canDig ? 0.4 : 1
   m.scafoldingBlocks = ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'andesite', 'diorite', 'granite', 'tuff']
     .map((n) => reg.itemsByName[n]?.id).filter((x) => x !== undefined)
+  if (!place) m.scafoldingBlocks = []
+  if (square) m.getMoveDiagonal = () => {} // the follower can hang on a corner
   for (const n of ['crafting_table', 'furnace', 'chest', 'white_bed', 'red_bed']) if (reg.blocksByName[n]) m.blocksCantBreak.add(reg.blocksByName[n].id)
   for (const b of reg.blocksArray) if (b.name.endsWith('_bed')) m.blocksCantBreak.add(b.id)
   // Never dig the block under our feet (no straight-down mining). Dropping
@@ -117,11 +121,20 @@ export function makeMovements(bot, { canDig = true, wet = false } = {}) {
     }
     return true
   }
+  // No diving: a path with our head under water is cancelled by the drowning
+  // reflex, again and again. Swimming at the surface is fine.
+  m.exclusionAreasStep.push((b) => (b.liquid && b.position && m.getBlock(b.position, 0, 1, 0).liquid ? (wet ? 6 : 100) : 0))
+  // Never land or stand on pointed dripstone: a fall onto it does more than
+  // twice the damage (6 blocks killed the bot in iron armour).
+  const spike = reg.blocksByName.pointed_dripstone?.id
+  const origNext = m.getNeighbors.bind(m)
+  m.getNeighbors = (node) => origNext(node).filter((n) => m.getBlock(n, 0, -1, 0).type !== spike && m.getBlock(n, 0, 0, 0).type !== spike)
+  wholeBlocks(m)
   return m
 }
 
 export function useMoves(S, opts) {
-  const key = opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : 'moves'
+  const key = opts?.square ? 'movesSquare' : opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : opts?.place === false ? 'movesNoPlace' : 'moves'
   if (!S[key]) S[key] = makeMovements(S.bot, opts)
   S.bot.pathfinder.setMovements(S[key])
   S.bot.pathfinder.thinkTimeout = 6000
@@ -166,20 +179,52 @@ export class GoalReach extends goals.Goal {
   }
 }
 
+// The combat reflex also picks mobs behind walls and then steers against the
+// pathfinder for as long as they stay there (a creeper in the next cave cost
+// 60 s). While a task runs, only let it defend against mobs that can get at
+// us. A fusing creeper and ordered fights are not affected. Returns a stop
+// function that puts the setting back.
+export function watchMobs(S) {
+  const bot = S.bot
+  const c = bot.reflex?.combat
+  if (!c?.defenseTarget || !c.canSee) return () => {}
+  let was = c.autoDefend
+  let set = was
+  let seenAt = 0
+  const iv = setInterval(() => {
+    const t = c.defenseTarget()
+    if (passBy(S)) seenAt = 0
+    else if (t && (t.position.distanceTo(bot.entity.position) < 2.5 || c.canSee(t))) seenAt = Date.now()
+    if (c.autoDefend !== set) was = c.autoDefend // somebody used the defend action
+    set = c.autoDefend = was && Date.now() - seenAt < 1500
+    if (!c.autoDefend && c.target && !c.explicit) dropTarget(c)
+  }, 200)
+  return () => { clearInterval(iv); c.autoDefend = was }
+}
+
+// S.hurry: on the way into a shelter. Standing still to fight archers and
+// tridents with bare hands is how the bot died on a beach at night, so only a
+// mob right in front of us counts then.
+const passBy = (S) => !!S.hurry && !hostiles(S.bot, 3.5).some((e) => !RANGED.test(e.name))
+
 const dropTarget = (c) => (c.dropTarget ? c.dropTarget() : c.stop())
 
 // Let the combat reflex deal with a nearby attacker. A target it picked on its
 // own that stays far away (unreachable creeper, mob behind a wall) is dropped
 // after 2 s so it cannot stall the task.
-export async function waitCombat(S, maxMs = 25000) {
+export async function waitCombat(S, maxMs = 60000) {
   await waitHazard(S)
-  const c = S.bot.reflex?.combat
+  const bot = S.bot
+  const c = bot.reflex?.combat
   if (!c?.target) return
+  if (passBy(S)) { dropTarget(c); return }
   const end = Date.now() + maxMs
   S.bot.pathfinder.setGoal(null)
   let farSince = null
   while (c.target && Date.now() < end) {
     check(S)
+    if (passBy(S)) break
+    if (outmatched(bot)) { await flee(S); break }
     const d = c.target.position.distanceTo(S.bot.entity.position)
     if (d > 10 && !c.explicit) {
       farSince ??= Date.now()
@@ -188,6 +233,48 @@ export async function waitCombat(S, maxMs = 25000) {
     await sleep(200)
   }
   if (c.target && !c.explicit) dropTarget(c)
+  // Hurt and nothing near: heal before going on (food 18+ heals in seconds).
+  const until = Date.now() + 20000
+  while (bot.health < 9 && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { check(S); await sleep(250) }
+}
+
+// The combat reflex never runs from zombies or skeletons. Without a weapon we
+// lose to a skeleton or to two mobs at once (two skeletons killed the bot
+// right after a night in the burrow).
+function outmatched(bot) {
+  const armed = bot.inventory.items().some((i) => /_(sword|axe)$/.test(i.name))
+  const mobs = hostiles(bot, 16)
+  if (!mobs.length || mobs.some((e) => e.name === 'creeper')) return false // the reflex does run from those
+  if (bot.health <= 6) return true
+  return !armed && bot.health <= 12 && (mobs.length > 1 || RANGED.test(mobs[0].name))
+}
+
+const RANGED = /skeleton|stray|bogged|pillager|witch|blaze/
+
+export function hostiles(bot, range) {
+  return Object.values(bot.entities).filter((e) => e !== bot.entity && e.isValid && isHostile(e) && e.position.distanceTo(bot.entity.position) <= range)
+}
+
+async function flee(S) {
+  const bot = S.bot
+  const c = bot.reflex?.combat
+  const was = c.enabled
+  S.log('survival', `outmatched at ${bot.health.toFixed(0)} HP: running`)
+  dropTarget(c)
+  c.enabled = false
+  const end = Date.now() + 12000
+  try {
+    while (Date.now() < end && !S.task?.aborted) {
+      const near = hostiles(bot, 20)
+      if (!near.length) break
+      useMoves(S, { canDig: false })
+      const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, 22))))
+      bot.pathfinder.setGoal(run)
+      bot.setControlState('sprint', true)
+      await sleep(1500)
+    }
+  } finally { bot.pathfinder.setGoal(null); c.enabled = was }
+  check(S)
 }
 
 // The survival reflex sets bot.hazard (lava, fire, drowning, suffocation)
@@ -197,8 +284,24 @@ export async function waitHazard(S, maxMs = 20000) {
   if (!bot.hazard || bot.hazard === 'fall') return
   bot.pathfinder.setGoal(null)
   const end = Date.now() + maxMs
-  while (bot.hazard && bot.hazard !== 'fall' && Date.now() < end) { check(S); await sleep(150) }
+  const t0 = Date.now()
+  while (bot.hazard && bot.hazard !== 'fall' && Date.now() < end) {
+    check(S)
+    // The reflex swims up; under a roof (a hole we dug that filled up) that
+    // is not enough: open the block above our head.
+    if (bot.hazard === 'drowning' && Date.now() - t0 > 2500) await digUp(S)
+    await sleep(150)
+  }
   await sleep(200)
+}
+
+async function digUp(S) {
+  const bot = S.bot
+  const b = bot.blockAt(bot.entity.position.floored().offset(0, 2, 0))
+  if (!b || b.boundingBox !== 'block' || !b.diggable) return
+  S.log('survival', `trapped under water: digging up through ${b.name}`)
+  bot.handBusy = true
+  try { await equipFor(S, b); await bot.dig(b, true) } catch {} finally { bot.handBusy = false }
 }
 
 const combatNear = (bot) => {
@@ -206,28 +309,75 @@ const combatNear = (bot) => {
   return !!t && t.position.distanceTo(bot.entity.position) <= 10
 }
 
+// What the pathfinder did during one goto, for the DEBUG_PATH log.
+function tracePath(bot) {
+  const n = {}
+  const from = bot.entity.position.clone()
+  const add = (k) => { n[k] = (n[k] ?? 0) + 1 }
+  const t = { status: null, add }
+  const upd = (r) => { t.status = r.status;  add('think_' + r.status) }
+  const rst = (r) => add('reset_' + r)
+  bot.on('path_update', upd)
+  bot.on('path_reset', rst)
+  t.stop = () => { bot.removeListener('path_update', upd); bot.removeListener('path_reset', rst) }
+  t.text = () => `moved ${from.distanceTo(bot.entity.position).toFixed(0)} from ${from.floored()} ${JSON.stringify(n)}`
+  return t
+}
+
 // pathfinder.goto with a watchdog: aborts on task stop, pauses for combat,
 // gives up after `timeout` ms. Returns true when the goal is reached.
-export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, wet = false } = {}) {
+export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, wet = false, place = true } = {}) {
   const bot = S.bot
   let lastErr = null
   let fights = 0
+  let nudges = 0
+  let soaked = 0
   const t00 = Date.now()
   const deadline = t00 + timeout * tries // interruptions never extend this
   for (let i = 0; i < tries; i++) {
     check(S)
     if (Date.now() > deadline) { lastErr = new Error('path timeout'); break }
     await waitCombat(S)
-    useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater })
+    useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater, place })
     if (goal.isEnd(bot.entity.position.floored())) return true
     let why = null
     const t0 = Date.now()
+    const stat = tracePath(bot)
+    // Give up early: a search that has not found the goal and has not brought
+    // us closer for 9 s is not going to. With a complete path, walking away
+    // from the goal for a while is fine (a detour), standing still is not.
+    let best = Infinity
+    let bestAt = t0
+    let at = bot.entity.position.clone()
+    let movedAt = t0
+    let workSince = t0
+    const noProgress = () => {
+      const now = Date.now()
+      const p = bot.entity.position
+      const h = goal.heuristic(p.floored())
+      if (h < best - 0.5) { best = h; bestAt = now }
+      const working = bot.pathfinder.isMining() || bot.pathfinder.isBuilding()
+      if (!working) workSince = now
+      if (at.distanceTo(p) > 0.3) { movedAt = now; at = p.clone() } else if (working && now - workSince < 12000) movedAt = now
+      const still = now - movedAt
+      // The path ran out short of the goal, or the follower is stuck on an
+      // edge: plan again from here.
+      if (still > 900 && !working && stat.status !== 'partial' && stat.status !== null) {
+        stat.add('nudge')
+        movedAt = now - 300
+        if (++nudges > 8) return true
+        if (nudges === 3 && dig && place) useMoves(S, { wet: wet || bot.entity.isInWater, square: true })
+        bot.pathfinder.setGoal(goal)
+      }
+      return still > 10000 || stat.status !== 'success' && now - bestAt > 9000
+    }
     const watch = setInterval(() => {
       if (S.task?.aborted) why = 'abort'
       else if (bot.hazard && bot.hazard !== 'fall') why = 'hazard'
-      else if (combatNear(bot)) why = 'combat'
+      else if (combatNear(bot) && !passBy(S)) why = 'combat'
       else if (bot.reflex?.combat?.target && !bot.reflex.combat.explicit) dropTarget(bot.reflex.combat)
       else if (Date.now() - t0 > timeout || Date.now() > deadline) why = 'timeout'
+      else if (noProgress()) why = 'no progress'
       if (why) bot.pathfinder.setGoal(null)
     }, 150)
     try {
@@ -237,15 +387,36 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
       lastErr = err
     } finally {
       clearInterval(watch)
+      stat.stop()
+      if (process.env.DEBUG_PATH && Date.now() - t0 > 4000) S.log('path', `${goal.constructor.name} ${why ?? lastErr?.message ?? 'ok'} ${((Date.now() - t0) / 1000).toFixed(1)} s ${stat.text()}`)
     }
     if (why === 'abort') throw new Abort()
     if (goal.isEnd(bot.entity.position.floored())) return true
-    if ((why === 'combat' || why === 'hazard' || /goal was changed/i.test(lastErr?.message ?? '')) && ++fights < 20) { i--; await waitCombat(S); continue }
-    if (why === 'timeout') lastErr = new Error('path timeout')
+    if ((why === 'combat' || why === 'hazard' || /goal was changed/i.test(lastErr?.message ?? '')) && ++fights < 20) {
+      i--
+      // the reflex clears the goal itself, often before the watch sees it
+      if (why !== 'combat' && bot.entity.isInWater && ++soaked % 2 === 0) {
+        if (soaked >= 6) throw new Error('goto failed: the way leads under water')
+        if (!S.escaping) await S.escapeWater?.()
+      }
+      await waitCombat(S)
+      continue
+    }
+    if (why === 'timeout' || why === 'no progress') lastErr = new Error(`path ${why}`)
   }
   const secs = Math.round((Date.now() - t00) / 1000)
   if (secs >= 10) S.log('survival', `slow goto failed after ${secs} s: ${lastErr?.message}`)
   throw new Error(`goto failed: ${lastErr?.message ?? 'unknown'}`)
+}
+
+// Walk to whichever of `places` ([{ pos, goal }]) is cheapest to reach: one
+// search over all of them. Returns the pos we ended at.
+export async function gotoAny(S, places, opts) {
+  const here = () => { const p = S.bot.entity.position.floored(); return places.find((q) => q.goal.isEnd(p)) }
+  if (!here()) await goto(S, places.length === 1 ? places[0].goal : new goals.GoalCompositeAny(places.map((q) => q.goal)), opts)
+  const q = here()
+  if (!q) throw new Error('goto failed: ended beside the goal')
+  return q.pos
 }
 
 // ---------- blocks ----------
@@ -287,6 +458,43 @@ export async function equipFor(S, block) {
   return true
 }
 
+// A hostile mob that can hit us now (null when there is none). The combat
+// reflex knows, but it only looks while the hands are free.
+export function attacker(bot, range = 4.5) {
+  const c = bot.reflex?.combat
+  const t = c?.defenseTarget?.()
+  if (!t || t.position.distanceTo(bot.entity.position) > range && t.name !== 'creeper') return null
+  return c.canSee && !c.canSee(t) ? null : t
+}
+
+// bot.dig that lets go when a mob comes close. handBusy keeps the combat
+// reflex off our hands; by hand a log takes 3 s, and a zombie killed the bot
+// while it stood there chopping. Returns false when it was interrupted.
+export async function digBlock(S, block) {
+  const bot = S.bot
+  const danger = () => { const a = attacker(bot); return a && !(S.hurry && RANGED.test(a.name)) }
+  if (danger()) return false
+  let cut = false
+  // Swimming: keep the head up. Under water digging is 5x slower and the
+  // drowning reflex starts. While there is air left it must not stop the dig.
+  const swimming = bot.entity.isInWater
+  if (swimming) bot.setControlState('jump', true)
+  const hazard = () => bot.hazard && bot.hazard !== 'fall' && !(swimming && bot.hazard === 'drowning' && (bot.oxygenLevel ?? 20) > 6)
+  const iv = setInterval(() => {
+    if (!cut && (danger() || S.task?.aborted || hazard())) { cut = true; bot.stopDigging() }
+    else if (swimming) bot.setControlState('jump', true)
+  }, 100)
+  try {
+    await bot.dig(block, true)
+  } catch (err) {
+    if (!cut) throw err
+  } finally {
+    clearInterval(iv)
+    if (swimming) bot.setControlState('jump', false)
+  }
+  return !cut
+}
+
 // Walk next to a block and dig it. Returns true if it was broken.
 export async function digAt(S, pos, { reach = false } = {}) {
   const bot = S.bot
@@ -296,21 +504,30 @@ export async function digAt(S, pos, { reach = false } = {}) {
   if (liquidNear(bot, pos)) throw new Error(`lava next to ${block.name} at ${pos}`)
   const t0 = Date.now()
   if (eyeDist(bot, pos) > (reach ? 4.4 : 1.9) || !reach && !new GoalAdjacent(pos).isEnd(bot.entity.position.floored())) {
-    await goto(S, reach ? new GoalReach(pos) : new GoalAdjacent(pos), { timeout: reach ? 40000 : 30000, tries: reach ? 2 : 1 })
+    // a tunnel takes ~1.5 s per block; walks that get nowhere end much sooner
+    await goto(S, reach ? new GoalReach(pos) : new GoalAdjacent(pos), { timeout: 25000 + eyeDist(bot, pos) * 2000, tries: 1 })
   }
   const t1 = Date.now()
-  await waitCombat(S)
-  block = bot.blockAt(pos)
-  if (!block || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return true
-  bot.handBusy = true
-  try {
-    if (!(await equipFor(S, block))) throw new Error(`no tool can harvest ${block.name}`)
-    if (eyeDist(bot, pos) > 5) throw new Error(`${block.name} out of reach`)
-    // digging in the air is 5x slower (server rule): settle first
-    for (let i = 0; i < 20 && !bot.entity.onGround && !bot.entity.isInWater; i++) await sleep(50)
-    await bot.dig(block, true)
-  } finally {
-    bot.handBusy = false
+  for (let k = 0; ; k++) {
+    await waitCombat(S)
+    block = bot.blockAt(pos)
+    if (!block || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return true
+    if (eyeDist(bot, pos) > 5) {
+      if (k > 5) throw new Error(`${block.name} out of reach`)
+      // a fight moved us away
+      await goto(S, reach ? new GoalReach(pos) : new GoalAdjacent(pos), { timeout: 20000, tries: 1 })
+    }
+    bot.handBusy = true
+    try {
+      if (!(await equipFor(S, block))) throw new Error(`no tool can harvest ${block.name}`)
+      // digging in the air is 5x slower (server rule): settle first
+      for (let i = 0; i < 20 && !bot.entity.onGround && !bot.entity.isInWater; i++) await sleep(50)
+      if (await digBlock(S, block)) break
+    } finally {
+      bot.handBusy = false
+    }
+    if (k > 12) throw new Error(`cannot dig ${block.name}: interrupted ${k} times`)
+    await sleep(300) // let the reflex pick its target
   }
   const t2 = Date.now()
   if (t2 - t0 > 8000) S.log('survival', `slow dig ${block.name} at ${pos}: path ${((t1 - t0) / 1000).toFixed(1)} s, dig ${((t2 - t1) / 1000).toFixed(1)} s`)
@@ -334,7 +551,7 @@ export async function collectDrops(S, pos, radius = 6, maxMs = 8000) {
     tried.add(it.id)
     if (it.position.distanceTo(bot.entity.position) < 1.2) { await sleep(150); continue }
     try {
-      await goto(S, new goals.GoalNear(it.position.x, it.position.y, it.position.z, 0.8), { timeout: Math.max(1000, end - Date.now()), tries: 1, dig: false })
+      await goto(S, new goals.GoalNear(it.position.x, it.position.y, it.position.z, 0.8), { timeout: Math.min(Math.max(1000, end - Date.now()), 2500 + 500 * it.position.distanceTo(bot.entity.position)), tries: 1, dig: false })
     } catch {}
     await sleep(100)
   }
