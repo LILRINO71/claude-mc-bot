@@ -382,7 +382,9 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     }, 150)
     try {
       await bot.pathfinder.goto(goal)
-      return true
+      // It also resolves when the search ended with an empty path: no way at all.
+      if (stat.status !== 'noPath' || goal.isEnd(bot.entity.position.floored())) return true
+      lastErr = new Error('no path')
     } catch (err) {
       lastErr = err
     } finally {

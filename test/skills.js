@@ -108,7 +108,7 @@ async function freshSpot(x, z, retry = false) {
   await cmd(`forceload remove ${x} ${z}`)
   await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
   await cmd(`effect give ${NAME} minecraft:saturation 1 20`)
-  await cmd(`attribute ${NAME} minecraft:scale base set 0.9999999`) // mineflayer #3911
+  await cmd(`attribute ${NAME} minecraft:scale base set 1`) // older tests shrank it
   await sleep(4000) // let chunks arrive
   const pos = await serverPos()
   // a dead or respawning bot ignores the teleport: retry once

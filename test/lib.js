@@ -81,6 +81,6 @@ export async function resetPlayer(name, { x, y, z }) {
   await cmd(`tp ${name} ${x} ${y} ${z}`)
   await cmd(`effect give ${name} minecraft:instant_health 1 10`)
   await cmd(`effect give ${name} minecraft:saturation 1 20`)
-  // mineflayer #3911: on 1.21.11 the bot sticks to walls unless scale != 1.
-  await cmd(`attribute ${name} minecraft:scale base set 0.9999999`)
+  // Older versions of these tests shrank the player; the server remembers that.
+  await cmd(`attribute ${name} minecraft:scale base set 1`)
 }

@@ -76,6 +76,11 @@ function createBot() {
 
   bot.once('spawn', () => {
     reconnectDelay = 2000
+    // The game's player is 0.6 wide as a float, 1.2e-8 more per side than the 0.3
+    // in prismarine-physics. On some servers (reported on Paper) a bot pressed
+    // against a block then counts as inside it and cannot jump: mineflayer issue
+    // 3911. Not seen on the vanilla server we test on.
+    bot.physics.playerHalfWidth = Math.fround(0.6) / 2
     const moves = new Movements(bot)
     moves.allowParkour = true
     moves.allowSprinting = true

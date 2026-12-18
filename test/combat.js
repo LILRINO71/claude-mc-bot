@@ -316,7 +316,7 @@ async function main() {
         await sleep(2500) // respawn
       }
       // The opponent must really fight, or a win means nothing.
-      if (res.reduce((t, x) => t + x.oppDealt, 0) === 0) throw new Error(`${oppName} never dealt damage`)
+      if (res.reduce((t, x) => t + x.oppDealt + x.blocked, 0) === 0) throw new Error(`${oppName} never hit us or our shield`)
       const wins = res.filter((x) => x.winner === NAME).length
       const winsHp = res.filter((x) => x.winner === NAME).map((x) => x.hpLeft ?? 0)
       return {
