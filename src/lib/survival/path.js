@@ -14,6 +14,14 @@
 //  5. After placing a block it walks back to the spot it placed from, and plans
 //     nothing until it is there. When something knocks us away (a creeper blast
 //     in a cave) it never gets there, and every later walk stands still.
+//  6. It waits for a dig to finish, however long that takes. When the bot is
+//     moved far away in the middle of one (teleport, portal, respawn) the block
+//     is no longer loaded, no answer comes, and every later walk stands still.
+//  7. Going up on its own blocks it places the next one as soon as it has left
+//     the ground. The server refuses a block we are still inside of, and each
+//     refusal drops the path in mid-jump: slow, and the bot fell to its death
+//     off its own pillar. A tool that a cancelled dig puts in our hand at the
+//     wrong moment does the same.
 
 const AIR = /^(cave_|void_)?air$/
 
@@ -43,6 +51,29 @@ export function patchPathfinder(S) {
     return dig(block, ...rest)
   }
 
+  // See 7 above.
+  const place = bot.placeBlock
+  bot.placeBlock = async (ref, face) => {
+    if (bot.pathfinder.isBuilding() && ref) {
+      const dest = ref.position.plus(face)
+      await clearOf(bot, dest)
+      const spare = bot.pathfinder.movements.getScaffoldingItem()
+      if (spare && bot.heldItem?.type !== spare.type) await bot.equip(spare, 'hand')
+    }
+    return place(ref, face)
+  }
+
+  // See 6 above: it says it digs, but nothing has been dug for 1.5 s.
+  let idle = 0
+  bot.on('physicsTick', () => {
+    idle = bot.pathfinder.isMining() && !bot.targetDigBlock ? idle + 1 : 0
+    if (idle < 30) return
+    idle = 0
+    const { goal } = bot.pathfinder
+    bot.pathfinder.setGoal(goal) // makes it listen for the end of the dig
+    bot.emit('diggingAborted', null)
+  })
+
   // Runs before the follower takes over the same array.
   bot.prependListener('path_update', (r) => {
     for (const n of r.path) for (const p of n.toPlace) if (p.returnPos) p.returnPos.clone = () => stepBack(bot, p.returnPos)
@@ -56,6 +87,22 @@ export function patchPathfinder(S) {
       r.path[i] = c
     }
   })
+}
+
+// Wait until the server has seen us above the block at `dest` (it gets our
+// position after the tick), when we are jumping up from there. One jump is 12
+// ticks; after that let the server decide.
+async function clearOf(bot, dest) {
+  const inside = () => {
+    const p = bot.entity.position
+    return Math.abs(p.x - dest.x - 0.5) < 0.8 && Math.abs(p.z - dest.z - 0.5) < 0.8 && p.y < dest.y + 1 && p.y > dest.y - 1.8
+  }
+  if (!inside()) return
+  let out = 0
+  for (let i = 0; i < 14 && out < 2; i++) {
+    await new Promise((resolve) => bot.once('physicsTick', resolve))
+    out = inside() ? 0 : out + 1
+  }
 }
 
 // The spot to walk back to (see 5 above). The follower clones it every tick to

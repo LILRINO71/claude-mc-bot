@@ -10,6 +10,7 @@
 
 import { Vec3 } from 'vec3'
 import { Abort, check, sleep, waitCombat, equipFor, digBlock } from '../survival/core.js'
+import { inWater, escapeWater } from '../survival/gather.js'
 import { THROWAWAY } from '../mobility/movements.js'
 import { infoAt, flood, pathTo, myCell, follow, inside, key, tick } from './walk.js'
 import { aim, aimDig, put, hold, supported, itemOf, staresAtEnderman, USABLE } from './place.js'
@@ -427,7 +428,7 @@ export class Builder {
         const trapped = !this.stack.length && groups.length && (!open.length || !this.begun) && ![...where.all.values()].some((c) => this.isHome(c))
         this.begun = true
         if (trapped && (this.outs = (this.outs ?? 0) + 1) < 6) {
-          await S.climbOut(this.plan)
+          if (!await S.climbOut(this.plan, where.all)) await S.climbOut(this.plan)
           progress()
           continue
         }
@@ -504,7 +505,8 @@ export class Builder {
     const { S, bot } = this
     const me = myCell(bot)
     if ((this.slips = (this.slips ?? 0) + 1) > 60) throw new Error(`stuck at ${bot.entity.position.floored()}`)
-    if (!me) { // in water, or on something odd: hop
+    if (inWater(bot)) { await escapeWater(S); if (!inWater(bot)) return }
+    if (!me) { // on something odd: hop
       bot.setControlState('jump', true); bot.setControlState('forward', true)
       await tick(bot, 8)
       bot.setControlState('jump', false); bot.setControlState('forward', false)

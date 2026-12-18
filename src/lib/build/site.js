@@ -32,14 +32,15 @@ export async function pickSite(bot, cells, at, { radius, sunk, stop }) {
   const rim = new Set()
   for (const [x, z] of foot) for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if (!feet.has(`${x + dx},${z + dz}`)) rim.add(`${x + dx},${z + dz}`)
   const around = [...rim].map((k) => k.split(',').map(Number))
-  // The way up to a door: each of the next steps at most one block up or down.
+  // The way up to a door: each of the next steps at most one block up or down,
+  // with nothing (low leaves) in the way of our head.
   const doors = cells.filter((c) => /(^|_)door$/.test(c.item ?? '') && !c.part).map((c) => {
     const [dx, dz] = { north: [0, 1], south: [0, -1], east: [-1, 0], west: [1, 0] }[c.state.facing] ?? [0, 0]
     return { up: c.y - (sunk ? 1 : 0), way: [2, 3, 4].map((n) => [c.x + n * dx, c.z + n * dz]) }
   })
   const walkIn = ({ up, way }, x0, z0, y) => {
     let h = y + up
-    return way.every(([x, z]) => { const c = col(x0 + x, z0 + z); const ok = c && Math.abs(c.y - h) <= 1; h = c?.y; return ok })
+    return way.every(([x, z]) => { const c = col(x0 + x, z0 + z); const ok = c && Math.abs(c.y - h) <= 1 && ![1, 2].some((n) => infoAt(bot, x0 + x, c.y + n, z0 + z)?.solid); h = c?.y; return ok })
   }
   const columns = new Map()
   const yFrom = Math.floor(bot.entity.position.y)

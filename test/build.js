@@ -184,6 +184,10 @@ async function carriedBlock(x, y, z, given) {
 async function check(cells, o, given, snap) {
   const bad = []
   const plan = new Set()
+  const { w, d } = size(cells)
+  // A site further away than the copy reaches: there we cannot tell natural
+  // stone from placed stone, nor find forgotten blocks.
+  const beyond = o.x < snap.x0 || o.z < snap.z0 || o.x + w - 1 > snap.x1 || o.z + d - 1 > snap.z1
   for (const c of cells) {
     const at = `${o.x + c.x} ${o.y + c.y} ${o.z + c.z}`
     plan.add(at)
@@ -192,12 +196,11 @@ async function check(cells, o, given, snap) {
     let ok = false
     for (const n of names) if (await test(`block ${at} minecraft:${n}${state}`)) { ok = true; break }
     // Natural stone already in the right place is a wall of "any stone" too.
-    if (!ok && c.names?.length > 1 && !state) for (const n of c.names) if (await test(`block ${at} minecraft:${n}`) && await test(`blocks ${at} ${at} ${o.x + c.x + snap.dx} ${o.y + c.y + snap.dy} ${o.z + c.z} all`)) { ok = true; break }
+    if (!ok && c.names?.length > 1 && !state) for (const n of c.names) if (await test(`block ${at} minecraft:${n}`) && (beyond || await test(`blocks ${at} ${at} ${o.x + c.x + snap.dx} ${o.y + c.y + snap.dy} ${o.z + c.z} all`))) { ok = true; break }
     if (!ok) bad.push(`${c.item ?? 'air'}${state} ${at}`)
   }
   // Anything new outside the plan is forgotten scaffolding; holes under the
   // floor may be filled, and digging dirt for scaffolds leaves air.
-  const { w, d } = size(cells)
   const extra = []
   const wayUp = []
   for (const [x, y, z] of await changes(snap)) {
@@ -208,7 +211,7 @@ async function check(cells, o, given, snap) {
     // The way up a cliff to the site may stay, out of reach below the floor.
     if (name) (y < o.y - 3 ? wayUp : extra).push(`${name} ${x} ${y} ${z}`)
   }
-  return { cells: cells.length, bad: bad.length, badFirst: bad.slice(0, 5), scaffoldLeft: extra.length, scaffoldFirst: extra.slice(0, 5), ...(wayUp.length && { wayUp: wayUp.length }) }
+  return { cells: cells.length, bad: bad.length, badFirst: bad.slice(0, 5), scaffoldLeft: extra.length, scaffoldFirst: extra.slice(0, 5), ...(wayUp.length && { wayUp: wayUp.length }), ...(beyond && { leftoversNotChecked: true }) }
 }
 // The server finds every cell right, and the bot's own report agrees.
 const clean = (c, r) => c.bad === 0 && c.scaffoldLeft === 0 && r.result.wrong === 0 && r.result.missing === 0

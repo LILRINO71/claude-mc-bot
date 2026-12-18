@@ -354,6 +354,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     check(S)
     if (Date.now() > deadline) { lastErr = new Error('path timeout'); break }
     await waitCombat(S)
+    if (dig) await cutBamboo(S, i > 0)
     useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater, place })
     if (goal.isEnd(bot.entity.position.floored())) return true
     let why = null
@@ -511,6 +512,20 @@ export async function digBlock(S, block) {
     if (swimming) bot.setControlState('jump', false)
   }
   return !cut
+}
+
+// Bamboo is a thin pole somewhere in its block. We can end up in the same block
+// as one, or wedged between two, and the path search knows no way out of there.
+async function cutBamboo(S, wedged) {
+  const { bot } = S
+  const p = bot.entity.position
+  const r = wedged ? 0.45 : 0
+  for (const y of [p.y, p.y + 1]) {
+    for (const [dx, dz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+      const b = bot.blockAt(new Vec3(p.x + dx, y, p.z + dz).floored())
+      if (b?.name === 'bamboo' && !S.keep?.(b.position)) await digBlock(S, b).catch(() => {})
+    }
+  }
 }
 
 // Walk next to a block and dig it. Returns true if it was broken.

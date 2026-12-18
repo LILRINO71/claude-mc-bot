@@ -58,8 +58,17 @@ export async function goNear(S, plan) {
 export async function climbOut(S, plan, been = null) {
   const { bot } = S
   const spots = []
+  // Best: standing right beside the building, at its foot.
+  const free = (x, y, z) => { const i = infoAt(bot, x, y, z); return i && !i.solid && !i.liquid }
+  for (let x = plan.x0 - 1; x <= plan.x1 + 1; x++) {
+    for (let z = plan.z0 - 1; z <= plan.z1 + 1; z++) {
+      if (x >= plan.x0 && x <= plan.x1 && z >= plan.z0 && z <= plan.z1) continue
+      const y = [plan.y0, plan.y0 + 1].find((h) => infoAt(bot, x, h - 1, z)?.solid && free(x, h, z) && free(x, h + 1, z))
+      if (y !== undefined && !been?.has(key(x, y, z))) spots.push(new goals.GoalBlock(x, y, z))
+    }
+  }
   const [mx, mz] = [(plan.x0 + plan.x1) >> 1, (plan.z0 + plan.z1) >> 1]
-  for (const [x, z] of [[plan.x0 - 4, mz], [plan.x1 + 4, mz], [mx, plan.z0 - 4], [mx, plan.z1 + 4]]) {
+  if (!spots.length) for (const [x, z] of [[plan.x0 - 4, mz], [plan.x1 + 4, mz], [mx, plan.z0 - 4], [mx, plan.z1 + 4]]) {
     for (let y = plan.y0 + 10; y > plan.y0 - 8; y--) {
       const i = infoAt(bot, x, y, z)
       if (!i || i.liquid) break
