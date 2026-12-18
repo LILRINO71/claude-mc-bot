@@ -39,6 +39,18 @@ const META_CREEPER_IGNITED = 18
 const SHIELD_DELAY = 5 // ticks a raised shield needs before it blocks
 const IMMUNITY = 10 // hurt-immunity ticks after a hit
 
+// Small seeded RNG (mulberry32) so test rounds can be replayed with the same seed.
+export function makeRng(seed) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
 export function isHostile(e) {
   return !!e && (e.type === 'hostile' || HOSTILE.has(e.name))
 }
@@ -69,7 +81,8 @@ export class CombatReflex {
     this.group = null // { radius } while clearing an area
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
-    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true }
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, fastStun: true }
+    this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.lastSwing = new Map() // entity id -> tick it last swung its arm
     this.useSince = new Map() // entity id -> tick it started using an item (bow draw / shield)
@@ -93,13 +106,22 @@ export class CombatReflex {
     // this tick's movement packet, so an attack sent now is judged on these.
     this.sent = { y: null, prevY: null, onGround: true, falling: false }
     this.swapping = false
-    this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0 }
+    this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0, stuns: 0, blastHits: 0, blastDamage: 0 }
+    this.targetY = new Map() // entity id -> [y last tick, ticks it has not moved vertically]
     this.owned = false // true while we drive the movement controls
     this.debug = !!process.env.COMBAT_DEBUG
 
+    // Creeper blasts on us, from the server's damage_event source. The damage
+    // is the health drop in the update that follows.
+    this.lastHealth = bot.health ?? 20
+    bot.on('health', () => {
+      if (this.blastPending) { this.stats.blastDamage = +(this.stats.blastDamage + Math.max(0, this.lastHealth - bot.health)).toFixed(1); this.blastPending = false }
+      this.lastHealth = bot.health
+    })
     bot.on('entityHurt', (e, source) => {
       if (!e) return
       this.lastHurt.set(e.id, this.cd.tick)
+      if (e === bot.entity && source?.name === 'creeper') { this.stats.blastHits++; this.blastPending = true; this.log('combat', 'hit by a creeper blast') }
       if (e === bot.entity && this.debug) {
         const s = source ?? this.target
         if (s) this.log('combat', `hurt by ${s.name ?? s.username} at hd ${hdist(s.position, bot.entity.position).toFixed(2)} hit ${hitboxDistance(bot, s).toFixed(2)} hp ${bot.health.toFixed(1)} shield ${this.shieldUp ? this.cd.tick - this.shieldSince : '-'} drawFlag ${usingItem(s)} drawn ${this.useSince.has(s.id) ? this.cd.tick - this.useSince.get(s.id) : '-'} hasShield ${this.hasShield()} off ${this.offhand()?.name}`)
@@ -307,12 +329,21 @@ export class CombatReflex {
     return -1
   }
 
-  ensureWeapon() {
-    if (this.bot.handBusy || this.swapping || this.equipping) return
+  // The one place that decides the main-hand weapon. Other reflexes (for
+  // example a mace module) may replace it: bot.reflex.combat.chooseWeapon =
+  // (ctx) => item. ctx = { target, kind, falling, stunFollowUp }. Return an
+  // inventory item, or null to keep what is held.
+  chooseWeapon(ctx = {}) {
     let best = null
     for (const it of this.bot.inventory.items()) if (this.weaponRank(it.name) > (best ? this.weaponRank(best.name) : -1)) best = it
+    return best
+  }
+
+  ensureWeapon(ctx = {}) {
+    if (this.bot.handBusy || this.swapping || this.equipping) return
+    const best = this.chooseWeapon(ctx)
     const held = this.bot.heldItem
-    if (best && (!held || this.weaponRank(held.name) < this.weaponRank(best.name))) {
+    if (best && (!held || held.slot !== best.slot) && best.name !== held?.name) {
       this.equipping = true
       this.bot.equip(best, 'hand').catch(() => {}).finally(() => { this.equipping = false })
     }
@@ -391,21 +422,54 @@ export class CombatReflex {
   }
 
   // Swap to an axe for one hit that disables the target's shield for 5 s.
+  // Stun: axe hit on a raised shield disables it for 100 ticks. Measured on
+  // 1.21.11: the axe hit resets our charge like any attack, the sword is back to
+  // full damage 12 ticks later if we switch back in the same tick (13 if a tick
+  // later), and a blocked hit gives the target no protection from the next one.
+  // So: axe as soon as the shield works (our charge does not matter), switch
+  // back in the same tick, follow up at full charge 12 ticks later.
   axeSwap(t) {
     const axe = this.hotbarSlotOf((n) => n.endsWith('_axe'))
     if (axe < 0 || this.swapping) return false
-    const back = this.bot.quickBarSlot
+    const follow = this.chooseWeapon({ target: t, kind: 'player', stunFollowUp: true })
+    const followSlot = follow && follow.slot >= 36 && follow.slot <= 44 ? follow.slot - 36 : this.bot.quickBarSlot
+    const back = this.bot.heldItem?.name?.endsWith('_axe') ? followSlot : this.bot.quickBarSlot
     this.swapping = true
     this.axeTick = this.cd.tick
     this.shieldDisabledUntil.delete(t.id)
     this.lowerShield()
-    this.bot.setQuickBarSlot(axe)
-    setImmediate(() => {
-      try { this.bot.attack(t, true) } catch {}
-      this.stats.swings++
-      setTimeout(() => { this.bot.setQuickBarSlot(back); this.swapping = false }, 50)
-    })
+    this.stats.stuns++
+    if (this.cfg.fastStun) {
+      // One tick, in packet order: select axe, attack, select the follow-up weapon.
+      setImmediate(() => {
+        try {
+          this.bot.setQuickBarSlot(axe)
+          this.bot.attack(t, true)
+          this.bot.setQuickBarSlot(followSlot)
+        } catch {}
+        this.cd.onAttack()
+        this.stats.swings++
+        this.swapping = false
+      })
+    } else {
+      // Old timing: switch back one tick later.
+      this.bot.setQuickBarSlot(axe)
+      setImmediate(() => {
+        try { this.bot.attack(t, true) } catch {}
+        this.stats.swings++
+        setTimeout(() => { this.bot.setQuickBarSlot(back); this.cd.onAttack(); this.swapping = false }, 50)
+      })
+    }
     return true
+  }
+
+  // Is it standing on the ground? (No onGround for other entities in mineflayer.)
+  grounded(t) {
+    const rec = this.targetY.get(t.id)
+    const y = t.position.y
+    const still = rec && Math.abs(rec[0] - y) < 0.001 ? rec[1] + 1 : 0
+    this.targetY.set(t.id, [y, still])
+    return still >= 1 && this.solid(t.position.offset(0, -0.1, 0))
   }
 
   // Golden apple at a safe moment: low, and the enemy is not on top of us.
@@ -468,7 +532,7 @@ export class CombatReflex {
     if (right && this.blocked(-fz, fx)) { right = false; left = !this.blocked(fz, -fx); this.strafeDir = -1 }
     if (forward && back) back = false
     // Raised shield: vanilla moves at 20% and cannot sprint. Pulse movement 1 tick in 5.
-    if (this.shieldUp || this.eatingGapple) {
+    if (this.shieldUp || this.eatingGapple || bot.handBusy) {
       sprint = false
       if (this.cd.tick % 5 !== 0) { forward = back = left = right = false }
     }
@@ -485,8 +549,8 @@ export class CombatReflex {
   strafe(minTicks = 8, spread = 16) {
     const now = this.cd.tick
     if (now >= this.strafeUntil) {
-      this.strafeDir = Math.random() < 0.5 ? -1 : 1
-      this.strafeUntil = now + minTicks + Math.floor(Math.random() * spread)
+      this.strafeDir = this.rng() < 0.5 ? -1 : 1
+      this.strafeUntil = now + minTicks + Math.floor(this.rng() * spread)
     }
     return { left: this.strafeDir < 0, right: this.strafeDir > 0 }
   }
@@ -548,16 +612,26 @@ export class CombatReflex {
     return { ...move, forward: keys.has('forward'), back: keys.has('back'), left: keys.has('left'), right: keys.has('right'), sprint: false }
   }
 
-  // Run from a fusing creeper: face the most open direction away from it and sprint-jump.
+  // Run from a fusing creeper: pick the open direction that gains the most
+  // distance from it without running into another mob, then sprint-jump.
   flee(c) {
     const me = this.bot.entity.position
     const away = Math.atan2(me.x - c.position.x, me.z - c.position.z)
-    let dirYaw = null
-    for (const off of [0, 0.5, -0.5, 1, -1, 1.5, -1.5]) {
+    const others = Object.values(this.bot.entities).filter((e) => e !== c && e.isValid && isHostile(e) && e.position.distanceTo(me) < 10)
+    let dirYaw = away
+    let bestScore = -Infinity
+    for (let i = 0; i < 16; i++) {
+      const off = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 8)
+      if (Math.abs(off) > Math.PI * 0.6) continue
       const a = away + off
-      if (!this.blocked(Math.sin(a), Math.cos(a))) { dirYaw = a; break }
+      const dx = Math.sin(a)
+      const dz = Math.cos(a)
+      if (this.blocked(dx, dz)) continue
+      const ahead = me.offset(dx * 3, 0, dz * 3)
+      let score = Math.cos(off) * 2
+      for (const e of others) score -= Math.max(0, 3.5 - e.position.distanceTo(ahead))
+      if (score > bestScore) { bestScore = score; dirYaw = a }
     }
-    if (dirYaw === null) dirYaw = away
     const look = me.offset(Math.sin(dirYaw) * 4, 1.62, Math.cos(dirYaw) * 4)
     this.lowerShield()
     this.bot.lookAt(look, true)
@@ -590,6 +664,17 @@ export class CombatReflex {
     const bot = this.bot
     const now = this.cd.tick
 
+    // A fusing creeper beats everything else, eating included: run first.
+    // While eating we still walk (at the legit eating pace in drive()). Only a
+    // water clutch in the air keeps the hand and the camera.
+    const boom = this.creeperEmergency()
+    if (boom && (!bot.handBusy || bot.entity.onGround)) {
+      if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
+      this.flee(boom)
+      return
+    }
+    this.fleeing = false
+
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.
     if (bot.handBusy && !this.eatingGapple) {
@@ -611,14 +696,6 @@ export class CombatReflex {
       }
       if (pick && pick !== this.target && this.worthSwitch(pick)) this.engage(pick, { explicit: false })
     }
-
-    const boom = this.creeperEmergency()
-    if (boom) {
-      if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
-      this.flee(boom)
-      return
-    }
-    this.fleeing = false
 
     const t = this.target
     if (!t) { this.lowerShield(); if (this.owned) this.releaseControls(); return }
@@ -651,6 +728,12 @@ export class CombatReflex {
     const falling = this.sent.falling
     const inReach = dist <= REACH - 0.05
     const blocking = kind === 'player' && this.targetBlocking(t)
+    // Combo lock: our last hit landed and knocked it off its feet. Chase it in a
+    // straight line and chain sprint-knockback hits (charge >= 0.92 is enough for
+    // sprint knockback, so we swing at tick 11 instead of 12) before it lands.
+    const tGround = kind === 'player' ? this.grounded(t) : true
+    const landed = (this.lastHurt.get(t.id) ?? -100) >= this.lastAttackTick && now - this.lastAttackTick <= 16
+    const chase = this.cfg.combo && kind === 'player' && landed && !tGround && !blocking
 
     // ---- shield ----
     let wantShield = false
@@ -665,11 +748,13 @@ export class CombatReflex {
         wantShield = true
         faceArcher = archer
       }
-      if (kind === 'player') {
+      if (kind === 'player' && !chase) {
         // Its sword recharges ~12 ticks after its last swing. Cover that window
         // while we recharge (raised at 4, the shield works from 9).
         const sinceSwing = now - (this.lastSwing.get(t.id) ?? -100)
-        const inTheirReach = hd < 4.6
+        // Its reach is 3 from the eyes, about 3.3 centre to centre; small margin.
+        const inTheirReach = hd < 3.8
+        const axeReady = this.cfg.fastStun && blocking && this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0
         const baiting = now <= this.baitUntil
         if (!baiting && inTheirReach && sinceSwing >= 4 && ttr > 1) wantShield = true
         // Shield counter: we are charged, our shield works and its swing is due.
@@ -679,30 +764,36 @@ export class CombatReflex {
         else if (this.counterSince === null) this.counterSince = now
         if (!baiting && due && now - this.counterSince < 8) { wantShield = true; counter = true }
         // Both blocking and both ready: someone has to open, see the bait timer below.
-        if (ready && blocking && !baiting) wantShield = true
+        if (ready && blocking && !baiting && inTheirReach && !axeReady) wantShield = true
       }
       if (kind === 'melee' && hd < this.mobReach(t) + 0.6 && ttr > 2) wantShield = true
     }
     if (wantShield) this.raiseShield(); else if (now <= this.baitUntil || !(ready && inReach)) this.lowerShield()
 
     // ---- swing ----
-    const swingOk = ready && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield)
+    const charged = ready || (chase && this.cd.charge() >= 0.92)
+    const swingOk = charged && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield)
+    const hasAxe = this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0
     let swung = false
-    if (swingOk && blocking) {
+    if (this.cfg.fastStun && blocking && inReach && hasAxe && !this.swapping && now - this.axeTick > 5) {
+      // Stun right away: the axe hit needs no charge, and the 12-tick wait for
+      // the follow-up starts now instead of after our own charge fills.
+      swung = this.axeSwap(t)
+    } else if (swingOk && blocking) {
       // Never waste a hit on a working shield: axe it, or wait for it to drop.
       if (this.axeSwap(t)) swung = true
       else {
         this.waitingSince ??= now
-        if (now - this.waitingSince > 20 + Math.floor(Math.random() * 20)) { this.baitUntil = now + 15; this.waitingSince = null }
+        if (now - this.waitingSince > 20 + Math.floor(this.rng() * 20)) { this.baitUntil = now + 15; this.waitingSince = null }
       }
     } else if (swingOk) {
       this.waitingSince = null
       this.readySince ??= now
       // Wait (at most 6 ticks) for the fall so the hit is a crit.
-      const waitCrit = canCrit && !falling && now - this.readySince < 6 && kind !== 'creeper' && !(kind === 'player' && me.onGround && !this.jumpedFor)
+      const waitCrit = canCrit && !falling && !chase && now - this.readySince < 6 && kind !== 'creeper' && !(kind === 'player' && me.onGround && !this.jumpedFor)
       if (!waitCrit || falling) {
         this.readySince = null
-        const crit = canCrit && falling
+        const crit = canCrit && falling && !chase
         this.lowerShield()
         if (crit) bot.setControlState('sprint', false)
         const sprintHit = !crit && bot.getControlState('sprint')
@@ -740,6 +831,14 @@ export class CombatReflex {
     } else {
       // Player: stay at the edge of reach, strafe, sprint in for knockback hits.
       const hit = this.hitHd(t) - 0.4
+      if (chase) {
+        // Straight at it, no strafe (knockback goes where we face), sprint on;
+        // S-tap if we catch up too close, so the next hit is at full reach.
+        this.jumpedFor = false
+        move = { forward: hd > 1.9, back: hd < 1.6, sprint: true, jump: false }
+        this.drive(this.avoidOthers(move, t))
+        return
+      }
       this.jumpedFor = jumpForCrit && hd < hit + 1.0 && !blocking
       move = {
         forward: hd > hit - 0.3,

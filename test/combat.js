@@ -133,6 +133,11 @@ async function main() {
     console.log(name, JSON.stringify(report[name]))
   }
 
+  // Creeper blasts that hit us: the server's damage_event names the creeper as
+  // the source, and a creeper can only hurt by exploding. Counted by the bot
+  // from that packet (combat.stats.blastHits / blastDamage).
+  const blasts = async () => { const c = (await bot.state()).combat ?? {}; return { hits: c.blastHits ?? 0, dmg: c.blastDamage ?? 0 } }
+
   async function prepMobFight() {
     await clearMobs()
     await resetPlayer(NAME, a)
@@ -157,6 +162,7 @@ async function main() {
       const d0 = await score('cb_dmg')
       const death0 = await score('cb_death')
       const k0 = await score('cb_kcreep')
+      const bb = await blasts()
       await summon(type, dist, 0)
       const t0 = Date.now()
       while (Date.now() - t0 < timeoutMs && (await count('@e[tag=cb]')) > 0) await sleep(200)
@@ -167,7 +173,7 @@ async function main() {
         died: (await score('cb_death')) > death0,
         secs: +((Date.now() - t0) / 1000).toFixed(1),
       }
-      if (type === 'creeper') row.exploded = left === 0 && (await score('cb_kcreep')) === k0
+      if (type === 'creeper') { row.exploded = left === 0 && (await score('cb_kcreep')) === k0; const b = await blasts(); row.blastHits = b.hits - bb.hits; row.blastDamage = +(b.dmg - bb.dmg).toFixed(1) }
       if (row.exploded) row.killed = false
       per.push(row)
       await clearMobs()
@@ -210,16 +216,20 @@ async function main() {
       driver()
       const t0 = Date.now()
       let creeperExploded = false
-      let explosionDamage = 0
-      let lastCreepers = 1
+      let windowDamage = 0
       let lastDmg = 0
-      while (Date.now() - t0 < 60000 && (await count('@e[tag=cb]')) > 0) {
+      const b0 = await blasts()
+      let lastCreepers = 1
+      // Two empty reads in a row end the fight (one RCON read came back empty once).
+      let empty = 0
+      while (Date.now() - t0 < 60000 && (empty = (await count('@e[tag=cb]')) > 0 ? 0 : empty + 1) < 2) {
         const c = await count('@e[tag=cb,type=creeper]')
         if (c < lastCreepers && (await score('cb_kcreep')) === 0) {
-          // Damage taken in the poll window around the blast is the blast's.
+          // Gone but not killed by us: it exploded, or a skeleton arrow killed it.
+          // Scoreboard damage in this poll window is the most a blast could have done.
           await sleep(150)
           creeperExploded = true
-          explosionDamage = ((await score('cb_dmg')) - lastDmg) / 10
+          windowDamage = ((await score('cb_dmg')) - lastDmg) / 10
         }
         lastCreepers = c
         lastDmg = await score('cb_dmg')
@@ -229,12 +239,14 @@ async function main() {
       driving = false
       const left = await count('@e[tag=cb]')
       const s = await bot.state()
+      const leftover = left ? (await cmd('data get entity @e[tag=cb,limit=1] Pos')) + ' / ' + (await cmd('execute as @e[tag=cb] run data get entity @s id')) : ''
       await clearMobs()
-      return { killed: 4 - left, hpLost: (await score('cb_dmg')) / 10, died: (await score('cb_death')) > 0, creeperExploded, explosionDamage, secs: +((Date.now() - t0) / 1000).toFixed(1), combat: s.combat }
+      return { killed: 4 - left, leftover, hpLost: (await score('cb_dmg')) / 10, died: (await score('cb_death')) > 0, creeperGoneNotByUs: creeperExploded, windowDamage, blastHits: (await blasts()).hits - b0.hits, blastDamage: +((await blasts()).dmg - b0.dmg).toFixed(1), secs: +((Date.now() - t0) / 1000).toFixed(1), combat: s.combat }
     })
 
     // --- Duels -------------------------------------------------------------
-    async function duel(label, oppName, startOpp, goOpp, stopOpp, rounds) {
+    // cfg goes to CombatBot through set_combat; seeds make rounds repeatable.
+    async function duel(label, oppName, startOpp, goOpp, stopOpp, rounds, { cfg = {}, oppBot = null } = {}) {
       const res = []
       for (let r = 0; r < rounds; r++) {
         await clearMobs()
@@ -250,15 +262,33 @@ async function main() {
         await sleep(1500)
         await resetScores(NAME)
         await resetScores(oppName)
+        await bot.act('set_combat', { ...cfg, seed: 100 + r }).catch(() => {})
+        if (oppBot) await oppBot.act('set_combat', { seed: 500 + r }).catch(() => {})
         await orderDuel(bot, oppName)
         await goOpp()
         const t0 = Date.now()
         let winner = null
+        // Hit chains: every rise in a side's damage_taken is one hit landed on it.
+        // A chain is the run of our hits before the opponent lands one back.
+        let lastMe = 0
+        let lastOp = 0
+        const ch = { me: 0, op: 0, maxMe: 0, maxOp: 0 }
         while (Date.now() - t0 < 60000) {
           const dMe = await score('cb_death', NAME)
           const dOp = await score('cb_death', oppName)
+          const tMe = await score('cb_dmg', NAME)
+          const tOp = await score('cb_dmg', oppName)
+          const weHit = tOp > lastOp
+          const theyHit = tMe > lastMe
+          if (weHit) { ch.me++; ch.maxMe = Math.max(ch.maxMe, ch.me) }
+          if (theyHit) { ch.op++; ch.maxOp = Math.max(ch.maxOp, ch.op) }
+          if (weHit && !theyHit) ch.op = 0
+          if (theyHit && !weHit) ch.me = 0
+          if (weHit && theyHit) { ch.me = 0; ch.op = 0 }
+          lastMe = tMe
+          lastOp = tOp
           if (dMe || dOp) { winner = dMe && dOp ? 'draw' : dOp ? NAME : oppName; break }
-          await sleep(150)
+          await sleep(25)
         }
         const secs = +((Date.now() - t0) / 1000).toFixed(1)
         await bot.act('stop', {}).catch(() => {})
@@ -275,6 +305,8 @@ async function main() {
           blocked: (await score('cb_block', NAME)) / 10,
           oppBlocked: (await score('cb_block', oppName)) / 10,
           oppDealt: (await score('cb_dealt', oppName)) / 10,
+          maxChain: ch.maxMe,
+          oppMaxChain: ch.maxOp,
         }
         res.push(row)
         console.log(`  ${label} round ${r + 1}: ${JSON.stringify(row)}`)
@@ -291,6 +323,9 @@ async function main() {
         winRate: +(wins / res.length).toFixed(2),
         avgHpLeftOnWin: winsHp.length ? +(winsHp.reduce((t, x) => t + x, 0) / winsHp.length).toFixed(1) : null,
         avgSecs: +(res.reduce((t, x) => t + x.secs, 0) / res.length).toFixed(1),
+        avgMaxChain: +(res.reduce((t, x) => t + x.maxChain, 0) / res.length).toFixed(2),
+        bestChain: Math.max(...res.map((x) => x.maxChain)),
+        oppAvgMaxChain: +(res.reduce((t, x) => t + x.oppMaxChain, 0) / res.length).toFixed(2),
         rows: res,
       }
     }
@@ -306,31 +341,53 @@ async function main() {
     }
 
     // An axe hit on a raised shield disables it for 5 s; then the sword goes back in.
-    await scenario('axe_vs_shield', async () => {
+    // fastStun=false is the old timing (wait for full charge, switch back a tick late).
+    async function axeStun(fastStun, trials) {
       const opp = 'Sparring2'
       const child = await spar(opp, 'turtle')
-      await clearMobs()
-      await resetPlayer(NAME, { x: a.x + 3, y: a.y, z: a.z })
-      await resetPlayer(opp, { x: a.x - 3, y: a.y, z: a.z })
-      await gear(NAME, { armor: true })
-      await cmd(`give ${NAME} minecraft:iron_axe`)
-      await gear(opp, { armor: true })
-      await sleep(1500)
-      await resetScores(NAME)
-      await resetScores(opp)
-      child.stdin.write('go\n')
-      await sleep(1500)
-      await orderDuel(bot, opp)
-      const t0 = Date.now()
-      while (Date.now() - t0 < 20000 && !(await score('cb_death', opp))) await sleep(250)
-      await bot.act('stop', {}).catch(() => {})
+      const rows = []
+      for (let i = 0; i < trials; i++) {
+        await clearMobs()
+        await resetPlayer(NAME, { x: a.x + 3, y: a.y, z: a.z })
+        await resetPlayer(opp, { x: a.x - 3, y: a.y, z: a.z })
+        await gear(NAME, { armor: true })
+        await cmd(`give ${NAME} minecraft:iron_axe`)
+        await gear(opp, { armor: true })
+        await sleep(1500)
+        await resetScores(NAME)
+        await resetScores(opp)
+        await bot.act('set_combat', { fastStun, seed: 300 + i }).catch(() => {})
+        child.stdin.write('go\n')
+        await sleep(1500)
+        await orderDuel(bot, opp)
+        const t0 = Date.now()
+        let tDown = null
+        let hpDown = null
+        let dmg1s = null
+        while (Date.now() - t0 < 20000 && !(await score('cb_death', opp))) {
+          if (tDown === null && (await score('cb_block', opp)) > 0) { tDown = Date.now(); hpDown = await health(opp) }
+          if (tDown !== null && dmg1s === null && Date.now() - tDown >= 1000) dmg1s = +(hpDown - (await health(opp))).toFixed(2)
+          await sleep(25)
+        }
+        const died = (await score('cb_death', opp)) > 0
+        const ttk = +((Date.now() - t0) / 1000).toFixed(2)
+        if (dmg1s === null && tDown !== null) dmg1s = +hpDown.toFixed(2) // died within the second
+        await bot.act('stop', {}).catch(() => {})
+        child.stdin.write('stop\n')
+        const st = await bot.state()
+        rows.push({ died, ttk: died ? ttk : null, shieldDownAt: tDown ? +((tDown - t0) / 1000).toFixed(2) : null, dmgFirst1s: dmg1s, held: st.held })
+        console.log(`  stun fast=${fastStun} trial ${i + 1}: ${JSON.stringify(rows.at(-1))}`)
+        await sleep(2500)
+      }
       child.stdin.write('quit\n')
-      const s = await bot.state()
-      const r = { oppDied: (await score('cb_death', opp)) > 0, dealt: (await score('cb_dealt')) / 10, oppBlocked: (await score('cb_block', opp)) / 10, secs: +((Date.now() - t0) / 1000).toFixed(1), shieldDisables: s.combat?.shieldDisables, held: s.held }
       await sleep(500)
       await cmd(`kick ${opp} done`).catch(() => {})
-      return { pass: r.oppDied && r.held === 'iron_sword', ...r }
-    })
+      const avg = (k) => { const v = rows.map((x) => x[k]).filter((x) => x !== null); return v.length ? +(v.reduce((t, x) => t + x, 0) / v.length).toFixed(2) : null }
+      return { pass: rows.every((x) => x.died && x.held === 'iron_sword'), kills: rows.filter((x) => x.died).length, avgTtk: avg('ttk'), avgShieldDownAt: avg('shieldDownAt'), avgDmgFirst1s: avg('dmgFirst1s'), rows }
+    }
+    const STUN_TRIALS = Number(process.env.STUN_TRIALS ?? 3)
+    if (process.env.COMPARE) await scenario('axe_vs_shield_old', () => axeStun(false, STUN_TRIALS))
+    await scenario('axe_vs_shield', () => axeStun(true, STUN_TRIALS))
 
     // Low on health with a golden apple: eat it at a safe moment, then fight on.
     await scenario('gapple', async () => {
@@ -352,30 +409,35 @@ async function main() {
       return { pass: r.applesEaten >= 1 && r.zombieKilled && !r.died, ...r }
     })
 
-    await scenario('duel_vs_pvp_baseline', async () => {
+    const baselineDuel = (label, cfg) => async () => {
       const opp = 'Sparring1'
       const child = await spar(opp)
-      const r = await duel('baseline', opp, null, async () => child.stdin.write('go\n'), async () => child.stdin.write('stop\n'), ROUNDS)
+      const r = await duel(label, opp, null, async () => child.stdin.write('go\n'), async () => child.stdin.write('stop\n'), ROUNDS, { cfg })
       child.stdin.write('quit\n')
       await sleep(500)
       await cmd(`kick ${opp} done`).catch(() => {})
       return r
-    })
+    }
+    if (process.env.COMPARE) await scenario('duel_vs_pvp_baseline_old', baselineDuel('baseline-old', { combo: false }))
+    await scenario('duel_vs_pvp_baseline', baselineDuel('baseline', { combo: true }))
 
-    await scenario('duel_mirror', async () => {
+    const mirrorDuel = (label, cfg) => async () => {
       const opp = 'CombatBot2'
       const b2 = startBot({ name: opp, control: 3093 })
       extra.push(() => b2.kill())
       await b2.waitConnected()
       await sleep(1000)
-      const r = await duel('mirror', opp, null,
+      const r = await duel(label, opp, null,
         async () => { await orderDuel(b2, NAME) },
         async () => { await b2.act('stop', {}).catch(() => {}) },
-        Number(process.env.MIRROR_ROUNDS ?? 4))
+        Number(process.env.MIRROR_ROUNDS ?? 4), { cfg, oppBot: b2 })
       b2.kill()
       await cmd(`kick ${opp} done`).catch(() => {})
+      await sleep(1500)
       return r
-    })
+    }
+    if (process.env.COMPARE) await scenario('duel_mirror_old', mirrorDuel('mirror-old', { combo: false }))
+    await scenario('duel_mirror', mirrorDuel('mirror', { combo: true }))
   } finally {
     driving = false
     const brief = Object.fromEntries(Object.entries(report).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter(([kk]) => kk !== 'rows' && kk !== 'per'))]))
