@@ -6,3 +6,4 @@ test-server/
 *.log.*
 mcp-test.json
 brainbot.log
+brain-test.*

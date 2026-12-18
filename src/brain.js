@@ -37,7 +37,7 @@ const SCHEMA = {
 
 const SYSTEM = `You are the strategic brain of a Minecraft Java 1.21.11 bot playing survival like a top player.
 Fast reflexes (combat swings, crits, shield, eating, totem, water-bucket clutch, lava/drowning escape) already run every game tick without you. You choose the next high-level action(s).
-Rules: think like a speedrunner and a careful survivor. Prefer one long task at a time. Never repeat an action that just failed the same way; change approach (move elsewhere, get a missing item first).
+Rules: think like a speedrunner and a careful survivor. Start at most ONE long task per reply (goto, collect, fight, craft, progress...): you are called again the moment it finishes or fails, so never queue later steps and never claim a result before you see it in the events. Never repeat an action that just failed the same way; change approach (move elsewhere, get a missing item first).
 At night with no armor, take shelter or sleep. Obey players' chat requests when reasonable.
 Reply ONLY with the JSON object required by the schema.`
 
@@ -102,6 +102,8 @@ async function think(reason, events) {
     const r = await api('/act', { action: a.action, args: a.args ?? {} })
     console.error(`  ${a.action} ${JSON.stringify(a.args ?? {})} -> ${JSON.stringify(r).slice(0, 200)}`)
     if (!r.ok) break
+    // A long task started: anything after it would cancel it. Wait for its event.
+    if (typeof r.result === 'string' && r.result.startsWith('started')) break
   }
 }
 
