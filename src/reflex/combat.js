@@ -1,13 +1,19 @@
 // Per-tick melee combat. Runs on every physicsTick (50 ms), so it reacts in one
-// game tick. Claude only picks *who* to fight; this decides every swing.
+// game tick. Claude only picks *who* to fight; this decides every step, block
+// and swing. Techniques, mechanics and sources: docs/COMBAT.md.
 //
-// Technique (1.9+ combat, see docs/COMBAT.md for sources):
-//  - swing only at full charge, and only after the target's 10-tick hurt immunity
-//  - crit: jump just before charge is full, hit on the way down (vy < 0), sprint off
-//  - when a crit is impossible (water, ladder, low ceiling): sprint hit for knockback,
-//    then W-tap (drop sprint for one tick) so the next hit gets knockback again
-//  - strafe sideways and switch direction at random so the enemy cannot predict us
-//  - aim at the target's chest, led by its velocity
+// One tick, in order:
+//  1. pick the target (creeper > whatever can hit us now > lowest health)
+//  2. read the threat: creeper fuse, bow draw, enemy shield, enemy swing timer
+//  3. shield: raise it when a hit or arrow is coming and we cannot swing first
+//  4. swing: only at full charge, outside the target's hurt immunity, never into
+//     a working shield; crit when falling, sprint-hit for knockback otherwise
+//  5. move: hold a distance band per enemy (in our reach, out of theirs while we
+//     recharge), strafe, never walk off a ledge or into a wall, flee fusing creepers
+//
+// Legit-client rules we keep on purpose (the server would not stop us):
+//  - reach 3.0 from the eyes, sprint only while moving forward
+//  - no sprint and 1/5 movement while the shield is raised, no swing with it raised
 
 import { Vec3 } from 'vec3'
 
@@ -18,14 +24,28 @@ const HOSTILE = new Set([
   'blaze', 'wither_skeleton', 'piglin_brute', 'hoglin', 'zoglin', 'phantom', 'silverfish', 'endermite',
   'guardian', 'elder_guardian', 'vex', 'breeze', 'creaking', 'warden',
 ])
+const RANGED = new Set(['skeleton', 'stray', 'bogged', 'pillager', 'witch', 'blaze'])
+// Mob melee reach (1.20.5+): the mob's box grown by sqrt(2.04) - 0.6 = 0.828
+// sideways must touch our box. In centre-to-centre horizontal distance that is
+// mob half-width + 0.828 + our half-width (0.3).
+const MOB_REACH_PAD = 0.828 + 0.3
+
+// Entity metadata indexes for 1.21.11 (minecraft-data metadataKeys).
+const META_LIVING_FLAGS = 8 // bit 0: using an item, bit 1: it is the off hand
+const META_HEALTH = 9
+const META_CREEPER_SWELL = 16 // -1 idle, 1 fusing
+const META_CREEPER_IGNITED = 18
+
+const SHIELD_DELAY = 5 // ticks a raised shield needs before it blocks
+const IMMUNITY = 10 // hurt-immunity ticks after a hit
 
 export function isHostile(e) {
   return !!e && (e.type === 'hostile' || HOSTILE.has(e.name))
 }
 
 // Distance from our eyes to the closest point of the target's hitbox.
-export function hitboxDistance(bot, target) {
-  const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0)
+export function hitboxDistance(bot, target, from = bot.entity.position) {
+  const eye = from.offset(0, bot.entity.eyeHeight ?? 1.62, 0)
   const w = (target.width ?? 0.6) / 2
   const h = target.height ?? 1.8
   const p = target.position
@@ -35,40 +55,114 @@ export function hitboxDistance(bot, target) {
   return eye.distanceTo(new Vec3(cx, cy, cz))
 }
 
+const hdist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
+const usingItem = (e) => (Number(e.metadata?.[META_LIVING_FLAGS] ?? 0) & 1) === 1
+const usingOffhand = (e) => (Number(e.metadata?.[META_LIVING_FLAGS] ?? 0) & 3) === 3
+
 export class CombatReflex {
   constructor(bot, cooldown, log) {
     this.bot = bot
     this.cd = cooldown
     this.log = log
     this.target = null
+    this.explicit = false // target was ordered (fight/duel), not picked by us
+    this.group = null // { radius } while clearing an area
     this.enabled = true
-    this.autoDefend = true // hit hostiles that come close even with no order
+    this.autoDefend = true // fight hostiles that threaten us even with no order
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true }
     this.lastHurt = new Map() // entity id -> tick it was last hurt
+    this.lastSwing = new Map() // entity id -> tick it last swung its arm
+    this.useSince = new Map() // entity id -> tick it started using an item (bow draw / shield)
+    this.shieldDisabledUntil = new Map() // entity id -> tick its shield works again
     this.strafeDir = 1
     this.strafeUntil = 0
     this.wtapUntil = -1
-    this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0 }
+    this.readySince = null
+    this.lastAttackTick = -100
+    this.axeTick = -100
+    this.arrowGuard = new Map() // archer id -> tick its arrow has surely landed
+    this.seenIdle = new Set() // ranged mobs we have seen not drawing
+    this.shieldUp = false
+    this.shieldSince = 0
+    this.myShieldDisabledUntil = -1
+    this.baitUntil = -1
+    this.counterSince = null
+    this.waitingSince = null
+    this.eatingGapple = false
+    // What the server knows: positions we already sent. physicsTick runs before
+    // this tick's movement packet, so an attack sent now is judged on these.
+    this.sent = { y: null, prevY: null, onGround: true, falling: false }
+    this.swapping = false
+    this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0 }
     this.owned = false // true while we drive the movement controls
+    this.debug = !!process.env.COMBAT_DEBUG
 
-    bot.on('entityHurt', (e) => this.lastHurt.set(e.id, this.cd.tick))
+    bot.on('entityHurt', (e, source) => {
+      if (!e) return
+      this.lastHurt.set(e.id, this.cd.tick)
+      if (e === bot.entity && this.debug) {
+        const s = source ?? this.target
+        if (s) this.log('combat', `hurt by ${s.name ?? s.username} at hd ${hdist(s.position, bot.entity.position).toFixed(2)} hit ${hitboxDistance(bot, s).toFixed(2)} hp ${bot.health.toFixed(1)} shield ${this.shieldUp ? this.cd.tick - this.shieldSince : '-'} drawFlag ${usingItem(s)} drawn ${this.useSince.has(s.id) ? this.cd.tick - this.useSince.get(s.id) : '-'} hasShield ${this.hasShield()} off ${this.offhand()?.name}`)
+      }
+    })
+    bot.on('entitySwingArm', (e) => this.lastSwing.set(e.id, this.cd.tick))
+    // The server's crit particles on whatever we just hit: ground truth for crits.
+    bot.on('entityCriticalEffect', (e) => { if (e !== bot.entity && this.cd.tick - this.lastAttackTick <= 3) this.stats.serverCrits++ })
+    bot._client.on('entity_status', (p) => {
+      if (p.entityStatus === 30 && p.entityId === bot.entity?.id) this.myShieldDisabledUntil = this.cd.tick + 100 // older servers
+      if (p.entityStatus === 35) { // totem of undying popped
+        if (p.entityId === bot.entity?.id) { this.stats.totemPops++; this.log('combat', 'our totem popped') }
+        else if (this.target && p.entityId === this.target.id) this.log('combat', 'target totem popped')
+      }
+    })
+    // An axe disabled our shield: the server puts the shield on cooldown.
+    bot._client.on('set_cooldown', (p) => {
+      if (!String(p.cooldownGroup).includes('shield') || p.cooldownTicks <= 0) return
+      this.myShieldDisabledUntil = this.cd.tick + p.cooldownTicks
+      this.shieldUp = false
+      this.log('combat', `our shield is disabled for ${p.cooldownTicks} ticks`)
+    })
     bot.on('entityDead', (e) => {
       if (this.target && e.id === this.target.id) {
         this.stats.kills++
         this.log('combat', `killed ${e.name ?? e.username}`)
-        this.stop()
+        this.dropTarget()
       }
     })
-    bot.on('entityGone', (e) => { if (this.target && e.id === this.target.id) this.stop() })
+    bot.on('entityGone', (e) => {
+      if (this.target && e.id === this.target.id) this.dropTarget()
+      for (const m of [this.lastHurt, this.lastSwing, this.useSince, this.shieldDisabledUntil, this.arrowGuard]) m.delete(e.id)
+      this.seenIdle.delete(e.id)
+    })
+    bot.on('death', () => this.stop())
     bot.on('physicsTick', () => { try { this.tick() } catch (err) { this.log('error', `combat tick: ${err.message}`) } })
   }
 
-  engage(entity) {
+  engage(entity, { explicit = true } = {}) {
+    if (this.target === entity) { this.explicit ||= explicit; return }
     this.target = entity
+    this.explicit = explicit
+    this.readySince = null
     this.log('combat', `engaging ${entity.username ?? entity.name} (id ${entity.id})`)
+  }
+
+  // Clear every hostile within `radius`, best target first, until none are left.
+  fightGroup(radius = 16) {
+    this.group = { radius }
+    this.explicit = false
+  }
+
+  dropTarget() {
+    this.target = null
+    this.explicit = false
+    if (!this.group) this.releaseControls()
   }
 
   stop() {
     this.target = null
+    this.explicit = false
+    this.group = null
+    this.lowerShield()
     this.releaseControls()
   }
 
@@ -78,99 +172,591 @@ export class CombatReflex {
     this.owned = false
   }
 
-  pickDefenseTarget() {
+  // --- what is around us ---------------------------------------------------
+
+  mobReach(e) {
+    return (e.width ?? 0.6) / 2 + MOB_REACH_PAD
+  }
+
+  // Centre distance at which our reach touches the target's hitbox (eye level inside its height).
+  hitHd(e) {
+    return REACH + (e.width ?? 0.6) / 2
+  }
+
+  fusing(e) {
+    return e.name === 'creeper' && (Number(e.metadata?.[META_CREEPER_SWELL]) === 1 || !!e.metadata?.[META_CREEPER_IGNITED])
+  }
+
+  healthOf(e) {
+    const h = Number(e.metadata?.[META_HEALTH])
+    return Number.isFinite(h) && h > 0 ? h : (e.health ?? 20)
+  }
+
+  canSee(e) {
+    try {
+      const eye = this.bot.entity.position.offset(0, 1.62, 0)
+      const to = e.position.offset(0, (e.height ?? 1.8) * 0.8, 0)
+      const dir = to.minus(eye)
+      const len = dir.norm()
+      const hit = this.bot.world.raycast(eye, dir.normalize(), len)
+      return !hit
+    } catch { return true }
+  }
+
+  // Tier 3: creeper close by. Tier 2: can hit us now (melee in reach soon, or a
+  // ranged mob with line of sight). Tier 1: the rest, lowest health first.
+  threat(e) {
+    const me = this.bot.entity.position
+    const hd = hdist(e.position, me)
+    if (e.name === 'creeper' && hd < this.cfg.creeperRadius) return { tier: 3, key: hd }
+    if (RANGED.has(e.name) && hd < this.cfg.rangedRadius && this.canSee(e)) return { tier: 2, key: hd }
+    if (hd < this.mobReach(e) * 1.41 + 2) return { tier: 2, key: hd }
+    return { tier: 1, key: this.healthOf(e) + hd * 0.01 }
+  }
+
+  pickTarget(radius) {
+    const me = this.bot.entity.position
     let best = null
-    let bestD = 4.5
+    let bestT = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !isHostile(e)) continue
-      const d = hitboxDistance(this.bot, e)
-      if (d < bestD) { best = e; bestD = d }
+      if (e === this.bot.entity || !isHostile(e) || !e.isValid) continue
+      const hd = hdist(e.position, me)
+      if (hd > radius || Math.abs(e.position.y - me.y) > 6) continue
+      const t = this.threat(e)
+      if (!best || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t }
+    }
+    return best ? { e: best, t: bestT } : null
+  }
+
+  // Keep the current target unless the new one is a higher tier or clearly
+  // closer. Flipping every few ticks means finishing nobody.
+  worthSwitch(pick) {
+    const cur = this.target
+    if (!cur || !cur.isValid) return true
+    const a = this.threat(pick)
+    const b = this.threat(cur)
+    if (a.tier !== b.tier) return a.tier > b.tier
+    return a.key < b.key - 1.5
+  }
+
+  // Every bow user near us, not only the target: when it started drawing, and
+  // how long to keep covering after it lets go. Returns the most urgent archer.
+  trackArchers() {
+    const now = this.cd.tick
+    const me = this.bot.entity.position
+    let worst = null
+    for (const e of Object.values(this.bot.entities)) {
+      if (!RANGED.has(e.name) || !e.isValid) continue
+      const hd = hdist(e.position, me)
+      if (hd > 20) continue
+      if (usingItem(e)) {
+        // First seen mid-draw: assume the worst, it is about to shoot.
+        if (!this.useSince.has(e.id)) this.useSince.set(e.id, this.seenIdle.has(e.id) ? now : now - 8)
+      } else {
+        // Released: the arrow flies ~1.5 blocks a tick, keep covering until it lands.
+        if (this.useSince.has(e.id) && now - this.useSince.get(e.id) >= 8) this.arrowGuard.set(e.id, now + Math.ceil(hd / 1.5) + 2)
+        this.useSince.delete(e.id)
+        this.seenIdle.add(e.id)
+      }
+      // A bow needs 20 ticks of draw; the shield needs 5 to work. Cover from 8.
+      const drawn = this.useSince.has(e.id) ? now - this.useSince.get(e.id) : -1
+      const urgent = drawn >= 8 || now <= (this.arrowGuard.get(e.id) ?? -1)
+      if (urgent && hd < 16 && (!worst || hd < worst.hd) && this.canSee(e)) worst = { e, hd }
+    }
+    return worst?.e ?? null
+  }
+
+  // Hostiles that should pull us into a fight even with no order.
+  defenseTarget() {
+    const me = this.bot.entity.position
+    let best = null
+    let bestT = null
+    for (const e of Object.values(this.bot.entities)) {
+      if (e === this.bot.entity || !isHostile(e) || !e.isValid) continue
+      const hd = hdist(e.position, me)
+      if (Math.abs(e.position.y - me.y) > 4) continue
+      const ok = (e.name === 'creeper' && hd < this.cfg.creeperRadius) ||
+        (RANGED.has(e.name) && hd < this.cfg.rangedRadius && this.canSee(e)) ||
+        hd < this.cfg.defendRadius
+      if (!ok) continue
+      const t = this.threat(e)
+      if (!best || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t }
     }
     return best
   }
 
-  ensureWeapon() {
-    if (this.bot.handBusy) return
-    const items = this.bot.inventory.items()
-    const rank = (n) => {
-      const mat = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
-      const m = mat.findIndex((x) => n.startsWith(x))
-      if (n.endsWith('_sword')) return 100 + m
-      if (n.endsWith('_axe')) return 50 + m
-      return -1
+  // A fusing creeper near us overrides any target: we run first.
+  creeperEmergency() {
+    const me = this.bot.entity.position
+    let worst = null
+    for (const e of Object.values(this.bot.entities)) {
+      if (e.name !== 'creeper' || !e.isValid || !this.fusing(e)) continue
+      const d = e.position.distanceTo(me)
+      if (d < 7.5 && (!worst || d < worst.d)) worst = { e, d }
     }
+    return worst?.e ?? null
+  }
+
+  // --- items ---------------------------------------------------------------
+
+  weaponRank(n) {
+    const mat = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
+    const m = mat.findIndex((x) => n.startsWith(x))
+    if (n.endsWith('_sword')) return 100 + m
+    if (n.endsWith('_axe')) return 50 + m
+    return -1
+  }
+
+  ensureWeapon() {
+    if (this.bot.handBusy || this.swapping || this.equipping) return
     let best = null
-    for (const it of items) if (rank(it.name) > (best ? rank(best.name) : -1)) best = it
+    for (const it of this.bot.inventory.items()) if (this.weaponRank(it.name) > (best ? this.weaponRank(best.name) : -1)) best = it
     const held = this.bot.heldItem
-    if (best && (!held || rank(held.name) < rank(best.name)) && !this.equipping) {
+    if (best && (!held || this.weaponRank(held.name) < this.weaponRank(best.name))) {
       this.equipping = true
       this.bot.equip(best, 'hand').catch(() => {}).finally(() => { this.equipping = false })
     }
   }
 
-  tick() {
-    if (!this.enabled || !this.bot.entity) return
-    if (this.target && (!this.target.isValid || this.target.health === 0)) this.stop()
-    if (!this.target && this.autoDefend) {
-      const t = this.pickDefenseTarget()
-      if (t) this.engage(t)
-    }
-    const t = this.target
-    if (!t) return
+  offhand() { return this.bot.inventory.slots[45] }
 
-    const bot = this.bot
-    const me = bot.entity
-    const dist = hitboxDistance(bot, t)
-    if (dist > 32) { this.log('combat', 'target out of range, dropping'); this.stop(); return }
-    this.ensureWeapon()
-    this.owned = true
+  hasShield() {
+    return this.offhand()?.name === 'shield' && this.cd.tick >= this.myShieldDisabledUntil
+  }
 
-    // Aim: chest height, led by target velocity (1 tick ahead).
-    const v = t.velocity ?? new Vec3(0, 0, 0)
-    const aim = t.position.offset(v.x, (t.height ?? 1.8) * 0.7 + v.y, v.z)
-    bot.lookAt(aim, true)
+  // Put a shield in the off hand, unless survival keeps a totem there.
+  ensureShield() {
+    if (!this.cfg.useShield || this.bot.handBusy || this.equippingShield) return
+    const off = this.offhand()
+    if (off) return
+    if (this.bot.inventory.items().some((i) => i.name === 'totem_of_undying')) return
+    const s = this.bot.inventory.items().find((i) => i.name === 'shield')
+    if (!s) return
+    this.equippingShield = true
+    this.bot.equip(s, 'off-hand').catch(() => {}).finally(() => { this.equippingShield = false })
+  }
 
+  raiseShield() {
+    if (this.shieldUp || !this.hasShield() || this.bot.handBusy) return
+    this.bot.activateItem(true)
+    this.shieldUp = true
+    this.shieldSince = this.cd.tick
+    this.stats.shieldRaises++
+  }
+
+  lowerShield() {
+    if (!this.shieldUp) return
+    this.bot.deactivateItem()
+    this.shieldUp = false
+  }
+
+  shieldReady() {
+    return this.shieldUp && this.cd.tick - this.shieldSince >= SHIELD_DELAY
+  }
+
+  // Is the target's shield up long enough to block, and facing us?
+  targetBlocking(t) {
     const now = this.cd.tick
-    const inWater = me.isInWater || t.isInWater
-    const sinceHurt = now - (this.lastHurt.get(t.id) ?? -100)
-    const immune = sinceHurt < 10 // vanilla hurt immunity (invulnerable ticks)
+    if (!usingOffhand(t)) {
+      // 1.21.11 sends no "shield disabled" status, so read it from the shield
+      // dropping right after our axe hit. It stays down for 100 ticks.
+      if (this.useSince.has(t.id) && now - this.axeTick <= 4 && !this.shieldDisabledUntil.has(t.id)) {
+        this.shieldDisabledUntil.set(t.id, now + 100)
+        this.stats.shieldDisables++
+        this.log('combat', 'shield disabled with the axe')
+      }
+      this.useSince.delete(t.id)
+      return false
+    }
+    if (!this.useSince.has(t.id)) this.useSince.set(t.id, now)
+    if (now < (this.shieldDisabledUntil.get(t.id) ?? -1)) return false
+    const held = t.equipment?.[1]?.name
+    if (held && held !== 'shield') return false
+    if (now - this.useSince.get(t.id) < SHIELD_DELAY - 1) return false
+    // Shield covers the front: we must be within 90 degrees of where it looks.
+    const me = this.bot.entity.position
+    const fx = -Math.sin(t.yaw)
+    const fz = -Math.cos(t.yaw)
+    const dx = me.x - t.position.x
+    const dz = me.z - t.position.z
+    return fx * dx + fz * dz > 0
+  }
 
-    // Movement: close the gap, then strafe in reach.
-    const far = dist > REACH - 0.4
-    bot.setControlState('forward', dist > 1.8)
-    bot.setControlState('back', dist < 1.2)
+  hotbarSlotOf(pred) {
+    for (let i = 0; i < 9; i++) {
+      const it = this.bot.inventory.slots[36 + i]
+      if (it && pred(it.name)) return i
+    }
+    return -1
+  }
+
+  // Swap to an axe for one hit that disables the target's shield for 5 s.
+  axeSwap(t) {
+    const axe = this.hotbarSlotOf((n) => n.endsWith('_axe'))
+    if (axe < 0 || this.swapping) return false
+    const back = this.bot.quickBarSlot
+    this.swapping = true
+    this.axeTick = this.cd.tick
+    this.shieldDisabledUntil.delete(t.id)
+    this.lowerShield()
+    this.bot.setQuickBarSlot(axe)
+    setImmediate(() => {
+      try { this.bot.attack(t, true) } catch {}
+      this.stats.swings++
+      setTimeout(() => { this.bot.setQuickBarSlot(back); this.swapping = false }, 50)
+    })
+    return true
+  }
+
+  // Golden apple at a safe moment: low, and the enemy is not on top of us.
+  maybeGapple(t, hd) {
+    if (!this.cfg.gapple || this.eatingGapple || this.bot.handBusy) return false
+    if (this.bot.health > 10) return false
+    if (t && hd < 3.5 && this.bot.health > 6) return false
+    const g = this.bot.inventory.items().find((i) => i.name === 'enchanted_golden_apple') ?? this.bot.inventory.items().find((i) => i.name === 'golden_apple')
+    if (!g) return false
+    this.eatingGapple = true
+    this.bot.handBusy = true
+    this.lowerShield()
+    this.log('combat', `eating ${g.name} at hp ${this.bot.health.toFixed(1)}`)
+    ;(async () => {
+      try {
+        await this.bot.equip(g, 'hand')
+        await this.bot.consume()
+        this.stats.gapples++
+      } catch (err) {
+        this.log('combat', `gapple failed: ${err.message}`)
+      } finally {
+        this.bot.handBusy = false
+        this.eatingGapple = false
+        this.ensureWeapon()
+      }
+    })()
+    return true
+  }
+
+  // --- movement ------------------------------------------------------------
+
+  solid(p) {
+    const b = this.bot.blockAt(p.floored())
+    return !!b && b.boundingBox === 'block'
+  }
+
+  // Would one step in direction (dx, dz) hit a wall or walk off a ledge?
+  blocked(dx, dz) {
+    const p = this.bot.entity.position
+    for (const s of [0.7, 1.3]) {
+      const q = p.offset(dx * s, 0, dz * s)
+      if (this.solid(q) || this.solid(q.offset(0, 1, 0))) return true
+      if (!this.solid(q.offset(0, -1, 0)) && !this.solid(q.offset(0, -2, 0)) && !this.solid(q.offset(0, -3, 0))) return true
+    }
+    return false
+  }
+
+  // Set controls relative to where we look. move = {forward, back, left, right, sprint, jump}
+  drive(move) {
+    this.owned = true
+    const bot = this.bot
+    let { forward = false, back = false, left = false, right = false, sprint = false, jump = false } = move
+    // Look direction (yaw 0 = -z). left = (f.z, -f.x)
+    const yaw = bot.entity.yaw
+    const fx = -Math.sin(yaw)
+    const fz = -Math.cos(yaw)
+    if (forward && this.blocked(fx, fz)) forward = false
+    if (back && this.blocked(-fx, -fz)) { back = false; if (!left && !right) { left = this.strafeDir < 0; right = !left } }
+    if (left && this.blocked(fz, -fx)) { left = false; right = !this.blocked(-fz, fx); this.strafeDir = 1 }
+    if (right && this.blocked(-fz, fx)) { right = false; left = !this.blocked(fz, -fx); this.strafeDir = -1 }
+    if (forward && back) back = false
+    // Raised shield: vanilla moves at 20% and cannot sprint. Pulse movement 1 tick in 5.
+    if (this.shieldUp || this.eatingGapple) {
+      sprint = false
+      if (this.cd.tick % 5 !== 0) { forward = back = left = right = false }
+    }
+    // Sprint only while moving forward (legit), and drop it for the W-tap tick.
+    if (!forward || this.cd.tick <= this.wtapUntil) sprint = false
+    bot.setControlState('forward', forward)
+    bot.setControlState('back', back)
+    bot.setControlState('left', left)
+    bot.setControlState('right', right)
+    bot.setControlState('sprint', sprint)
+    bot.setControlState('jump', jump)
+  }
+
+  strafe(minTicks = 8, spread = 16) {
+    const now = this.cd.tick
     if (now >= this.strafeUntil) {
       this.strafeDir = Math.random() < 0.5 ? -1 : 1
-      this.strafeUntil = now + 8 + Math.floor(Math.random() * 16)
+      this.strafeUntil = now + minTicks + Math.floor(Math.random() * spread)
     }
-    const strafe = !far
-    bot.setControlState('left', strafe && this.strafeDir < 0)
-    bot.setControlState('right', strafe && this.strafeDir > 0)
+    return { left: this.strafeDir < 0, right: this.strafeDir > 0 }
+  }
 
-    // W-tap window: sprint off for one tick after a sprint hit.
-    const wtap = now <= this.wtapUntil
-    bot.setControlState('sprint', !wtap && dist > 1.8)
+  // Other mobs than the target must not get a free hit: blend a push away from
+  // any that are close to their reach into the chosen move (world space), then
+  // map it back to the nearest of the 8 key combinations.
+  avoidOthers(move, t) {
+    const me = this.bot.entity.position
+    let rx = 0
+    let rz = 0
+    for (const e of Object.values(this.bot.entities)) {
+      if (e === t || e === this.bot.entity || !e.isValid || !isHostile(e) || RANGED.has(e.name)) continue
+      if (Math.abs(e.position.y - me.y) > 3) continue
+      const dx = me.x - e.position.x
+      const dz = me.z - e.position.z
+      const d = Math.hypot(dx, dz) || 0.01
+      // Box reach is per axis, so on a diagonal it reaches 1.41x further.
+      const danger = (e.name === 'creeper' ? 3.2 : this.mobReach(e) * 1.41) + 1.3
+      if (d > danger) continue
+      const w = 1 + 2 * (1 - d / danger)
+      rx += (dx / d) * w
+      rz += (dz / d) * w
+    }
+    if (!rx && !rz) return move
+    const yaw = this.bot.entity.yaw
+    const fx = -Math.sin(yaw)
+    const fz = -Math.cos(yaw)
+    const lx = fz
+    const lz = -fx
+    const a = (move.forward ? 1 : 0) - (move.back ? 1 : 0)
+    const b = (move.left ? 1 : 0) - (move.right ? 1 : 0)
+    const vx = fx * a + lx * b + rx
+    const vz = fz * a + lz * b + rz
+    if (Math.hypot(vx, vz) < 0.2) return { ...move, forward: false, back: false, left: false, right: false, sprint: false }
+    const along = vx * fx + vz * fz
+    const side = vx * lx + vz * lz
+    const ang = Math.atan2(side, along) // 0 = forward, +pi/2 = left
+    const sector = ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8
+    const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
+    const keys = new Set(KEYS[sector])
+    return { ...move, forward: keys.has('forward'), back: keys.has('back'), left: keys.has('left'), right: keys.has('right'), sprint: move.sprint && keys.has('forward') }
+  }
 
+  // The same world-space move, expressed in keys for a new look direction.
+  remap(move, fromYaw, toYaw) {
+    const a = (move.forward ? 1 : 0) - (move.back ? 1 : 0)
+    const b = (move.left ? 1 : 0) - (move.right ? 1 : 0)
+    if (!a && !b) return move
+    const f0 = [-Math.sin(fromYaw), -Math.cos(fromYaw)]
+    const vx = f0[0] * a + f0[1] * b
+    const vz = f0[1] * a - f0[0] * b
+    const f1 = [-Math.sin(toYaw), -Math.cos(toYaw)]
+    const along = vx * f1[0] + vz * f1[1]
+    const side = vx * f1[1] - vz * f1[0]
+    const sector = ((Math.round(Math.atan2(side, along) / (Math.PI / 4)) % 8) + 8) % 8
+    const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
+    const keys = new Set(KEYS[sector])
+    return { ...move, forward: keys.has('forward'), back: keys.has('back'), left: keys.has('left'), right: keys.has('right'), sprint: false }
+  }
+
+  // Run from a fusing creeper: face the most open direction away from it and sprint-jump.
+  flee(c) {
+    const me = this.bot.entity.position
+    const away = Math.atan2(me.x - c.position.x, me.z - c.position.z)
+    let dirYaw = null
+    for (const off of [0, 0.5, -0.5, 1, -1, 1.5, -1.5]) {
+      const a = away + off
+      if (!this.blocked(Math.sin(a), Math.cos(a))) { dirYaw = a; break }
+    }
+    if (dirYaw === null) dirYaw = away
+    const look = me.offset(Math.sin(dirYaw) * 4, 1.62, Math.cos(dirYaw) * 4)
+    this.lowerShield()
+    this.bot.lookAt(look, true)
+    this.drive({ forward: true, sprint: true, jump: this.bot.entity.onGround })
+  }
+
+  // --- the tick ------------------------------------------------------------
+
+  // Server-side crit needs fallDistance > 0 and onGround false, both taken from
+  // the movement packets already sent. Track them instead of our unsent velocity.
+  trackSent() {
+    const me = this.bot.entity
+    const s = this.sent
+    if (s.y !== null && s.prevY !== null) {
+      if (s.onGround) s.falling = false
+      else if (s.y < s.prevY - 1e-4) s.falling = true
+    }
+    // After this tick's packet the server will have these:
+    return () => { s.prevY = s.y; s.y = me.position.y; s.onGround = me.onGround }
+  }
+
+  tick() {
+    const bot = this.bot
+    if (!this.enabled || !bot.entity || bot.health <= 0) return
+    const commit = this.trackSent()
+    try { this.step() } finally { commit() }
+  }
+
+  step() {
+    const bot = this.bot
+    const now = this.cd.tick
+
+    // Survival owns the hand (clutch, eating): stay out of its way, and let go
+    // of the keys so we do not keep walking blind through the whole meal.
+    if (bot.handBusy && !this.eatingGapple) {
+      if (this.shieldUp) this.shieldUp = false
+      this.releaseControls()
+      return
+    }
+
+    if (this.target && (!this.target.isValid || this.target.health === 0)) this.dropTarget()
+
+    // Target choice. Ordered targets stick; picked ones are re-checked every 5 ticks.
+    if (!this.explicit && now % 5 === 0) {
+      let pick = null
+      if (this.group) {
+        pick = this.pickTarget(this.group.radius)?.e ?? null
+        if (!pick && !this.target) { this.group = null; this.log('combat', 'area clear'); this.releaseControls() }
+      } else if (this.autoDefend) {
+        pick = this.defenseTarget()
+      }
+      if (pick && pick !== this.target && this.worthSwitch(pick)) this.engage(pick, { explicit: false })
+    }
+
+    const boom = this.creeperEmergency()
+    if (boom) {
+      if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
+      this.flee(boom)
+      return
+    }
+    this.fleeing = false
+
+    const t = this.target
+    if (!t) { this.lowerShield(); if (this.owned) this.releaseControls(); return }
+
+    const me = bot.entity
+    const hd = hdist(t.position, me.position)
+    const dist = hitboxDistance(bot, t)
+    if (hd > 32 || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
+
+    if (this.maybeGapple(t, hd)) return
+    if (this.eatingGapple) {
+      bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.7, 0), true)
+      this.drive({ back: true, ...this.strafe() })
+      return
+    }
+
+    this.ensureWeapon()
+    this.ensureShield()
+
+    // Aim at the chest, led one tick by its velocity.
+    const v = t.velocity ?? new Vec3(0, 0, 0)
+    bot.lookAt(t.position.offset(v.x, (t.height ?? 1.8) * 0.7 + v.y, v.z), true)
+
+    const kind = t.type === 'player' ? 'player' : t.name === 'creeper' ? 'creeper' : RANGED.has(t.name) ? 'ranged' : 'melee'
     const ttr = this.cd.ticksToReady()
-    const canCrit = !inWater && !bot.entity.isInLava
-    // Jump ~5 ticks before charge is ready so we are falling when it is.
-    bot.setControlState('jump', canCrit && me.onGround && dist < REACH + 1.2 && ttr <= 5 && !immune)
+    const ready = this.cd.ready()
+    const immuneLeft = IMMUNITY - (now - (this.lastHurt.get(t.id) ?? -100))
+    const inWater = me.isInWater || t.isInWater
+    const canCrit = this.cfg.crits && !inWater && !me.isInLava && !this.bot.entity.isInWeb
+    const falling = this.sent.falling
+    const inReach = dist <= REACH - 0.05
+    const blocking = kind === 'player' && this.targetBlocking(t)
 
-    if (dist > REACH || !this.cd.ready() || immune) { this.readySince = null; return }
-    this.readySince ??= now
-    const falling = !me.onGround && me.velocity.y < -0.01
-    // Ready but still rising or just landed: wait for the fall, at most 6 ticks.
-    if (canCrit && !falling && now - this.readySince < 6) return
-    this.readySince = null
+    // ---- shield ----
+    let wantShield = false
+    let counter = false
+    let faceArcher = null
+    const archer = this.trackArchers()
+    if (this.hasShield()) {
+      if (archer === t) wantShield = true
+      else if (archer && kind !== 'player' && !(ready && inReach) && !(kind === 'creeper' && hd < 4.5)) {
+        // Another mob is about to shoot and we cannot swing now anyway: turn the
+        // shield to it (a shield only covers the front), keep moving as planned.
+        wantShield = true
+        faceArcher = archer
+      }
+      if (kind === 'player') {
+        // Its sword recharges ~12 ticks after its last swing. Cover that window
+        // while we recharge (raised at 4, the shield works from 9).
+        const sinceSwing = now - (this.lastSwing.get(t.id) ?? -100)
+        const inTheirReach = hd < 4.6
+        const baiting = now <= this.baitUntil
+        if (!baiting && inTheirReach && sinceSwing >= 4 && ttr > 1) wantShield = true
+        // Shield counter: we are charged, our shield works and its swing is due.
+        // Let it hit the shield, then punish the open window after its swing.
+        const due = ready && inTheirReach && this.shieldReady() && sinceSwing >= 4 && sinceSwing <= 18
+        if (!due) this.counterSince = null
+        else if (this.counterSince === null) this.counterSince = now
+        if (!baiting && due && now - this.counterSince < 8) { wantShield = true; counter = true }
+        // Both blocking and both ready: someone has to open, see the bait timer below.
+        if (ready && blocking && !baiting) wantShield = true
+      }
+      if (kind === 'melee' && hd < this.mobReach(t) + 0.6 && ttr > 2) wantShield = true
+    }
+    if (wantShield) this.raiseShield(); else if (now <= this.baitUntil || !(ready && inReach)) this.lowerShield()
 
-    // Crit needs sprint off on the swing tick.
-    const crit = canCrit && falling
-    if (crit) bot.setControlState('sprint', false)
-    const sprintHit = !crit && bot.getControlState('sprint')
-    bot.attack(t, true)
-    this.cd.onAttack()
-    this.stats.swings++
-    if (crit) this.stats.crits++
-    if (sprintHit) { this.stats.sprintHits++; this.wtapUntil = now + 1 }
+    // ---- swing ----
+    const swingOk = ready && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield)
+    let swung = false
+    if (swingOk && blocking) {
+      // Never waste a hit on a working shield: axe it, or wait for it to drop.
+      if (this.axeSwap(t)) swung = true
+      else {
+        this.waitingSince ??= now
+        if (now - this.waitingSince > 20 + Math.floor(Math.random() * 20)) { this.baitUntil = now + 15; this.waitingSince = null }
+      }
+    } else if (swingOk) {
+      this.waitingSince = null
+      this.readySince ??= now
+      // Wait (at most 6 ticks) for the fall so the hit is a crit.
+      const waitCrit = canCrit && !falling && now - this.readySince < 6 && kind !== 'creeper' && !(kind === 'player' && me.onGround && !this.jumpedFor)
+      if (!waitCrit || falling) {
+        this.readySince = null
+        const crit = canCrit && falling
+        this.lowerShield()
+        if (crit) bot.setControlState('sprint', false)
+        const sprintHit = !crit && bot.getControlState('sprint')
+        bot.attack(t, true)
+        this.cd.onAttack()
+        this.lastAttackTick = now
+        this.stats.swings++
+        if (crit) this.stats.crits++
+        if (sprintHit) { this.stats.sprintHits++; this.wtapUntil = now + 1 }
+        swung = true
+      }
+    } else if (!ready) this.readySince = null
+
+    // ---- movement ----
+    const s = this.strafe(kind === 'ranged' ? 4 : 8, kind === 'ranged' ? 6 : 16)
+    const jumpForCrit = canCrit && me.onGround && ttr <= 5 && ttr >= 1 && immuneLeft <= ttr + 6
+    let move
+
+    if (kind === 'creeper') {
+      // Its fuse starts when we come within 3 (centre to centre). Our reach is
+      // ~3.3, so we hit from the 3.05-3.3 band, never closer, and back off to recharge.
+      const tooClose = hd < 3.1
+      if (tooClose) move = { back: true, ...s }
+      else if (ready) move = { forward: hd > 3.3, ...s }
+      else move = { back: hd < 4.6, forward: hd > 6, ...s }
+    } else if (kind === 'ranged') {
+      // Close in fast while it draws, zig-zag so arrows miss; then melee like a zombie.
+      if (hd > 3.2) move = { forward: true, sprint: true, ...s, jump: hd > 7 && me.onGround && !this.shieldUp }
+      else move = { forward: hd > 2.6, back: hd < 1.8, ...s, jump: jumpForCrit }
+    } else if (kind === 'melee') {
+      const safe = this.mobReach(t) + 1.2
+      const hit = this.hitHd(t) - 0.35
+      if (ttr <= 6) move = { forward: hd > hit, back: hd < safe - 0.4, sprint: hd > hit + 1, ...s, jump: jumpForCrit && hd < hit + 1.2 }
+      else move = { back: hd < Math.max(safe, hit + 0.5), forward: hd > hit + 1.5, sprint: hd > hit + 2.5, ...s }
+    } else {
+      // Player: stay at the edge of reach, strafe, sprint in for knockback hits.
+      const hit = this.hitHd(t) - 0.4
+      this.jumpedFor = jumpForCrit && hd < hit + 1.0 && !blocking
+      move = {
+        forward: hd > hit - 0.3,
+        back: hd < 1.6,
+        sprint: hd > hit - 0.3,
+        ...s,
+        jump: this.jumpedFor,
+      }
+    }
+    if (swung && kind !== 'player' && kind !== 'ranged') { move.forward = false; move.sprint = false }
+    move = this.avoidOthers(move, t)
+    if (faceArcher) {
+      // Keep the same world-space move after turning to the archer.
+      const yaw0 = bot.entity.yaw
+      bot.lookAt(faceArcher.position.offset(0, (faceArcher.height ?? 1.8) * 0.7, 0), true)
+      move = this.remap(move, yaw0, bot.entity.yaw)
+    }
+    this.drive(move)
   }
 }
