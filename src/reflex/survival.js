@@ -3,6 +3,7 @@
 //  - eat: eat when hungry, or when hurt and not full, if not mid-fight swing
 //  - clutch: water-bucket MLG when a fall would hurt, then pick the water back up
 //  - lava: get out (move to the nearest safe block, water bucket on itself)
+//  - magma: sneak out of the bubbles over a magma block, or break the block
 //  - fire: put it out with a water bucket or by walking into water nearby
 //  - drowning: swim up when the head is under water and air runs low
 //  - suffocation: dig out the block the head is stuck in
@@ -22,6 +23,8 @@
 // have caused a miss. What measurably fixed the clutch misses was the reach
 // gate (4.4 -> 4.49): a miss at 20 blocks came from waiting one tick too long,
 // so the water and the landing reached the server in the same tick.
+
+import { Vec3 } from 'vec3'
 
 const FOOD_PRIORITY = [
   'enchanted_golden_apple', 'golden_apple', 'golden_carrot', 'cooked_beef', 'cooked_porkchop',
@@ -52,7 +55,7 @@ export class SurvivalReflex {
     this.lastHazardTick = -1000
     this.stats = {
       clutches: 0, clutchFails: 0, totemsEquipped: 0, meals: 0,
-      lavaEscapes: 0, fireOut: 0, drownSaves: 0, digOuts: 0, voidStops: 0,
+      lavaEscapes: 0, magmaEscapes: 0, fireOut: 0, drownSaves: 0, digOuts: 0, voidStops: 0,
     }
     bot.hazard = null
     bot.on('physicsTick', () => {
@@ -120,7 +123,7 @@ export class SurvivalReflex {
 
     this.clutch()
     this.checkWater()
-    const hazard = this.clutchState ? 'fall' : (this.lava() || this.fire() || this.drown() || this.suffocate())
+    const hazard = this.clutchState ? 'fall' : (this.lava() || this.magma() || this.fire() || this.drown() || this.suffocate())
     if (!hazard) this.releaseControls()
     if (hazard !== bot.hazard) {
       // Log a hazard once, not on every bob at the water surface.
@@ -416,6 +419,77 @@ export class SurvivalReflex {
     return 'lava'
   }
 
+  // A magma block burns whoever stands on it, and under water its bubbles pull
+  // a swimmer down onto it, so swimming up does not help. Sneaking stops the
+  // damage: sneak sideways out of the bubbles. With no way out, break it.
+  magma() {
+    const bot = this.bot
+    const me = bot.entity
+    const base = me.position.floored()
+    const pulls = (b) => b?.name === 'bubble_column' && String(b.getProperties().drag) === 'true'
+    const floor = this.solidBelow(1)
+    // They pull as long as any part of us touches them.
+    const inBubbles = [0, 1].some((h) => [[0.31, 0.31], [0.31, -0.31], [-0.31, 0.31], [-0.31, -0.31]].some(([dx, dz]) => pulls(bot.blockAt(me.position.offset(dx, h, dz).floored()))))
+    if (!inBubbles && !(me.isInWater && floor?.name === 'magma_block')) { this.magmaSince = null; return null }
+    if (this.magmaSince == null) { this.magmaSince = this.tickN; this.stats.magmaEscapes++ }
+    this.pausePath()
+    const inside = this.tickN - this.magmaSince
+    let out = null
+    let outD = Infinity
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        for (const dy of [0, 1]) {
+          const d = Math.hypot(base.x + dx + 0.5 - me.position.x, base.z + dz + 0.5 - me.position.z) + dy
+          if (d >= outD) continue
+          const p = base.offset(dx, dy, dz)
+          const cells = [0, 1].map((h) => bot.blockAt(p.offset(0, h, 0)))
+          if (cells.some((b) => !b || b.boundingBox !== 'empty' || b.name === 'bubble_column' || this.isLava(b))) continue
+          if (bot.blockAt(p.offset(0, -1, 0))?.name === 'magma_block') continue
+          if (!this.straightOpen(me.position, p)) continue
+          out = p
+          outD = d
+        }
+      }
+    }
+    if (out && inside < 200) {
+      const climb = out.y > base.y || me.isCollidedHorizontally
+      this.steerTo(out, { sprint: false, jump: climb })
+      this.hold('sneak', !climb)
+      return 'magma'
+    }
+    this.hold('forward', false)
+    this.hold('jump', false)
+    this.hold('sneak')
+    // Never open lava below us.
+    if (me.onGround && floor?.name === 'magma_block' && !this.isLava(bot.blockAt(floor.position.offset(0, -1, 0)))) this.breakBlock(floor)
+    return 'magma'
+  }
+
+  // Dig one block with the best tool we have, unless we are digging already.
+  breakBlock(b) {
+    const bot = this.bot
+    if (!b?.diggable || this.digging || bot.targetDigBlock || bot.handBusy) return
+    this.digging = true
+    bot.handBusy = true
+    this.log('survival', `breaking ${b.name} to get out`)
+    const tool = bot.pathfinder?.bestHarvestTool?.(b)
+    Promise.resolve(tool && bot.equip(tool, 'hand')).then(() => bot.dig(b, true)).catch(() => {}).finally(() => { this.digging = false; bot.handBusy = false })
+  }
+
+  // Can we go in a straight line from here to block p, feet and head free?
+  straightOpen(from, p) {
+    const dx = p.x + 0.5 - from.x
+    const dz = p.z + 0.5 - from.z
+    const n = Math.ceil(Math.hypot(dx, dz) * 3)
+    for (let i = 1; i <= n; i++) {
+      for (const h of [0, 1]) {
+        const b = this.bot.blockAt(new Vec3(from.x + (dx * i) / n, p.y + h, from.z + (dz * i) / n).floored())
+        if (!b || b.boundingBox === 'block') return false
+      }
+    }
+    return true
+  }
+
   // Lava under any corner of our hitbox, or in a block beside our feet.
   lavaNear(pos) {
     const bot = this.bot
@@ -490,10 +564,23 @@ export class SurvivalReflex {
     // Swim up. If the way up is blocked, head for the nearest open water column.
     const up = [1, 2, 3].map((d) => bot.blockAt(me.position.offset(0, this.eyeHeight() + d, 0).floored()))
     const blocked = up.some((b) => b && b.boundingBox === 'block')
-    if (blocked && air <= 12) {
+    if (blocked) {
       const open = this.nearestOpenWater(6)
-      if (open) { this.steerTo(open, { sprint: false }); return 'drowning' }
+      if (open && air <= 12) { this.steerTo(open, { sprint: false }); return 'drowning' }
+      if (!open) {
+        // Shut in: dig up. That is five times faster standing than floating, so
+        // sink to the floor first when we can reach the lid from there.
+        const lid = up.find((b) => b?.boundingBox === 'block')
+        const floor = this.solidBelow(4)
+        const stand = floor && lid.position.y - (floor.position.y + 1 + this.eyeHeight()) < 4
+        this.hold('forward', false)
+        this.hold('sneak', false)
+        this.hold('jump', !stand)
+        if (!stand || me.onGround) this.breakBlock(lid)
+        return 'drowning'
+      }
     }
+    this.hold('sneak', false) // left over from the magma escape
     this.hold('jump')
     this.hold('forward', false)
     return 'drowning'
@@ -508,8 +595,8 @@ export class SurvivalReflex {
       for (let dz = -r; dz <= r; dz++) {
         if (dx * dx + dz * dz >= bestD) continue
         const col = base.offset(dx, 0, dz)
-        let ok = true
-        for (let dy = 0; dy <= 4; dy++) {
+        let ok = this.straightOpen(bot.entity.position, col)
+        for (let dy = 0; ok && dy <= 4; dy++) {
           const b = bot.blockAt(col.offset(0, dy, 0))
           if (!b) { ok = false; break }
           if (b.boundingBox === 'block') { ok = false; break }

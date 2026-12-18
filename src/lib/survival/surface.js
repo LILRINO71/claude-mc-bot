@@ -6,7 +6,7 @@
 // to reach wins and not the nearest in a straight line; costs for water,
 // climbing and drops; and planning again from where we are when a piece fails.
 
-import { check, Abort, sleep, goto, digAt, goals, Vec3 } from './core.js'
+import { check, Abort, sleep, goto, digAt, goals, dangers, waitCombat, Vec3 } from './core.js'
 
 const PASS = 0
 const SOLID = 1
@@ -15,7 +15,7 @@ const DANGER = 3
 const LEAVES = 4
 const TRUNK = 5
 
-const isDanger = (n) => /^(lava|fire|soul_fire|magma_block|cactus|sweet_berry_bush|powder_snow|campfire|soul_campfire|pointed_dripstone)$/.test(n)
+const isDanger = (n) => /^(lava|bubble_column|fire|soul_fire|magma_block|cactus|sweet_berry_bush|powder_snow|campfire|soul_campfire|pointed_dripstone)$/.test(n)
 const isWater = (n) => /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(n)
 
 let classes = null
@@ -145,6 +145,9 @@ export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}
   const cells = new Array(W * W)
   const idx = (x, z) => (z - z0 + radius) * W + (x - x0 + radius)
   const cell = (x, z, i) => (cells[i] === undefined ? (cells[i] = at(x, z)) : cells[i])
+  const threats = dangers(bot)
+  // up to 12 a step right beside a mob, nothing at the edge of its range
+  const risk = (x, y, z) => { let c = 0; for (const t of threats) { const d = Math.hypot(t.x - x, t.z - z); if (d < t.r && Math.abs(t.y - y) < 8) c += 12 * (1 - d / t.r) } return c }
   const heap = new Heap()
   const s = idx(x0, z0)
   cost[s] = 0
@@ -180,6 +183,7 @@ export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}
       else if (dy < -3) { if (d.kind === WATER) k += 1; else if (dy < -8) continue; else k += 4 * -dy }
       else if (dy) k += 0.4
       if (S.blocked?.has(`${nx >> 2},${nz >> 2}`)) k += 30 // a piece through here failed before
+      if (threats.length) k += risk(nx, d.y, nz)
       if (g + k < cost[j]) { cost[j] = g + k; from[j] = i; heap.push(g + k, j) }
     }
   }
@@ -235,9 +239,17 @@ async function swim(S, cells) {
   }
 }
 
+// A mob that stands on the next part of the way, and was not there before.
+function inTheWay(bot, path, i) {
+  const p = bot.entity.position
+  const now = dangers(bot).filter((t) => Math.hypot(t.x - p.x, t.z - p.z) > t.r * 0.6) // too late for those beside us
+  return now.some((t) => path.slice(i + 1, i + 24).some((c) => Math.abs(c.y - t.y) < 8 && Math.hypot(c.x - t.x, c.z - t.z) < t.r * 0.5))
+}
+
 // Follow a planned path. Returns true at the end; false when a piece failed
-// (that area then costs more, so the next plan avoids it).
-export async function followSurface(S, path) {
+// (that area then costs more, so the next plan avoids it); 'mobs' when mobs
+// have come into the way.
+export async function followSurface(S, path, careful = false) {
   const bot = S.bot
   let i = 0
   while (i < path.length - 1 || wet(bot) && path.length > 1 && !path[path.length - 1].water) {
@@ -252,6 +264,7 @@ export async function followSurface(S, path) {
       if (d <= nd) { nd = d; near = k }
     }
     i = near
+    if (careful && inTheWay(bot, path, i)) return 'mobs'
     if (i >= path.length - 1) {
       if (!wet(bot) || path[path.length - 1].water) break
       i = path.length - 2 // beside the shore, not on it yet
@@ -294,13 +307,17 @@ export async function followSurface(S, path) {
 // Plan and go, planning again when a piece fails. Returns the cell we ended
 // at, or null when there is no such place in the loaded area.
 export async function travel(S, goal, { tries = 5, what = 'target', ...opts } = {}) {
+  let detours = 0
   for (let t = 0; t < tries; t++) {
     check(S)
+    await waitCombat(S)
     const r = await planSurface(S, goal, opts)
     if (!r) return null
     const end = r.path[r.path.length - 1]
     if (r.path.length > 12) S.log('survival', `heading for ${what} at ${end.x} ${end.y} ${end.z}: ${r.path.length} steps, ${r.path.filter((c) => c.water).length} through water`)
-    if (await followSurface(S, r.path)) return end
+    const ok = await followSurface(S, r.path, detours < 8)
+    if (ok === 'mobs') { detours++; t--; continue }
+    if (ok) return end
   }
   throw new Error(`stuck: could not reach ${what}`)
 }

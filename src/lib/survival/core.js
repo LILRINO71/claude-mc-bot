@@ -127,8 +127,16 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
   // Never land or stand on pointed dripstone: a fall onto it does more than
   // twice the damage (6 blocks killed the bot in iron armour).
   const spike = reg.blocksByName.pointed_dripstone?.id
+  // Magma burns, and the bubbles above it pull us under.
+  const magma = reg.blocksByName.magma_block?.id
+  const bubbles = reg.blocksByName.bubble_column?.id
+  const bad = (n) => {
+    const floor = m.getBlock(n, 0, -1, 0).type
+    const feet = m.getBlock(n, 0, 0, 0).type
+    return floor === spike || feet === spike || floor === magma || floor === bubbles || feet === bubbles
+  }
   const origNext = m.getNeighbors.bind(m)
-  m.getNeighbors = (node) => origNext(node).filter((n) => m.getBlock(n, 0, -1, 0).type !== spike && m.getBlock(n, 0, 0, 0).type !== spike)
+  m.getNeighbors = (node) => origNext(node).filter((n) => !bad(n))
   wholeBlocks(m)
   return m
 }
@@ -219,6 +227,7 @@ const dropTarget = (c) => (c.dropTarget ? c.dropTarget() : c.stop())
 export async function waitCombat(S, maxMs = 60000) {
   await waitHazard(S)
   const bot = S.bot
+  if (bears(bot, 8).length) await flee(S)
   const c = bot.reflex?.combat
   if (!c?.target) return
   if (passBy(S)) { dropTarget(c); return }
@@ -255,6 +264,21 @@ function outmatched(bot) {
 
 const RANGED = /skeleton|stray|bogged|pillager|witch|blaze/
 
+// Polar bears with a cub attack whoever comes near: 6 damage a hit and 30 HP.
+// They are slower than a sprinting player, so keep away and run.
+export const bears = (bot, range) => Object.values(bot.entities).filter((e) => e.name === 'polar_bear' && e.isValid && e.position.distanceTo(bot.entity.position) <= range)
+
+// What a route should bend around: { x, y, z, r }.
+let found = { at: 0 }
+export function dangers(bot) {
+  if (found.bot === bot && Date.now() - found.at < 250) return found.out // asked once per map column
+  const out = bears(bot, 128).map((e) => ({ ...xyz(e), r: 16, bear: true }))
+  for (const e of hostiles(bot, 128)) out.push({ ...xyz(e), r: RANGED.test(e.name) ? 16 : 9 })
+  found = { bot, at: Date.now(), out }
+  return out
+}
+const xyz = (e) => ({ x: e.position.x, y: e.position.y, z: e.position.z })
+
 export function hostiles(bot, range) {
   return Object.values(bot.entities).filter((e) => e !== bot.entity && e.isValid && isHostile(e) && e.position.distanceTo(bot.entity.position) <= range)
 }
@@ -263,13 +287,13 @@ async function flee(S) {
   const bot = S.bot
   const c = bot.reflex?.combat
   const was = c.enabled
-  S.log('survival', `outmatched at ${bot.health.toFixed(0)} HP: running`)
+  S.log('survival', bears(bot, 8).length ? 'polar bear: running' : `outmatched at ${bot.health.toFixed(0)} HP: running`)
   dropTarget(c)
   c.enabled = false
   const end = Date.now() + 12000
   try {
     while (Date.now() < end && !S.task?.aborted) {
-      const near = hostiles(bot, 20)
+      const near = [...hostiles(bot, 20), ...bears(bot, 16)]
       if (!near.length) break
       useMoves(S, { canDig: false })
       const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, 22))))
@@ -288,24 +312,11 @@ export async function waitHazard(S, maxMs = 20000) {
   if (!bot.hazard || bot.hazard === 'fall') return
   bot.pathfinder.setGoal(null)
   const end = Date.now() + maxMs
-  const t0 = Date.now()
   while (bot.hazard && bot.hazard !== 'fall' && Date.now() < end) {
     check(S)
-    // The reflex swims up; under a roof (a hole we dug that filled up) that
-    // is not enough: open the block above our head.
-    if (bot.hazard === 'drowning' && Date.now() - t0 > 2500) await digUp(S)
     await sleep(150)
   }
   await sleep(200)
-}
-
-async function digUp(S) {
-  const bot = S.bot
-  const b = bot.blockAt(bot.entity.position.floored().offset(0, 2, 0))
-  if (!b || b.boundingBox !== 'block' || !b.diggable) return
-  S.log('survival', `trapped under water: digging up through ${b.name}`)
-  bot.handBusy = true
-  try { await equipFor(S, b); await bot.dig(b, true) } catch {} finally { bot.handBusy = false }
 }
 
 const combatNear = (bot) => {
@@ -378,7 +389,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     const watch = setInterval(() => {
       if (S.task?.aborted) why = 'abort'
       else if (bot.hazard && bot.hazard !== 'fall') why = 'hazard'
-      else if (combatNear(bot) && !passBy(S)) why = 'combat'
+      else if (combatNear(bot) && !passBy(S) || bears(bot, 7).length) why = 'combat'
       else if (bot.reflex?.combat?.target && !bot.reflex.combat.explicit) dropTarget(bot.reflex.combat)
       else if (Date.now() - t0 > timeout || Date.now() > deadline) why = 'timeout'
       else if (noProgress()) why = 'no progress'

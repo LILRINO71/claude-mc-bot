@@ -82,7 +82,7 @@ export class CombatReflex {
     this.group = null // { radius } while clearing an area
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
-    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, fastStun: true }
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.lastSwing = new Map() // entity id -> tick it last swung its arm
@@ -469,9 +469,10 @@ export class CombatReflex {
     return true
   }
 
-  // Ticks between its swings: the middle one of the last few, or a sword's 13.
+  // Ticks between its swings: the middle one of the last few, or what its
+  // weapon needs to recharge.
   swingGap(t) {
-    const g = [...(this.swingGaps.get(t.id) ?? [13])].sort((a, b) => a - b)
+    const g = [...(this.swingGaps.get(t.id) ?? [t.heldItem?.name?.endsWith('_axe') ? 23 : 13])].sort((a, b) => a - b)
     return g[g.length >> 1]
   }
 
@@ -646,7 +647,8 @@ export class CombatReflex {
 
   // Run from a fusing creeper: pick the open direction that gains the most
   // distance from it without running into another mob, then sprint-jump.
-  flee(c) {
+  // `look`: also look this many blocks ahead for walls, to not end in a corner.
+  flee(c, look = 0) {
     const me = this.bot.entity.position
     const away = Math.atan2(me.x - c.position.x, me.z - c.position.z)
     const others = Object.values(this.bot.entities).filter((e) => e !== c && e.isValid && isHostile(e) && e.position.distanceTo(me) < 10)
@@ -662,11 +664,12 @@ export class CombatReflex {
       const ahead = me.offset(dx * 3, 0, dz * 3)
       let score = Math.cos(off) * 2
       for (const e of others) score -= Math.max(0, 3.5 - e.position.distanceTo(ahead))
+      for (let s = 2; s <= look; s++) if (this.solid(me.offset(dx * s, 1, dz * s))) { score -= (look - s) * 0.3; break }
       if (score > bestScore) { bestScore = score; dirYaw = a }
     }
-    const look = me.offset(Math.sin(dirYaw) * 4, 1.62, Math.cos(dirYaw) * 4)
+    const to = me.offset(Math.sin(dirYaw) * 4, 1.62, Math.cos(dirYaw) * 4)
     this.lowerShield()
-    this.bot.lookAt(look, true)
+    this.bot.lookAt(to, true)
     this.drive({ forward: true, sprint: true, jump: this.bot.entity.onGround })
   }
 
@@ -766,6 +769,21 @@ export class CombatReflex {
     const tGround = kind === 'player' ? this.grounded(t) : true
     const landed = (this.lastHurt.get(t.id) ?? -100) >= this.lastAttackTick && now - this.lastAttackTick <= 16
     const chase = this.cfg.combo && kind === 'player' && landed && !tGround && !blocking
+
+    // An axe knocked our shield out for 5 s. Until it is back, take only the free
+    // hits while the axe recharges, and keep out of its reach the rest of the
+    // time. When it is nearly dead we finish it instead.
+    const shieldBack = this.myShieldDisabledUntil - now
+    const axeDue = this.swingGap(t) - (now - (this.lastSwing.get(t.id) ?? -100)) // ticks to its next swing
+    const freeHit = ttr <= 1 && !blocking && axeDue > 7 && dist < REACH + 0.5
+    this.kiting = this.cfg.kite && kind === 'player' && this.offhand()?.name === 'shield' && shieldBack > 0 && this.healthOf(t) > 5 && !freeHit
+    if (this.debug && kind === 'player') this.log('dbg', `t${now} hd ${hd.toFixed(2)} d ${dist.toFixed(2)} due ${axeDue} back ${shieldBack} ttr ${ttr} imm ${immuneLeft} ${this.kiting ? 'KITE' : ''} ${this.shieldUp ? 'S' + (now - this.shieldSince) : ''} gnd ${me.onGround ? 1 : 0} yv ${me.velocity.y.toFixed(2)} tg ${tGround ? 1 : 0}`)
+    if (this.kiting) {
+      this.closeSince = null
+      if (hd > 9) { this.releaseControls(); return }
+      this.flee(t, 10)
+      return
+    }
 
     // ---- shield ----
     let wantShield = false

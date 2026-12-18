@@ -243,6 +243,29 @@ try {
     return { pass: died === 0 && dmg === 0, survived: died === 0, damageTaken: dmg, minAirTicks: minAir }
   })
 
+  // ---- bubbles over magma, pulling down: an open pool, and a 1x1 shaft with a lid ----
+  for (const kind of ['pool', 'shaft']) {
+    await scenario(`magma_${kind}`, async () => {
+      const mx = a.x - 8, mz = a.z + 8
+      const r = kind === 'pool' ? 3 : 0
+      await cmd(`fill ${mx - r - 1} ${a.y - 5} ${mz - r - 1} ${mx + r + 1} ${a.y + 3} ${mz + r + 1} minecraft:stone`)
+      await cmd(`fill ${mx - r} ${a.y - 3} ${mz - r} ${mx + r} ${a.y + (r ? 3 : 2)} ${mz + r} minecraft:water`)
+      await cmd(`fill ${mx - (r ? 1 : 0)} ${a.y - 4} ${mz - (r ? 1 : 0)} ${mx + (r ? 1 : 0)} ${a.y - 4} ${mz + (r ? 1 : 0)} minecraft:magma_block`)
+      await resetPlayer(NAME, { x: a.x, y: a.y, z: a.z })
+      await cmd(`give ${NAME} minecraft:stone_pickaxe`)
+      await sleep(2500)
+      await resetScores()
+      await cmd(`tp ${NAME} ${mx + 0.5} ${a.y - 3} ${mz + 0.5}`)
+      await sleep(25000)
+      const dmg = await damage()
+      const died = await deaths()
+      await resetPlayer(NAME, { x: a.x, y: a.y, z: a.z })
+      await cmd(`fill ${mx - r - 1} ${a.y} ${mz - r - 1} ${mx + r + 1} ${a.y + 3} ${mz + r + 1} minecraft:air`)
+      await cmd(`fill ${mx - r - 1} ${a.y - 5} ${mz - r - 1} ${mx + r + 1} ${a.y - 1} ${mz + r + 1} minecraft:stone`)
+      return { pass: died === 0 && dmg <= 4, survived: died === 0, damageTaken: dmg }
+    })
+  }
+
   // ---- water clutch: 5 trials per height ----
   const heights = (process.env.HEIGHTS ?? '20,60,90,115').split(',').map(Number)
   const trials = Number(process.env.TRIALS ?? 5)

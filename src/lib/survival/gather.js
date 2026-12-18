@@ -3,7 +3,7 @@
 
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk,
-  goto, gotoAny, waitCombat, attacker, hostiles, digBlock, digAt, collectDrops, liquidNear, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
+  goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
@@ -657,6 +657,7 @@ const pickLid = (bot) => pickBuild(bot) ?? findItem(bot, isLog)
 // when it is not safe: water, lava or a cave next to it, or no lid.
 function burrowCost(bot, c) {
   const at = (x, y, z) => bot.blockAt(c.offset(x, y, z))
+  if (dangers(bot).some((d) => Math.hypot(d.x - c.x, d.z - c.z) < (d.bear ? d.r : d.r / 2) && Math.abs(d.y - c.y) < 8)) return null
   if (!at(0, 0, 0) || at(0, 0, 0).boundingBox !== 'empty' || LIQ.includes(at(0, 0, 0).name)) return null
   if (!isSolid(at(0, -4, 0)) || at(0, -4, 0).name === 'magma_block') return null
   let lid = !!pickLid(bot)

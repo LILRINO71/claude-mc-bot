@@ -25,7 +25,7 @@ const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const NAMES = ['south', 'south-west', 'west', 'north-west', 'north', 'north-east', 'east', 'south-east']
 const SPEED = 6 // blocks a second we manage over mixed ground
 const DIRECT = 24 // run straight only when it is closer than this
-const HAZARD = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush', 'powder_snow', 'campfire', 'soul_campfire', 'cobweb', 'wither_rose', 'pointed_dripstone'])
+const HAZARD = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'bubble_column', 'cactus', 'sweet_berry_bush', 'powder_snow', 'campfire', 'soul_campfire', 'cobweb', 'wither_rose', 'pointed_dripstone'])
 
 export class PlayerTracker {
   constructor(bot) {
