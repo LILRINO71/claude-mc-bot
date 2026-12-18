@@ -171,7 +171,9 @@ function searchSpots(r) {
   const a0 = speed > 1 ? Math.atan2(r.vel.z, r.vel.x) : 0
   const spots = []
   const add = (a, d) => spots.push({ x: r.pos.x + Math.cos(a) * d, z: r.pos.z + Math.sin(a) * d })
-  if (speed > 1) { add(a0, 50); add(a0, 100) }
+  // Someone who was running is most likely still running the same way, and
+  // gains on us while we search: go well past where we lost them first.
+  if (speed > 1) for (const d of [50, 100, 160, 230]) add(a0, d)
   for (const d of [70, 140]) for (const k of [1, -1, 2, -2, 3, -3, 4]) add(a0 + k * Math.PI / 4, d)
   return spots
 }
@@ -179,7 +181,7 @@ function searchSpots(r) {
 // Close in on an entity until `until()` says so. `ref` = { key, get() }, where
 // get() returns the entity while we can see it. Throws when it stays lost for
 // `searchMs`. With no `until` it keeps following for as long as the task runs.
-export async function pursue(bot, task, ref, { range = 2, until = null, searchMs = 180000 } = {}, stats, log) {
+export async function pursue(bot, task, ref, { range = 2, until = null, searchMs = 300000 } = {}, stats, log) {
   const pf = bot.pathfinder
   const tracker = bot.tracker
   const prevMovements = pf.movements

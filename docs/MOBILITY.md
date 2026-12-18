@@ -213,6 +213,30 @@ spread. So the solver aims the hit point half a step past the target:
 whichever tick it lands in, the thrower ends up within half a step of the
 target. Arcs above 45 degrees are not used.
 
+## Tracking players
+
+Code: `src/lib/mobility/track.js`. Actions: `track` (where everyone is or was
+last seen), `follow` (keep up with a player) and `fight` (chase and fight).
+
+The server sends a player's position only within its view distance, so the bot
+cannot see anyone further away. It remembers the last place, speed and
+footprints of every player it has seen. To close in, it takes the first of
+these that works:
+
+1. **Run straight** when the ground in between can be walked: steps of one
+   block up, drops of up to three, swimming at the surface. This needs no path
+   search, so there are no pauses.
+2. **Run along the target's footprints**, cutting corners. Where it walked, we
+   can walk.
+3. **Find a path** to where the target is heading. The path is renewed only
+   when the target has really moved.
+4. **Use `travel`** when the target is far away, or when the bot has not got
+   closer for a few seconds.
+5. **Search** when the target is out of sight: first the last spot, then on in
+   the direction it was going, then rings of 70 and 140 blocks around that.
+
+Run the tests with `node test/tracking.js` (`SPOT=x,z` picks the place).
+
 ## Results
 
 Final full run of `node test/mobility.js` (2026-12-17, after the last code

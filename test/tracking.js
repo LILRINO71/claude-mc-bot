@@ -121,7 +121,7 @@ try {
     await act(bot, 'follow', { player: PREY })
     const t1 = Date.now()
     let foundAfter = null
-    while (Date.now() - t1 < 240000) {
+    while (Date.now() - t1 < 320000) {
       if (foundAfter === null && (await act(bot, 'track')).find((p) => p.name === PREY).visible) foundAfter = Math.round((Date.now() - t1) / 1000)
       if ((await gap()) < 4) break
       if (!(await bot.state()).task) break

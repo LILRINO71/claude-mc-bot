@@ -59,7 +59,7 @@ this session.
 | Raise early | A raised shield blocks only after 5 ticks, and only from the front. | `raiseShield()` with `activateItem(true)`. `shieldReady()` means raised for at least 5 ticks. | Vanilla |
 | Play by client rules | A vanilla client moves at 20% speed with the item raised, cannot sprint, and cannot swing. The server does not check this. Prismarine-physics does not slow us down. | While blocking, the reflex sends movement only 1 tick in 5 and no sprint. It lowers the shield on the same tick it swings. | Inferred. This keeps the bot legit. |
 | Block arrows | A skeleton draws for 20 ticks, fires, then waits about 40 ticks. The arrow flies about 1.5 blocks per tick. | The reflex raises the shield after 8 ticks of draw. A mob first seen mid-draw counts as 8 ticks in. After release, the shield stays up for distance / 1.5 + 2 ticks. The reflex never swings while a draw is under way. | Measured with a probe: `living_entity_flags` bit 0 is on for 20 ticks, then off for about 40. A held shield blocked 7.0 HP of arrows, and the bot took 0 damage. |
-| Shield counter (PvP) | An enemy sword recharges about 12 ticks after its swing. Its shield is down from just before its swing until about 8 ticks after. | While we recharge, the shield goes up 4 ticks after the enemy swings. When we are charged and its swing is due (4 to 18 ticks after its last one), we hold the shield up to 8 more ticks, take the hit on the shield, and hit back in its open window. | Measured. Against the baseline, damage we blocked went from 0 to between 0 and 24 HP per round. Each 6 HP is one sword hit, counted before armor. |
+| Shield counter (PvP) | An enemy sword recharges about 12 ticks after its swing. Its shield is down from just before its swing until about 8 ticks after. | Our shield goes up 4 ticks after the enemy swings and stays up, also when our own sword is ready. The bot keeps the last five gaps between the enemy's swings, waits up to 5 ticks past the middle one for the next swing, and hits back when that swing has landed on the shield. On first contact it gives the enemy 10 ticks to swing first. | Measured, see below |
 | Never hit a working shield | A blocked hit does nothing and starts no immunity. | `targetBlocking()` reads the target's off-hand-use flag. It counts the shield as blocking after it has been up for 4 ticks or more and we are in front of it. | Measured. In every duel with the new code, the opponent blocked 0 HP. With the old code, it blocked 12 to 54 HP per round. |
 | Axe the shield | An axe hit on a raised shield disables it for 5 s. 1.21.11 sends no "shield disabled" status 30. It puts the item on cooldown instead. | If an axe is in the hotbar: switch to it, hit, and switch back in the same tick (see Stun). The reflex detects the disable from the enemy shield dropping within 4 ticks of the axe hit. It detects its own disabled shield from the `set_cooldown` packet. | Measured. `axe_vs_shield` killed a bot holding its shield up permanently: 1 blocked hit, then sword hits. |
 | Break shield stalemates | Two bots that each wait for the other's shield would wait forever. | After 20 to 40 ticks of waiting, the reflex lowers its own shield for 15 ticks as bait. | Measured. Mirror rounds now end in about 10 s instead of 60 s timeouts. |
@@ -153,7 +153,7 @@ changed after it went in. "After" is the last unedited full run
 | Mixed pack (zombie, skeleton, creeper, spider) | 4 killed, 22.9 HP lost, creeper exploded | 4 killed, 8 HP lost, 0 blast hits. Over 19 pack runs on the restarted server: no creeper ever exploded; HP lost 0 to 15 (arrows and zombie hits). |
 | Axe against a raised shield | 0 damage dealt, 186 HP blocked, failed | 3/3 killed in 4.75 s on average; shield down 0.99 s after the order |
 | Golden apple at 8 HP, zombie near | Not eaten | Eaten, 8 to 20 HP, zombie killed |
-| Duel against mineflayer-pvp, 10 rounds | 0/10 won. It blocked 12 to 54 HP of our damage per round. | 10/10 won, 10.1 HP left on average, 8.1 s per round. Longest hit chain 1.7 on average (best 3); the opponent's 1.8. |
+| Duel against mineflayer-pvp, 10 rounds (older code, see "Shield timing") | 0/10 won. It blocked 12 to 54 HP of our damage per round. | 10/10 won, 10.1 HP left on average, 8.1 s per round. Longest hit chain 1.7 on average (best 3); the opponent's 1.8. |
 | Mirror, CombatBot against CombatBot2, 4 rounds | 2-2, about 13 s, winner had about 2 HP left | 4-0, 7.5 s, every win at 20 HP. Earlier runs: 2-2, 1-3, 1-3, 0-4 and 1-3, so it swings either way. |
 
 Crit check: the server sends crit particles (`entityCriticalEffect`) for a
@@ -181,7 +181,28 @@ The "old" stun numbers already include the approach fix (no shield crawl
 against a target that never swings). Before that fix, the shield went down
 after 4.4 s and the kill took 8.5 s.
 
+### Shield timing, 2026-12-18
+
+Two faults let hits through. Each wear point on the sword or shield fires
+mineflayer's `heldItemChanged`, and `cooldown.js` took that for an item swap, so
+our charge started over after every blocked hit. The shield also went down one
+tick before our sword was ready. It needs 5 ticks to work again, and in almost
+every hit we took it had been up for less than that.
+
+| Test | Before | After |
+|---|---|---|
+| Duel against mineflayer-pvp (sword and shield) | 9 of 10 won in one run and 4 of 5 in another, 12 to 34 HP taken per round | 28 of 28 won over three runs, 0 to 6 HP taken per round |
+| Same opponent with an axe, which disables the shield | Not tested | 15 of 26 won over three runs, 16 to 36 HP taken per round |
+| This version against the version of 2026-12-17 (`OLD_DIR=... ONLY=duel_mirror`) | | 8 of 8 won |
+| This version against itself, 4 rounds | | 1-3, so an even fight |
+
+Two ideas against the axe did not help. Never waiting for its swing won 0 of 8.
+Hitting early when its next swing was at least 7 ticks away won 16 of 30.
+
 ## Known weaknesses
+
+- An axe user is the hardest opponent so far, close to an even fight. Most wins
+  end with 1 to 6 HP left.
 
 - Combo locking barely helps against mineflayer-pvp. That bot swings on a timer
   from 3.5 blocks out, whatever knockback it took, so it hits back during
