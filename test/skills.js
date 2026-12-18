@@ -101,6 +101,7 @@ async function freshSpot(x, z, retry = false) {
   await cmd(`gamemode survival ${NAME}`)
   await cmd(`clear ${NAME}`)
   await cmd(`effect clear ${NAME}`)
+  await cmd('time set day') // at night it runs from mobs before the test starts
   await cmd(`forceload add ${x} ${z}`)
   await cmd(`tp ${NAME} ${x} 200 ${z}`)
   await sleep(500)

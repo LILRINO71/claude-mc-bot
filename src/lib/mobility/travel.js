@@ -40,6 +40,7 @@ export async function travel(bot, task, args, stats, log) {
   const trail = [] // [time, pos] samples for stuck detection
   let lastStuckAt = 0
   let fightSince = null
+  let heldSince = null
   let fleeUntil = 0
   let savedAutoDefend = true
   let died = false
@@ -123,7 +124,12 @@ export async function travel(bot, task, args, stats, log) {
       if (fleeUntil && Date.now() > fleeUntil) { combat.autoDefend = savedAutoDefend; fleeUntil = 0 }
       // A survival reflex (lava, water, a wall...) or the combat reflex owns the
       // controls: let it work, then plan again from wherever we end up.
-      if (bot.hazard || combat?.target) {
+      if (!(bot.hazard || combat?.target)) heldSince = null
+      else heldSince ??= Date.now()
+      if (heldSince && Date.now() - heldSince > 20000) { // neither should take that long
+        log('mobility', `travel: held up by ${bot.hazard ?? combat.target?.name} at ${bot.entity.position.floored()}, going on`)
+        heldSince = null
+      } else if (heldSince) {
         if (goal) { pf.setGoal(null); goal = null }
         trail.length = 0
         await sleep(150)

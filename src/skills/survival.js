@@ -75,6 +75,7 @@ export async function install(bot, log) {
       bot.handBusy = false
       S.busy = false
       stopWatch()
+      if (!t.aborted && S.task === t) bot.pathfinder.setGoal(null) // done means standing still
       // our digging, no-parkour movements must not leak into other skills
       if (prevMoves && S.task === t) bot.pathfinder.setMovements(prevMoves)
       bot.pathfinder.thinkTimeout = prevThink

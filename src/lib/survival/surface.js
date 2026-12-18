@@ -41,6 +41,7 @@ function chunkMap(bot, col) {
   const cls = classTable(bot)
   const y = new Int16Array(256)
   const kind = new Uint8Array(256)
+  const leafy = new Uint8Array(256) // leaves where our feet or head would be
   const minY = col.minY ?? -64
   let top = col.sections.length - 1
   while (top > 0 && !(col.sections[top]?.solidBlockCount > 0)) top--
@@ -50,17 +51,20 @@ function chunkMap(bot, col) {
     for (p.x = 0; p.x < 16; p.x++) {
       const i = p.z * 16 + p.x
       let trunk = false
+      let leaf = Infinity
       for (p.y = y0; p.y > minY; p.y--) {
         const c = cls[col.getBlockStateId(p)]
+        if (c === LEAVES) leaf = p.y
         if (c === PASS || c === LEAVES) continue
         if (c === TRUNK) { trunk = true; continue }
         y[i] = p.y + 1
         kind[i] = trunk ? TRUNK : c
+        leafy[i] = leaf <= p.y + 2 ? 1 : 0
         break
       }
     }
   }
-  return { y, kind, at: Date.now() }
+  return { y, kind, leafy, at: Date.now() }
 }
 
 // { get(x, z) -> index or -1, y[], kind[] } over every loaded chunk near us.
@@ -88,7 +92,7 @@ async function surfaceMap(S, radius = 112) {
     const m = S.surface.get(`${x >> 4},${z >> 4}`)
     if (!m) return null
     const i = (z & 15) * 16 + (x & 15)
-    return { y: m.y[i], kind: m.kind[i] }
+    return { y: m.y[i], kind: m.kind[i], leafy: m.leafy[i] }
   }
 }
 
@@ -182,6 +186,7 @@ export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}
       else if (dy > 1) { if (dy > 4) continue; k += 9 * (dy - 1) } // has to dig or build its way up
       else if (dy < -3) { if (d.kind === WATER) k += 1; else if (dy < -8) continue; else k += 4 * -dy }
       else if (dy) k += 0.4
+      if (d.leafy) k += c.kind === WATER ? 25 : 4 // has to be cut away first
       if (S.blocked?.has(`${nx >> 2},${nz >> 2}`)) k += 30 // a piece through here failed before
       if (threats.length) k += risk(nx, d.y, nz)
       if (g + k < cost[j]) { cost[j] = g + k; from[j] = i; heap.push(g + k, j) }
@@ -201,8 +206,9 @@ export const wet = (bot) => bot.entity.isInWater || isWater(bot.blockAt(bot.enti
 
 // Swim along the water part of a path by hand: head up, straight at a point a
 // few blocks ahead. The block pathfinder dives, and then the drowning reflex
-// keeps stopping it. Ends on dry ground, or after `cells` is used up.
-async function swim(S, cells) {
+// keeps stopping it. Ends on dry ground, or after `cells` is used up. `careful`:
+// returns 'mobs' when mobs have come into the way.
+async function swim(S, cells, careful = false) {
   const bot = S.bot
   const combat = bot.reflex?.combat
   const was = combat?.enabled
@@ -211,10 +217,15 @@ async function swim(S, cells) {
   let i = 0
   let best = Infinity
   let bestAt = Date.now()
+  let lookAt = 0
   try {
     const last = cells[cells.length - 1]
     for (;;) {
       check(S)
+      if (careful && Date.now() > lookAt) {
+        lookAt = Date.now() + 500
+        if (inTheWay(bot, cells, i)) return 'mobs'
+      }
       const p = bot.entity.position
       // furthest point of the next few that we are already close to
       for (let k = Math.min(cells.length - 1, i + 8); k >= i; k--) {
@@ -225,7 +236,7 @@ async function swim(S, cells) {
       const t = cells[Math.min(cells.length - 1, i + 2)]
       const d = Math.hypot(t.x + 0.5 - p.x, t.z + 0.5 - p.z)
       if (d < best - 0.3) { best = d; bestAt = Date.now() }
-      if (Date.now() - bestAt > 4000) return false
+      if (Date.now() - bestAt > 2500) return false
       await bot.lookAt(new Vec3(t.x + 0.5, p.y + 1.62, t.z + 0.5), true)
       bot.setControlState('forward', true)
       bot.setControlState('jump', true)
@@ -273,12 +284,17 @@ export async function followSurface(S, path, careful = false) {
     if (wet(bot) || path[i + 1].water) {
       let e = i + 1
       while (e < path.length - 1 && path[e].water) e++
-      ok = await swim(S, path.slice(i + 1, Math.min(path.length, e + 2)))
+      ok = await swim(S, path.slice(i + 1, Math.min(path.length, e + 2)), careful)
+      if (ok === 'mobs') return 'mobs'
       // too high to climb out: dig the top of the bank away
       const bank = path[Math.min(path.length - 1, e)]
       if (!ok && !bank.water && Math.hypot(bank.x + 0.5 - bot.entity.position.x, bank.z + 0.5 - bot.entity.position.z) < 2.5) {
         const line = Math.min(bank.y - 1, path[Math.max(0, e - 1)].y) // feet level at the water line
         try {
+          for (let y = bank.y + 1; y >= bank.y; y--) { // leaves over the bank hold us back too
+            const over = new Vec3(bank.x, y, bank.z)
+            if (bot.blockAt(over)?.name.endsWith('_leaves')) await digAt(S, over, { reach: true })
+          }
           for (let y = bank.y - 1; y >= line; y--) await digAt(S, new Vec3(bank.x, y, bank.z), { reach: true })
           ok = await swim(S, [{ ...bank, y: line }])
         } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `bank at ${bank.x} ${bank.y} ${bank.z}: ${err.message}`) }

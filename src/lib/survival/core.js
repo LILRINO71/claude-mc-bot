@@ -274,7 +274,7 @@ let found = { at: 0 }
 export function dangers(bot) {
   if (found.bot === bot && Date.now() - found.at < 250) return found.out // asked once per map column
   const out = bears(bot, 128).map((e) => ({ ...xyz(e), r: 16, bear: true }))
-  for (const e of hostiles(bot, 128)) out.push({ ...xyz(e), r: RANGED.test(e.name) ? 16 : 9 })
+  for (const e of hostiles(bot, 128)) out.push({ ...xyz(e), r: e.equipment?.[0]?.name === 'trident' ? 24 : RANGED.test(e.name) ? 16 : 9 }) // a trident does 8 damage from 10 blocks away
   found = { bot, at: Date.now(), out }
   return out
 }
