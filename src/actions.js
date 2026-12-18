@@ -15,8 +15,6 @@ export class Actions {
     this.registry = {
       state: { desc: 'Full status: health, food, position, inventory, nearby entities, current task.', run: () => this.state() },
       say: { desc: 'Send a chat message. args: {text}', run: (a) => { this.bot.chat(String(a.text).slice(0, 256)); return 'sent' } },
-      goto: { desc: 'Walk to a position. args: {x, y?, z, range?}', run: (a) => this.goto(a) },
-      follow: { desc: 'Follow a player. args: {player, range?}', run: (a) => this.follow(a) },
       fight: { desc: 'Attack an entity until it dies. args: {target} = player name, mob type, or "nearest_hostile"', run: (a) => this.fight(a) },
       defend: { desc: 'Turn auto-defend on/off (attack hostiles within reach). args: {on}', run: (a) => { this.bot.reflex.combat.autoDefend = !!a.on; return `autoDefend=${!!a.on}` } },
       collect: { desc: 'Mine/collect blocks. args: {block, count?}', run: (a) => this.collect(a) },
@@ -89,21 +87,6 @@ export class Actions {
     this.bot.reflex?.combat.stop()
     try { this.bot.collectBlock?.cancelTask?.() } catch {}
     return 'stopped'
-  }
-
-  goto({ x, y, z, range = 1 }) {
-    const goal = y === undefined ? new goals.GoalNearXZ(+x, +z, range) : new goals.GoalNear(+x, +y, +z, range)
-    return this.startTask(`goto ${x} ${y ?? '~'} ${z}`, () => this.bot.pathfinder.goto(goal))
-  }
-
-  follow({ player, range = 2 }) {
-    const p = this.bot.players[player]?.entity
-    if (!p) throw new Error(`can't see player ${player}`)
-    this.stop(true)
-    this.task = { name: `follow ${player}`, aborted: false }
-    this.bot.pathfinder.setGoal(new goals.GoalFollow(p, range), true)
-    this.log('task', `start: follow ${player}`)
-    return `following ${player}`
   }
 
   findTarget(target) {

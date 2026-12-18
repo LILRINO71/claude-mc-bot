@@ -7,7 +7,8 @@
 //        ONLY=clutch node test/mobility.js (scenarios whose name starts with it)
 //        VERBOSE=1 shows the bot's own log lines.
 
-import { cmd, closeRcon, startBot, sleep, buildArena, resetPlayer } from './lib.js'
+import mineflayer from 'mineflayer'
+import { cmd, closeRcon, startBot, sleep, buildArena, resetPlayer, SERVER } from './lib.js'
 
 const NAME = 'MobilityBot'
 const report = {}
@@ -309,6 +310,90 @@ try {
     const y1 = (await pos()).y
     await cmd(`fill ${a.x - 1} ${a.y} ${a.z - 1} ${a.x + 1} ${a.y + 6} ${a.z + 1} minecraft:air`)
     return { pass: y1 - y0 >= 2.9, climbed: +(y1 - y0).toFixed(2) }
+  })
+
+  // ---- follow a player: walking, out of a pit, flying; then goto right after ----
+  await scenario('follow', async () => {
+    const x = 3700
+    const z = -1050
+    await resetPlayer(NAME, { x, y: 200, z })
+    await cmd(`spreadplayers ${x} ${z} 0 1 false ${NAME}`)
+    for (const g of ['dirt 64', 'iron_pickaxe', 'iron_shovel', 'iron_sword', 'cooked_beef 16']) await cmd(`give ${NAME} minecraft:${g}`)
+    const leader = mineflayer.createBot({ host: SERVER.host, port: SERVER.port, username: 'FollowLead', version: '1.21.11' })
+    const out = {}
+    try {
+      await new Promise((res, rej) => { leader.once('spawn', res); leader.once('error', rej) })
+      const flat = async () => { const p = await pos(); const l = leader.entity.position; return Math.hypot(p.x - l.x, p.z - l.z) }
+      const within = async (d, ms) => {
+        const t0 = Date.now()
+        while (Date.now() - t0 < ms) { if (await flat() <= d) return +((Date.now() - t0) / 1000).toFixed(1); await sleep(300) }
+        return null
+      }
+      await cmd(`gamemode creative FollowLead`) // so mobs leave it alone
+      await cmd(`tp FollowLead ${NAME}`)
+      await sleep(3000)
+
+      // 1) it walks and jumps away for 20 s
+      await act('follow', { player: 'FollowLead' })
+      leader.setControlState('forward', true)
+      leader.setControlState('jump', true)
+      let l0 = leader.entity.position.clone()
+      for (let i = 0; i < 4; i++) { // turn until nothing blocks the way
+        await sleep(2500)
+        if (leader.entity.position.distanceTo(l0) > 6) break
+        await leader.look(leader.entity.yaw + Math.PI / 2, 0, true)
+        l0 = leader.entity.position.clone()
+      }
+      await sleep(17500)
+      out.walk = { gapWhileWalking: +(await flat()).toFixed(1), walked: +leader.entity.position.distanceTo(l0).toFixed(1) }
+      leader.clearControlStates()
+      out.walk.reached = await within(4, 15000)
+
+      // 2) the bot sits at the bottom of a shaft 5 deep, 25 blocks away
+      await act('stop')
+      const [px, pz] = [Math.floor(leader.entity.position.x) - 25, Math.floor(leader.entity.position.z)]
+      await cmd(`spreadplayers ${px} ${pz} 0 1 false ${NAME}`)
+      await sleep(1500)
+      const top = await pos()
+      const [tx, ty, tz] = [top.x, top.y, top.z].map(Math.floor)
+      await cmd(`fill ${tx} ${ty - 5} ${tz} ${tx} ${ty - 1} ${tz} minecraft:air`)
+      await cmd(`tp ${NAME} ${tx + 0.5} ${ty - 5} ${tz + 0.5}`)
+      await sleep(1500)
+      out.pit = { depth: +(top.y - (await pos()).y).toFixed(1), from: +(await flat()).toFixed(1) }
+      await act('follow', { player: 'FollowLead' })
+      out.pit.reached = await within(4, 60000)
+
+      // 3) it hovers 15 blocks up, 20 blocks away
+      const l = leader.entity.position
+      leader.creative.startFlying()
+      await cmd(`tp FollowLead ${l.x + 20} ${l.y + 15} ${l.z}`)
+      await sleep(1000)
+      out.fly = { from: +(await flat()).toFixed(1), reached: await within(5, 45000) }
+
+      // 4) a new order replaces follow at once
+      const q = await pos()
+      const goal = { x: Math.floor(q.x) - 15, z: Math.floor(q.z) }
+      await act('goto', goal)
+      const t0 = Date.now()
+      while ((await bot.state()).task && Date.now() - t0 < 40000) await sleep(300)
+      const e = await pos()
+      out.goto = { off: +Math.hypot(e.x - goal.x, e.z - goal.z).toFixed(1), secs: +((Date.now() - t0) / 1000).toFixed(1) }
+
+      // 5) a place it cannot reach: the task has to end by itself
+      await cmd(`clear ${NAME}`)
+      await act('goto', { x: goal.x, y: Math.floor(e.y) + 40, z: goal.z })
+      const t1 = Date.now()
+      while ((await bot.state()).task && Date.now() - t1 < 200000) await sleep(1000)
+      out.unreachable = { ended: !(await bot.state()).task, secs: +((Date.now() - t1) / 1000).toFixed(0) }
+      return {
+        pass: out.walk.walked > 20 && out.walk.reached !== null && out.pit.depth > 1.5 && out.pit.reached !== null
+          && out.fly.reached !== null && out.goto.off <= 2.5 && out.unreachable.ended,
+        ...out,
+      }
+    } finally {
+      await act('stop').catch(() => {})
+      leader.quit()
+    }
   })
 
   // ---- escape by digging in: dig 3 down into a dirt block and seal above ----

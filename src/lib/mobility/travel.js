@@ -17,6 +17,7 @@ const { goals } = pathfinderPkg
 const SEGMENT = 64
 const PLAN_AHEAD = 14
 const STUCK_MS = 3000
+const GIVE_UP = 5
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Mobs that hurt us from a distance; chasing them on foot rarely pays.
 const RANGED = new Set(['pillager', 'skeleton', 'stray', 'bogged', 'blaze', 'witch', 'ghast', 'drowned', 'evoker', 'shulker', 'breeze', 'parched'])
@@ -47,6 +48,7 @@ export async function travel(bot, task, args, stats, log) {
   let lastBusyAt = 0
   let bestFinal = Infinity
   let bestFinalAt = Date.now()
+  let noGain = 0 // 25 s stretches in a row without getting closer
 
   let plannedAt = Date.now()
   const onPath = (r) => {
@@ -62,7 +64,10 @@ export async function travel(bot, task, args, stats, log) {
   bot.on('physicsTick', sprintJump)
 
   const distFinal = () => Math.hypot(tx - bot.entity.position.x, tz - bot.entity.position.z)
-  const arrived = () => distFinal() <= range && (ty === undefined || Math.abs(bot.entity.position.y - ty) <= 2)
+  // Count in whole blocks too, as the pathfinder's goals do; otherwise it stops
+  // where it thinks it has arrived and we send it there again.
+  const blocksOff = () => Math.hypot(Math.floor(tx) - Math.floor(bot.entity.position.x), Math.floor(tz) - Math.floor(bot.entity.position.z))
+  const arrived = () => Math.min(distFinal(), blocksOff()) <= range && (ty === undefined || Math.abs(bot.entity.position.y - ty) <= 2)
 
   function nextWaypoint() {
     const p = bot.entity.position
@@ -153,9 +158,10 @@ export async function travel(bot, task, args, stats, log) {
       // Long-term: 25 s without getting closer to the target means the plan
       // loops; try a side waypoint.
       const df = distFinal()
-      if (df < bestFinal - 2) { bestFinal = df; bestFinalAt = now; stuckLevel = 0 } else if (now - bestFinalAt > 25000) {
+      if (df < bestFinal - 2) { bestFinal = df; bestFinalAt = now; stuckLevel = 0; noGain = 0 } else if (now - bestFinalAt > 25000) {
         bestFinalAt = now
         stats.stuckEvents++
+        if (++noGain >= GIVE_UP) throw new Error(`cannot get closer than ${bestFinal.toFixed(0)} blocks`)
         sideTurn = (Math.random() < 0.5 ? 1 : -1) * Math.PI / 3
         plan('no progress')
       }
@@ -168,10 +174,69 @@ export async function travel(bot, task, args, stats, log) {
     bot.removeListener('path_update', onPath)
     bot.removeListener('path_reset', onReset)
     bot.removeListener('physicsTick', sprintJump)
-    pf.setGoal(null)
-    if (prevMovements) pf.setMovements(prevMovements)
-    bot.clearControlStates()
+    // Stopped because another task took over: the pathfinder is that task's now.
+    if (!(task.aborted && bot.actions?.task)) {
+      pf.setGoal(null)
+      if (prevMovements) pf.setMovements(prevMovements)
+      bot.clearControlStates()
+    }
   }
+}
+
+// Stay near a player until stopped. Close by, a live pathfinder goal keeps the
+// walk smooth; far away, or when that stops closing the gap, travel() takes
+// over because it can get itself unstuck.
+export async function follow(bot, task, { player, range = 2 }, stats, log) {
+  range = Number(range)
+  const pf = bot.pathfinder
+  const prevMovements = pf.movements
+  const spot = () => {
+    const e = bot.players[player]?.entity
+    return e ? groundBelow(bot, e.position) : null
+  }
+  let to = spot()
+  let live = null // entity the live goal follows
+  let anchor = bot.entity.position.clone() // 4 s within 4 blocks of it = stalled
+  let anchorAt = Date.now()
+  const moved = () => { anchor = bot.entity.position.clone(); anchorAt = Date.now() }
+  try {
+    while (!task.aborted) {
+      to = spot() ?? to // out of view: go to where we last saw them
+      const d = to.distanceTo(bot.entity.position)
+      const e = bot.players[player]?.entity
+      if (anchor.distanceTo(bot.entity.position) > 4) moved()
+      if (bot.hazard || bot.reflex?.combat?.target || d <= range + 0.5) {
+        if (live) { pf.setGoal(null); live = null }
+        moved()
+      } else if (e && d < 32 && Date.now() - anchorAt < 4000) {
+        if (live !== e) { pf.setMovements(makeMovements(bot)); pf.setGoal(new goals.GoalFollow(e, range), true); live = e }
+      } else if (e || d > range + 2) {
+        live = null
+        const dest = to
+        const leg = { get aborted() { return task.aborted || (spot() ?? dest).distanceTo(dest) > 6 } }
+        try { await travel(bot, leg, { x: dest.x, y: dest.y, z: dest.z, range }, stats, log) } catch (err) {
+          log('mobility', `follow ${player}: ${err.message}`)
+          await sleep(2000)
+        }
+        moved()
+      }
+      await sleep(200)
+    }
+  } finally {
+    if (!(task.aborted && bot.actions?.task)) {
+      pf.setGoal(null)
+      if (prevMovements) pf.setMovements(prevMovements)
+    }
+  }
+}
+
+// Where someone in the air (jumping, or flying in creative) could be joined.
+function groundBelow(bot, pos) {
+  for (let y = 0; y < 48; y++) {
+    const b = bot.blockAt(pos.offset(0, -y - 0.2, 0))
+    if (b && (b.boundingBox === 'block' || b.name === 'water')) return new Vec3(pos.x, b.position.y + 1, pos.z)
+  }
+  return pos.clone()
 }
 
 // Recovery steps, worst case last.

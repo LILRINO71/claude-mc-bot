@@ -1,12 +1,14 @@
 // Mobility skill: Baritone-inspired travel and moves. See docs/MOBILITY.md.
 //   travel  {x, z, y?, range?}  long trips in 64-block segments, stuck recovery
+//   goto    {x, y?, z, range?}  the same, stopping closer to the spot
+//   follow  {player, range?}    stay near a player
 //   bridge  {direction, length} sneak-bridge (direction: north/south/east/west)
 //   pillar  {height}            jump-place straight up
 //   escape  {mode?}             pillar up 3, or dig in 3 and seal (night + mobs)
 //   pearl   {x, y, z}           throw an ender pearl to land on a spot
 //   mobility_stats              counters for the above and the safety reflexes
 
-import { travel } from '../lib/mobility/travel.js'
+import { travel, follow } from '../lib/mobility/travel.js'
 import { bridge, pillar, escape, pearl } from '../lib/mobility/moves.js'
 
 export function install(bot, log) {
@@ -15,6 +17,12 @@ export function install(bot, log) {
   const A = bot.actions
   A.register('travel', 'Travel to a far spot in 64-block segments with stuck recovery, sprint-jumping, lava/water-edge avoidance. args: {x, z, y?, range?}',
     (a) => A.startTask(`travel ${a.x} ${a.y ?? '~'} ${a.z}`, (task) => travel(bot, task, a, stats, log)))
+  A.register('goto', 'Walk to a position. args: {x, y?, z, range?}',
+    (a) => A.startTask(`goto ${a.x} ${a.y ?? '~'} ${a.z}`, (task) => travel(bot, task, { ...a, range: a.range ?? 1 }, stats, log)))
+  A.register('follow', 'Follow a player until told to stop. args: {player, range?}', (a) => {
+    if (!bot.players[a.player]?.entity) throw new Error(`can't see player ${a.player}`)
+    return A.startTask(`follow ${a.player}`, (task) => follow(bot, task, a, stats, log))
+  })
   A.register('bridge', 'Sneak-bridge over a gap placing cheap blocks. args: {direction: north|south|east|west, length}',
     (a) => A.startTask(`bridge ${a.direction} ${a.length}`, (task) => bridge(bot, task, a, stats, log)))
   A.register('pillar', 'Jump-place straight up. args: {height}',

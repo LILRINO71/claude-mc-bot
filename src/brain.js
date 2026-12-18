@@ -19,6 +19,7 @@ const MAX_PER_HOUR = Number(args['max-per-hour'] ?? 90)
 let goal = args.goal ?? 'Survive, get full iron gear, then diamond gear. Help any player who asks.'
 let notes = [] // short memory the brain writes for itself
 const recentCalls = []
+const did = [] // what we said and did lately, so we do not repeat ourselves
 
 const SCHEMA = {
   type: 'object',
@@ -38,7 +39,7 @@ const SCHEMA = {
 const SYSTEM = `You are the strategic brain of a Minecraft Java 1.21.11 bot playing survival like a top player.
 Fast reflexes (combat swings, crits, shield, eating, totem, water-bucket clutch, lava/drowning escape) already run every game tick without you. You choose the next high-level action(s).
 Rules: think like a speedrunner and a careful survivor. Start at most ONE long task per reply (goto, collect, fight, craft, progress...): you are called again the moment it finishes or fails, so never queue later steps and never claim a result before you see it in the events. Never repeat an action that just failed the same way; change approach (move elsewhere, get a missing item first).
-At night with no armor, take shelter or sleep. Obey players' chat requests when reasonable.
+At night with no armor, take shelter or sleep. Obey players' chat requests when reasonable. Answer each chat message once: if you already replied to it, do not reply again.
 Reply ONLY with the JSON object required by the schema.`
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -89,6 +90,7 @@ async function think(reason, events) {
     `GOAL: ${goal}`,
     `WHY YOU ARE THINKING NOW: ${reason}`,
     `YOUR NOTES: ${notes.length ? notes.join(' | ') : '(none)'}`,
+    `WHAT YOU ALREADY SAID AND DID (oldest first): ${did.length ? did.join('\n') : '(nothing yet)'}`,
     `STATE: ${JSON.stringify(state)}`,
     `RECENT EVENTS: ${events.slice(-25).map((e) => `${e.kind}: ${e.text}`).join('\n')}`,
     `AVAILABLE ACTIONS (name: description): ${JSON.stringify(actions)}`,
@@ -97,10 +99,12 @@ async function think(reason, events) {
   const plan = await askClaude(prompt)
   console.error(`brain (${((Date.now() - t0) / 1000).toFixed(1)}s): ${plan.thought}`)
   if (Array.isArray(plan.notes)) notes = plan.notes.slice(0, 8)
-  if (plan.say) await api('/act', { action: 'say', args: { text: plan.say } })
+  const note = (text) => { did.push(`${new Date().toISOString().slice(11, 19)} (${reason}) ${text}`.slice(0, 300)); if (did.length > 12) did.shift() }
+  if (plan.say) { await api('/act', { action: 'say', args: { text: plan.say } }); note(`said: ${plan.say}`) }
   for (const a of plan.actions ?? []) {
     const r = await api('/act', { action: a.action, args: a.args ?? {} })
     console.error(`  ${a.action} ${JSON.stringify(a.args ?? {})} -> ${JSON.stringify(r).slice(0, 200)}`)
+    note(`${a.action} ${JSON.stringify(a.args ?? {})} -> ${r.ok ? 'ok' : `failed: ${r.error}`}`)
     if (!r.ok) break
     // A long task started: anything after it would cancel it. Wait for its event.
     if (typeof r.result === 'string' && r.result.startsWith('started')) break
@@ -109,7 +113,8 @@ async function think(reason, events) {
 
 async function main() {
   while (!(await api('/health').catch(() => ({}))).connected) await sleep(1000)
-  let since = 0
+  // Skip events from before we started, or we answer old chat.
+  let since = (await api('/events?since=0')).at(-1)?.seq ?? 0
   let history = []
   let idleSince = Date.now()
   let lastThink = 0
