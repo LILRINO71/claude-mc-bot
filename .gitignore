@@ -4,3 +4,5 @@ test-server/
 .env
 
 *.log.*
+mcp-test.json
+brainbot.log
