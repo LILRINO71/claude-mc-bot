@@ -167,8 +167,13 @@ function runAt(bot, to, line, far) {
 
 // Spots to look at once the trail is cold: ahead, then rings around the spot.
 function searchSpots(r) {
+  // The way they went over their last 30 footprints. The speed at the moment we
+  // lost them points sideways when they were just going around a tree.
+  const back = r.steps.at(-30) ?? r.steps[0] ?? r.pos
+  const went = { x: r.pos.x - back.x, z: r.pos.z - back.z }
+  const dir = Math.hypot(went.x, went.z) > 10 ? went : r.vel
   const speed = Math.hypot(r.vel.x, r.vel.z)
-  const a0 = speed > 1 ? Math.atan2(r.vel.z, r.vel.x) : 0
+  const a0 = Math.hypot(dir.x, dir.z) > 1 ? Math.atan2(dir.z, dir.x) : 0
   const spots = []
   const add = (a, d) => spots.push({ x: r.pos.x + Math.cos(a) * d, z: r.pos.z + Math.sin(a) * d })
   // Someone who was running is most likely still running the same way, and
