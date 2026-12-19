@@ -574,9 +574,9 @@ export class SurvivalReflex {
     // cave with a low roof, swimming up is all it takes.
     const first = up.find((b) => b && b.name !== 'water' && b.name !== 'bubble_column')
     const blocked = first?.boundingBox === 'block'
+    const way = this.wayToAir()
+    if (way) { this.swimTo(way); return 'drowning' }
     if (blocked) {
-      const way = this.wayToAir()
-      if (way) { this.swimTo(way); return 'drowning' }
       // Shut in: dig up. That is five times faster standing than floating, so
       // sink to the floor first when we can reach the lid from there.
       const lid = first

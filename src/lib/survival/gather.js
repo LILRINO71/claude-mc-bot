@@ -258,9 +258,13 @@ async function leaveWater(S) {
     bot.setControlState('forward', true)
     const end = Date.now() + 4000 + p.distanceTo(bot.entity.position) * 900
     bot.swimming = true // the drowning reflex waits until the air gets low
+    let from = bot.entity.position.clone()
+    let at = Date.now()
     try {
       while (Date.now() < end && (inWater(bot) || !bot.entity.onGround)) {
         check(S)
+        if (from.distanceTo(bot.entity.position) > 0.5) { from = bot.entity.position.clone(); at = Date.now() }
+        if (Date.now() - at > 1500) break // against a wall: try the next place
         if (bot.hazard) { await sleep(50); continue } // it is steering now
         bot.setControlState('jump', true)
         bot.setControlState('forward', true)

@@ -88,7 +88,11 @@ try {
 
   // It runs 200 blocks over whatever is there, at our own speed.
   await scenario('keep_up', async () => {
-    await place(3, 'creative')
+    // Survival for both: in creative the prey digs through a hill in no time.
+    await cmd('time set day')
+    await cmd('gamerule spawn_mobs false')
+    for (const m of ['zombie', 'skeleton', 'creeper', 'spider']) await cmd(`kill @e[type=${m}]`)
+    await place(3, 'survival')
     await act(bot, 'follow', { player: PREY })
     const p0 = await run(200, 60)
     const gaps = []
@@ -98,6 +102,7 @@ try {
     const t1 = Date.now()
     while (Date.now() - t1 < 20000 && (await gap()) > 3.5) await sleep(200)
     const last = await gap()
+    await cmd('gamerule spawn_mobs true')
     const sorted = [...gaps].sort((a, b) => a - b)
     const walked = Math.hypot(p1.x - p0.x, p1.z - p0.z)
     return {
