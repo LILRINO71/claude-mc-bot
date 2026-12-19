@@ -12,7 +12,7 @@ import { cmd, closeRcon, startBot, sleep, buildArena, resetPlayer, SERVER } from
 
 const NAME = 'MobilityBot'
 const report = {}
-const bot = startBot({ name: NAME, control: 3101 })
+const bot = startBot({ name: NAME, control: Number(process.env.CONTROL ?? 3101) })
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null
 
 async function scenario(name, fn) {
@@ -258,6 +258,30 @@ try {
     await cmd(`fill ${wx - 1} ${a.y - 4} ${wz - 1} ${wx + 1} ${a.y + 6} ${wz + 1} minecraft:air`)
     await cmd(`fill ${wx - 1} ${a.y - 1} ${wz - 1} ${wx + 1} ${a.y - 1} ${wz + 1} minecraft:stone`)
     return { pass: died === 0 && dmg === 0, survived: died === 0, damageTaken: dmg }
+  })
+
+  // ---- sea floor, 14 deep, full of sea grass and kelp ----
+  await scenario('drowning_weeds', async () => {
+    const [cx, cy, cz] = [a.x + 40, a.y, a.z + 40]
+    await cmd(`forceload add ${cx - 8} ${cz - 8} ${cx + 16} ${cz + 16}`)
+    const rows = []
+    for (const plant of ['tall_seagrass', 'seagrass', 'kelp_plant']) {
+      await cmd(`fill ${cx - 4} ${cy - 4} ${cz - 4} ${cx + 4} ${cy + 10} ${cz + 4} minecraft:dirt`)
+      await cmd(`fill ${cx - 3} ${cy - 3} ${cz - 3} ${cx + 3} ${cy + 10} ${cz + 3} minecraft:water`)
+      if (plant === 'tall_seagrass') for (const [i, half] of ['lower', 'upper'].entries()) await cmd(`fill ${cx - 3} ${cy - 3 + i} ${cz - 3} ${cx + 3} ${cy - 3 + i} ${cz + 3} minecraft:tall_seagrass[half=${half}] strict`)
+      else await cmd(`fill ${cx - 3} ${cy - 3} ${cz - 3} ${cx + 3} ${cy + (plant === 'seagrass' ? -3 : 5)} ${cz + 3} minecraft:${plant} strict`)
+      await resetPlayer(NAME, { x: cx + 0.5, y: cy - 3, z: cz + 0.5 })
+      await resetScores()
+      let minAir = 300
+      for (let i = 0; i < 60; i++) {
+        const m = (await cmd(`data get entity ${NAME} Air`)).match(/(-?\d+)s/)
+        if (m) minAir = Math.min(minAir, Number(m[1]))
+        await sleep(500)
+      }
+      rows.push({ plant, died: await deaths() > 0, damage: await damage(), minAir })
+    }
+    await cmd(`fill ${cx - 4} ${cy - 4} ${cz - 4} ${cx + 4} ${cy + 10} ${cz + 4} minecraft:air`)
+    return { pass: rows.every((r) => !r.died && r.damage === 0), rows }
   })
 
   // ---- a copy of the cave under a beach in which the bot once drowned, at work ----

@@ -36,6 +36,10 @@ const FOOD_PRIORITY = [
 const REACH = 4.5 // server block interaction range, measured from the eyes
 const DEADLY_DROP = 23 // blocks of fall that kill an unarmoured player at full health
 
+// Sea plants and waterlogged blocks are water too: a head in sea grass drowns.
+const WATER = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
+const isWet = (b) => !!b && (WATER.test(b.name) || b.boundingBox !== 'block' && String(b.getProperties().waterlogged) === 'true')
+
 export class SurvivalReflex {
   constructor(bot, combat, log) {
     this.bot = bot
@@ -202,7 +206,7 @@ export class SurvivalReflex {
     for (let dy = 0; dy < 64; dy++) {
       const b = this.bot.blockAt(p.offset(0, -dy - 0.01, 0).floored())
       if (b && b.boundingBox === 'block') return b
-      if (b && (b.name === 'water' || b.name === 'lava')) return b
+      if (b && (isWet(b) || b.name === 'lava')) return b
     }
     return null
   }
@@ -304,7 +308,7 @@ export class SurvivalReflex {
     if (me.onGround || me.isInWater || me.velocity.y > -0.3) return
     if (this.fall < 2.5) return
     const ground = this.groundBelow()
-    if (!ground || ground.name === 'water') return
+    if (!ground || isWet(ground)) return
     const dy = me.position.y - (ground.position.y + 1)
     const ticksToImpact = dy / Math.max(0.1, -me.velocity.y)
     const totalFall = this.fall + dy
@@ -362,7 +366,7 @@ export class SurvivalReflex {
     if (!feet || !head || !floor) return false
     if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty') return false
     if (this.isLava(feet) || this.isLava(head) || this.isLava(floor)) return false
-    return floor.boundingBox === 'block' || floor.name === 'water'
+    return floor.boundingBox === 'block' || isWet(floor)
   }
 
   nearestSafe(radius = 6, clearOfLava = false) {
@@ -554,7 +558,7 @@ export class SurvivalReflex {
     const bot = this.bot
     const me = bot.entity
     const eye = bot.blockAt(me.position.offset(0, this.eyeHeight(), 0).floored())
-    const headWet = eye && (eye.name === 'water' || eye.name === 'bubble_column')
+    const headWet = isWet(eye)
     if (!headWet) { this.drowning = this.airLow = false; return null }
     const air = bot.oxygenLevel ?? 20
     const pathing = bot.pathfinder?.isMoving?.()
@@ -572,7 +576,7 @@ export class SurvivalReflex {
     const up = [1, 2, 3, 4].map((d) => bot.blockAt(me.position.offset(0, this.eyeHeight() + d, 0).floored()))
     // Air comes first, even when a ceiling follows right above it: in a flooded
     // cave with a low roof, swimming up is all it takes.
-    const first = up.find((b) => b && b.name !== 'water' && b.name !== 'bubble_column')
+    const first = up.find((b) => b && !isWet(b))
     const blocked = first?.boundingBox === 'block'
     const way = this.wayToAir()
     if (way) { this.swimTo(way); return 'drowning' }
@@ -600,13 +604,12 @@ export class SurvivalReflex {
     const bot = this.bot
     const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z))
     const open = (b) => b && b.boundingBox !== 'block' && b.name !== 'lava'
-    const wet = (b) => b.name === 'water' || b.name === 'bubble_column'
     const s = bot.entity.position.floored()
     const queue = [{ x: s.x, y: s.y, z: s.z, n: 0, from: null }]
     const seen = new Set([`${s.x},${s.y},${s.z}`])
     for (let i = 0; i < queue.length && i < 600; i++) {
       const c = queue[i]
-      if (c.n && !wet(at(c.x, c.y + 1, c.z))) {
+      if (c.n && !isWet(at(c.x, c.y + 1, c.z))) {
         let step = c
         while (step.from?.from) step = step.from
         return step
@@ -704,7 +707,7 @@ export class SurvivalReflex {
     for (let i = 0; i < limit && y0 - i >= minY; i++) {
       const b = bot.blockAt(new (bot.entity.position.constructor)(x, y0 - i, z))
       if (!b) return false // unloaded: do not guess
-      if (b.boundingBox === 'block' || b.name === 'water') return false
+      if (b.boundingBox === 'block' || isWet(b)) return false
     }
     return true
   }

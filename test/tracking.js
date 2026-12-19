@@ -16,8 +16,8 @@ const PREY = 'TrackPrey'
 const ONLY = process.env.ONLY?.split(',')
 const [SX, SZ] = (process.env.SPOT ?? '600,600').split(',').map(Number)
 const report = {}
-const bot = startBot({ name: NAME, control: 3111 })
-const prey = startBot({ name: PREY, control: 3112 })
+const bot = startBot({ name: NAME, control: Number(process.env.CONTROL ?? 3111) })
+const prey = startBot({ name: PREY, control: Number(process.env.CONTROL ?? 3111) + 1 })
 
 async function scenario(name, fn) {
   if (ONLY && !ONLY.some((o) => name.startsWith(o))) return

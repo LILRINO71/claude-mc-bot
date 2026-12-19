@@ -454,9 +454,19 @@ export class Builder {
 
         if (!open.length) {
           if (this.stack.length) { await this.climbDown(where); continue }
-          const helpers = blocked.size ? p.map((c) => (c.helped ? null : this.helperFor(c))).filter(Boolean) : []
+          // Work left at the bottom of a pit: jump in, we climb out of it later.
+          if (blocked.size && (this.pits ?? 0) < 5) {
+            const jobs = [...d.map((c) => ({ dig: true, c })), ...p.map((c) => ({ c }))]
+            const pit = await this.findStand(jobs, { safe: [...where.all.values()].filter((c) => !where.safe.includes(c)) })
+            if (pit && !pit.up) {
+              this.pits = (this.pits ?? 0) + 1
+              this.debug(`into the pit at ${pit.cell.x} ${pit.cell.y} ${pit.cell.z}`)
+              if (await this.go(pit.cell)) { progress(); continue }
+            }
+          }
+          const helpers = blocked.size ? p.map((c) => (c.helped >= 3 ? null : this.helperFor(c))).filter(Boolean) : []
           if (helpers.length && await this.placeHelper(helpers[0], where)) { progress(); continue }
-          if (helpers.length) { helpers[0].until.helped = true; continue }
+          if (helpers.length) { const u = helpers[0].until; u.helped = (u.helped ?? 0) + 1; continue }
           // A gap under a finished block: take that block off once and try again.
           const lid = p.find((c) => !c.opened && this.solidPlan(c.x, c.y + 1, c.z))
           if (lid) { lid.opened = true; this.loose.set(key(lid.x, lid.y + 1, lid.z), { x: lid.x, y: lid.y + 1, z: lid.z }); progress(); continue }
@@ -501,7 +511,9 @@ export class Builder {
     const job = { c: h }
     if (!this.aimFor(job, this.bot.entity.position)) {
       const spot = await this.findStand([job], where)
-      if (!spot || !(await this.go(spot.cell))) return false
+      if (!spot) return false
+      this.tried.add(spotKey(spot)) // we may stop a little off the middle and miss: then another place
+      if (!(await this.go(spot.cell))) return false
       if (spot.up) await this.pillarUp(spot.up)
     }
     await this.work([job])

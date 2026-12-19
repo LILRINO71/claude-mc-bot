@@ -103,7 +103,7 @@ export async function explore(S, dist = 40) {
 export async function gatherWood(S, n) {
   const bot = S.bot
   const target = count(bot, isLog) + n
-  const ids = bot.registry.blocksArray.filter((b) => /_(log|stem)$/.test(b.name) && !b.name.startsWith('stripped')).map((b) => b.id)
+  const ids = bot.registry.blocksArray.filter((b) => isLog(b.name) && !/^stripped|_(wood|hyphae)$/.test(b.name)).map((b) => b.id)
   let explores = 0
   let fails = 0
   let pending = null
@@ -148,6 +148,7 @@ export async function gatherWood(S, n) {
     try {
       if (!inReach.length) p = await gotoAny(S, batch.map((pos) => ({ pos, goal: new GoalReach(pos) })), { timeout: 40000, tries: 1 })
       await digAt(S, p, { reach: true })
+      if (pending && key(pending) === key(p)) S.bad.add(key(p)) // still there after a dig: not twice more
       pending = p
       cut++
       S.log('survival', `wood: ${count(bot, isLog)}/${target} logs`)

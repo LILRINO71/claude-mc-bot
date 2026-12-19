@@ -42,7 +42,7 @@ export const findItem = (bot, pred) => {
   const f = typeof pred === 'string' ? (n) => n === pred : pred
   return bot.inventory.items().find((i) => f(i.name))
 }
-export const isLog = (n) => /_(log|wood|stem|hyphae)$/.test(n)
+export const isLog = (n) => /_(log|wood|hyphae)$|^(stripped_)?(crimson|warped)_stem$/.test(n) // not a melon stem
 export const isPlanks = (n) => n.endsWith('_planks')
 export const plankEquiv = (bot) => count(bot, isLog) * 4 + count(bot, isPlanks)
 export const COBBLE = ['cobblestone', 'cobbled_deepslate', 'blackstone']

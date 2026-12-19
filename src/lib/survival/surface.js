@@ -6,7 +6,7 @@
 // to reach wins and not the nearest in a straight line; costs for water,
 // climbing and drops; and planning again from where we are when a piece fails.
 
-import { check, Abort, sleep, goto, digAt, goals, dangers, waitCombat, Vec3 } from './core.js'
+import { check, Abort, sleep, goto, digAt, goals, dangers, waitCombat, isLog, Vec3 } from './core.js'
 
 const PASS = 0
 const SOLID = 1
@@ -30,7 +30,7 @@ function classTable(bot) {
     if (isDanger(b.name)) c = DANGER
     else if (isWater(b.name)) c = WATER
     else if (b.name.endsWith('_leaves')) c = LEAVES
-    else if (/_(log|wood|stem|hyphae)$/.test(b.name) || /^(mushroom_stem|.*mushroom_block|bamboo)$/.test(b.name)) c = TRUNK
+    else if (isLog(b.name) || /^(mushroom_stem|.*mushroom_block|bamboo)$/.test(b.name)) c = TRUNK
     for (let s = b.minStateId; s <= b.maxStateId; s++) classes[s] = c
   }
   return classes
