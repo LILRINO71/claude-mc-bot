@@ -36,9 +36,13 @@ export function exposed(bot) {
 // Searching for trees down there finds nothing.
 async function climb(S) {
   const bot = S.bot
+  if (isNight(bot) && !S.guarding) { // the mine is the safer place to wait for the morning
+    S.log('survival', 'night: staying under ground until the morning')
+    try { await shelter(S) } catch (err) { if (err instanceof Abort) throw err }
+  }
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
   if (S.trail?.length > 1) {
-    try { await goBack(S) } catch (err) { if (err instanceof Abort) throw err }
+    try { await goBack(S, () => exposed(bot)) } catch (err) { if (err instanceof Abort) throw err }
     if (exposed(bot)) return true
   }
   // A search from a big cave runs out of time, so dig stairs like a player.
@@ -283,7 +287,7 @@ async function leaveWater(S) {
     if (!inWater(bot)) return true
   }
   if (S.trail?.length > 1) {
-    try { await goBack(S) } catch (err) { if (err instanceof Abort) throw err }
+    try { await goBack(S, () => !inWater(bot)) } catch (err) { if (err instanceof Abort) throw err }
     if (!inWater(bot)) return true
   }
   // last resort: swim straight up for a few seconds

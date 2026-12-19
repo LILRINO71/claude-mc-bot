@@ -83,16 +83,19 @@ export function trail(S) {
   if (S.trail.length > 400) S.trail.splice(1, 1) // keep the start
 }
 
-export async function goBack(S) {
+// `until`: stop early, for example at the first place under open sky.
+export async function goBack(S, until = null) {
   const t = S.trail ?? []
   if (!t.length) throw new Error('no way back recorded')
   // walk the breadcrumbs backwards; the pathfinder fills gaps
   for (let i = t.length - 1; i >= 0; i -= 4) {
     check(S)
+    if (until?.()) return { at: S.bot.entity.position.floored(), home: t[0] }
     const p = t[i]
     try { await goto(S, new goals.GoalNear(p.x, p.y, p.z, 2), { timeout: 30000, tries: 1, wet: true }) } catch (err) { if (err instanceof Abort) throw err }
   }
   const home = t[0]
+  if (until?.()) return { at: S.bot.entity.position.floored(), home }
   await goto(S, new goals.GoalNear(home.x, home.y, home.z, 2), { timeout: 60000, wet: true })
   return { at: S.bot.entity.position.floored(), home }
 }

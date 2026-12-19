@@ -435,6 +435,28 @@ try {
     }
     return { pass: out.sleep.ok && out.shelter.ok && out.healthAfter >= out.healthBefore - 2, ...out }
   })
+
+  // Wood is needed while it is night and we are down in a mine: wait there.
+  await scenario('wood_night', async () => {
+    const [x, y, z] = (await freshSpot(...SPOT.craft)).pos.map(Math.floor)
+    for (const g of ['iron_sword', 'iron_pickaxe', 'shield', 'cobblestone 32', 'bread 8']) await cmd(`give ${NAME} minecraft:${g}`)
+    await cmd(`fill ${x - 2} ${y - 22} ${z - 2} ${x + 2} ${y - 19} ${z + 2} minecraft:air`)
+    await cmd(`fill ${x - 2} ${y - 23} ${z - 2} ${x + 2} ${y - 23} ${z + 2} minecraft:stone`)
+    await cmd(`tp ${NAME} ${x + 0.5} ${y - 22} ${z + 0.5}`)
+    await cmd('time set 22000') // 73 s before the morning
+    await sleep(1500)
+    const hp0 = await hp(NAME)
+    let upAt = null
+    const t0 = Date.now()
+    const poll = setInterval(async () => {
+      const p = await serverPos().catch(() => null)
+      if (p && upAt === null && p[1] > y - 12) upAt = (Date.now() - t0) / 1000
+    }, 1000)
+    const r = await run('gather_wood', { count: 3 }, 400000)
+    clearInterval(poll)
+    await sleep(1500)
+    return { pass: r.ok && upAt > 60 && await hp(NAME) >= hp0 - 2, upAfter: upAt, result: r.result ?? r.error }
+  })
 } finally {
   console.log('REPORT ' + JSON.stringify(report))
   bot.kill()

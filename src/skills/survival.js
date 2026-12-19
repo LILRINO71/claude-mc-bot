@@ -478,7 +478,7 @@ export async function install(bot, log) {
           else if (/need a pickaxe/.test(m) && !bestTool(bot, 'pickaxe')) {
             // no pickaxe left: without wood, walk back up our trail and chop some
             if (plankEquiv(bot) < 5) {
-              if (!exposed(bot) && S.trail?.length) await goBack(S).catch((e) => { if (e instanceof Abort) throw e })
+              if (!exposed(bot) && S.trail?.length) await goBack(S, () => exposed(bot)).catch((e) => { if (e instanceof Abort) throw e })
               await gatherWood(S, 3)
             }
             await ensurePickaxe(S, 0)
