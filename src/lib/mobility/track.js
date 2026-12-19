@@ -143,12 +143,12 @@ function footprint(bot, r) {
   return null
 }
 
-// Where to path to when nothing can be run to: ten footprints on from the one
+// Where to path to when nothing can be run to: fifteen footprints on from the one
 // we are at, or where the target is heading when we are not on its trail.
 function pathSpot(bot, r, to, d) {
   const me = bot.entity.position
   const here = placeOnTrail(r, me)
-  if (here >= 0 && here + 10 < r.steps.length) return r.steps[here + 10]
+  if (here >= 0 && here + 8 < r.steps.length) return r.steps[Math.min(here + 15, r.steps.length - 1)]
   return to.plus(new Vec3(r.vel.x, 0, r.vel.z).scaled(d > 8 ? Math.min(d / SPEED, 2) : 0))
 }
 
@@ -286,7 +286,10 @@ export async function pursue(bot, task, ref, { range = 2, until = null, searchMs
           if (Date.now() - runAt0 > 1200) { noRunUntil = Date.now() + 2500; bot.clearControlStates(); mode = 'idle' }
         } else {
           const spot = pathSpot(bot, r, to, d)
-          if (!goalAt || mode !== 'path' || !pf.goal || flat(spot, goalAt) > Math.max(1.5, d / 4)) {
+          // Every new goal makes the bot stand still until the search is done, so
+          // go to a footprint first: where it walked stays right when it moves on.
+          const onTrail = mode === 'path' && pf.goal && r.steps.includes(goalAt) && flat(goalAt, me) > 4 && Date.now() - anchorAt < 1500
+          if (!onTrail && (!goalAt || mode !== 'path' || !pf.goal || flat(spot, goalAt) > Math.max(1.5, d / 4))) {
             if (mode === 'run') bot.clearControlStates()
             goalAt = spot
             mode = 'path'

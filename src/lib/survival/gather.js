@@ -244,15 +244,30 @@ async function leaveWater(S) {
     if (q.y < Math.floor(me.y) - 1 || q.y > me.y + 3) continue
     if (shores.every((s) => s.distanceTo(q) >= 4)) shores.push(q) // different landing places
   }
-  for (const p of shores.slice(0, 4)) {
+  // Under a roof: any ledge right beside us will do, also one at the water's edge.
+  if (!exposed(bot)) {
+    const top = Math.floor(me.y)
+    shores.unshift(...bot.findBlocks({
+      matching: (b) => b && b.boundingBox === 'empty' && !LIQ.includes(b.name),
+      useExtraInfo: (b) => b.position.y >= top && b.position.y <= top + 4 && isSolid(bot.blockAt(b.position.offset(0, -1, 0))) && isFree(bot.blockAt(b.position.offset(0, 1, 0))),
+      maxDistance: 6, count: 60,
+    }).sort((a, b) => a.distanceTo(me) - b.distanceTo(me)).slice(0, 3))
+  }
+  for (const p of shores.slice(0, 6)) {
     bot.setControlState('jump', true)
     bot.setControlState('forward', true)
     const end = Date.now() + 4000 + p.distanceTo(bot.entity.position) * 900
-    while (Date.now() < end && (inWater(bot) || !bot.entity.onGround)) {
-      check(S)
-      await bot.lookAt(new Vec3(p.x + 0.5, bot.entity.position.y + 1.7, p.z + 0.5), true)
-      await sleep(50)
-    }
+    bot.swimming = true // the drowning reflex waits until the air gets low
+    try {
+      while (Date.now() < end && (inWater(bot) || !bot.entity.onGround)) {
+        check(S)
+        if (bot.hazard) { await sleep(50); continue } // it is steering now
+        bot.setControlState('jump', true)
+        bot.setControlState('forward', true)
+        await bot.lookAt(new Vec3(p.x + 0.5, bot.entity.position.y + 1.7, p.z + 0.5), true)
+        await sleep(50)
+      }
+    } finally { bot.swimming = false }
     for (const c of ['jump', 'forward']) bot.setControlState(c, false)
     if (!inWater(bot)) return true
   }

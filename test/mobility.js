@@ -243,6 +243,66 @@ try {
     return { pass: died === 0 && dmg === 0, survived: died === 0, damageTaken: dmg, minAirTicks: minAir }
   })
 
+  // ---- a flooded shaft with a low roof: one block of air above the water ----
+  await scenario('drowning_roof', async () => {
+    const wx = a.x - 8, wz = a.z - 8
+    await cmd(`fill ${wx - 1} ${a.y - 4} ${wz - 1} ${wx + 1} ${a.y + 6} ${wz + 1} minecraft:stone`)
+    await cmd(`fill ${wx} ${a.y - 3} ${wz} ${wx} ${a.y + 1} ${wz} minecraft:water`)
+    await cmd(`fill ${wx} ${a.y + 2} ${wz} ${wx} ${a.y + 3} ${wz} minecraft:air`)
+    await resetPlayer(NAME, { x: wx + 0.5, y: a.y - 3, z: wz + 0.5 })
+    await sleep(500)
+    await resetScores()
+    await sleep(60000)
+    const dmg = await damage()
+    const died = await deaths()
+    await cmd(`fill ${wx - 1} ${a.y - 4} ${wz - 1} ${wx + 1} ${a.y + 6} ${wz + 1} minecraft:air`)
+    await cmd(`fill ${wx - 1} ${a.y - 1} ${wz - 1} ${wx + 1} ${a.y - 1} ${wz + 1} minecraft:stone`)
+    return { pass: died === 0 && dmg === 0, survived: died === 0, damageTaken: dmg }
+  })
+
+  // ---- a copy of the cave under a beach in which the bot once drowned, at work ----
+  // w = water, a = air; rows go south, letters go east, the rest is solid.
+  const CAVE = {
+    6: ['.......', '.......', '.......', '...aa..', '...a...', '.aaa...', '.a.....'],
+    5: ['.......', '.......', '.......', '...aa..', '...a..w', '.aaa.ww', 'aaa..ww'],
+    4: ['.......', '.......', '......w', '...w.w.', '...www.', '..wwww.', '...www.'],
+    3: ['.......', '.......', '....ww.', '...www.', '...www.', '...www.', '..wwww.'],
+    2: ['.......', '....w..', '..www..', '..www..', '..www..', '..www..', '..www..'],
+    1: ['...ww..', '.wwww..', '.wwww..', '.wwww..', '.wwww..', '.wwww..', '.www...'],
+    0: ['.www...', 'wwww...', 'wwww...', 'wwww...', 'wwww...', 'ww.....', 'w......'],
+  }
+  for (const kind of ['cave', 'sealed']) {
+    await scenario(`drowning_${kind}`, async () => {
+      const [cx, cy, cz] = [a.x + 40, a.y, a.z + 40]
+      await cmd(`forceload add ${cx - 8} ${cz - 8} ${cx + 16} ${cz + 16}`)
+      const rows = []
+      for (const [sx, sy, sz] of [[3, 2, 3], [4, 3, 4], [5, 3, 5], [4, 2, 6], [3, 0, 3]]) {
+        await act('stop').catch(() => {})
+        await cmd(`fill ${cx - 4} ${cy - 4} ${cz - 4} ${cx + 10} ${cy + 4} ${cz + 10} minecraft:stone`)
+        await cmd(`fill ${cx - 4} ${cy + 5} ${cz - 4} ${cx + 10} ${cy + 10} ${cz + 10} minecraft:dirt`)
+        for (const [y, map] of Object.entries(CAVE)) for (let z = 0; z < 7; z++) for (let x = 0; x < 7; x++) {
+          const k = map[z][x]
+          if (k === 'w' || k === 'a' && kind === 'cave') await cmd(`setblock ${cx + x} ${cy + Number(y)} ${cz + z} minecraft:${k === 'w' ? 'water' : 'air'}`)
+        }
+        await resetPlayer(NAME, { x: cx + sx + 0.5, y: cy + sy, z: cz + sz + 0.5 })
+        for (const g of ['stone_pickaxe', 'cobblestone 6', 'birch_planks 12', 'stick 6', 'crafting_table', 'birch_log 8']) await cmd(`give ${NAME} minecraft:${g}`)
+        await cmd(`tp ${NAME} ${cx + sx + 0.5} ${cy + sy} ${cz + sz + 0.5}`)
+        await resetScores()
+        act('progress', { goal: 'iron_gear' }).catch(() => {})
+        let minAir = 300
+        for (let i = 0; i < 80; i++) {
+          const m = (await cmd(`data get entity ${NAME} Air`)).match(/(-?\d+)s/)
+          if (m) minAir = Math.min(minAir, Number(m[1]))
+          await sleep(500)
+        }
+        rows.push({ died: await deaths() > 0, damage: await damage(), minAir })
+      }
+      await act('stop').catch(() => {})
+      await cmd(`fill ${cx - 4} ${cy - 4} ${cz - 4} ${cx + 10} ${cy + 10} ${cz + 10} minecraft:air`)
+      return { pass: rows.every((r) => !r.died && r.damage <= 4), deaths: rows.filter((r) => r.died).length, runs: rows.length, rows }
+    })
+  }
+
   // ---- bubbles over magma, pulling down: an open pool, and a 1x1 shaft with a lid ----
   for (const kind of ['pool', 'shaft']) {
     await scenario(`magma_${kind}`, async () => {
@@ -361,14 +421,15 @@ try {
       leader.setControlState('forward', true)
       leader.setControlState('jump', true)
       let l0 = leader.entity.position.clone()
-      for (let i = 0; i < 4; i++) { // turn until nothing blocks the way
-        await sleep(2500)
-        if (leader.entity.position.distanceTo(l0) > 6) break
-        await leader.look(leader.entity.yaw + Math.PI / 2, 0, true)
+      let walked = 0
+      for (let i = 0; i < 20; i++) { // it turns when something blocks the way
+        await sleep(1000)
+        const step = leader.entity.position.distanceTo(l0)
         l0 = leader.entity.position.clone()
+        walked += step
+        if (step < 1.5) await leader.look(leader.entity.yaw + Math.PI / 2, 0, true)
       }
-      await sleep(17500)
-      out.walk = { gapWhileWalking: +(await flat()).toFixed(1), walked: +leader.entity.position.distanceTo(l0).toFixed(1) }
+      out.walk = { gapWhileWalking: +(await flat()).toFixed(1), walked: +walked.toFixed(1) }
       leader.clearControlStates()
       out.walk.reached = await within(4, 15000)
 

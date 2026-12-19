@@ -140,10 +140,11 @@ export class SurvivalReflex {
 
   // ---- controls owned by hazard reflexes ----
   hold(control, on = true) {
-    if (on) { this.controls.add(control); this.bot.setControlState(control, true) } else if (this.controls.has(control)) {
-      this.controls.delete(control)
-      this.bot.setControlState(control, false)
-    }
+    // Off means off, also when a task pressed the key: a jump held by the swim
+    // out of the water kept the bot floating under a roof until it drowned.
+    if (on) this.controls.add(control)
+    else this.controls.delete(control)
+    this.bot.setControlState(control, on)
   }
 
   releaseControls() {
@@ -554,31 +555,38 @@ export class SurvivalReflex {
     const me = bot.entity
     const eye = bot.blockAt(me.position.offset(0, this.eyeHeight(), 0).floored())
     const headWet = eye && (eye.name === 'water' || eye.name === 'bubble_column')
-    if (!headWet) { this.drowning = false; return null }
+    if (!headWet) { this.drowning = this.airLow = false; return null }
     const air = bot.oxygenLevel ?? 20
     const pathing = bot.pathfinder?.isMoving?.()
     // Let a path that swims keep control until the air gets low.
-    if (pathing && air > 10) return null
+    // With no way to air we have to dig, and that takes much longer.
+    // Once we take over, keep at it until the head is out.
+    if ((pathing || bot.swimming) && !this.airLow) {
+      if (air > 10 && (air > 17 || this.tickN % 10 || this.wayToAir())) return null
+      this.airLow = true
+    }
     if (!this.drowning) { this.drowning = true; if (air <= 10) this.stats.drownSaves++ }
     if (pathing) this.pausePath()
-    // Swim up. If the way up is blocked, head for the nearest open water column.
-    const up = [1, 2, 3].map((d) => bot.blockAt(me.position.offset(0, this.eyeHeight() + d, 0).floored()))
-    const blocked = up.some((b) => b && b.boundingBox === 'block')
+    // Swim up. If the way up is blocked, take the shortest swim to air.
+    // Four up: a lid that can be dug from the floor is seen from the floor.
+    const up = [1, 2, 3, 4].map((d) => bot.blockAt(me.position.offset(0, this.eyeHeight() + d, 0).floored()))
+    // Air comes first, even when a ceiling follows right above it: in a flooded
+    // cave with a low roof, swimming up is all it takes.
+    const first = up.find((b) => b && b.name !== 'water' && b.name !== 'bubble_column')
+    const blocked = first?.boundingBox === 'block'
     if (blocked) {
-      const open = this.nearestOpenWater(6)
-      if (open && air <= 12) { this.steerTo(open, { sprint: false }); return 'drowning' }
-      if (!open) {
-        // Shut in: dig up. That is five times faster standing than floating, so
-        // sink to the floor first when we can reach the lid from there.
-        const lid = up.find((b) => b?.boundingBox === 'block')
-        const floor = this.solidBelow(4)
-        const stand = floor && lid.position.y - (floor.position.y + 1 + this.eyeHeight()) < 4
-        this.hold('forward', false)
-        this.hold('sneak', false)
-        this.hold('jump', !stand)
-        if (!stand || me.onGround) this.breakBlock(lid)
-        return 'drowning'
-      }
+      const way = this.wayToAir()
+      if (way) { this.swimTo(way); return 'drowning' }
+      // Shut in: dig up. That is five times faster standing than floating, so
+      // sink to the floor first when we can reach the lid from there.
+      const lid = first
+      const floor = this.solidBelow(4)
+      const stand = floor && lid.position.y - (floor.position.y + 1 + this.eyeHeight()) < 4
+      this.hold('forward', false)
+      this.hold('sneak', false)
+      this.hold('jump', !stand)
+      if (!stand || me.onGround) this.breakBlock(lid)
+      return 'drowning'
     }
     this.hold('sneak', false) // left over from the magma escape
     this.hold('jump')
@@ -586,26 +594,52 @@ export class SurvivalReflex {
     return 'drowning'
   }
 
-  nearestOpenWater(r) {
+  // The first cell on the shortest swim to a place where our head is in the
+  // air, or null. A cell is where our feet are; the head needs the one above.
+  wayToAir(max = 16) {
     const bot = this.bot
-    const base = bot.entity.position.floored()
-    let best = null
-    let bestD = Infinity
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dz = -r; dz <= r; dz++) {
-        if (dx * dx + dz * dz >= bestD) continue
-        const col = base.offset(dx, 0, dz)
-        let ok = this.straightOpen(bot.entity.position, col)
-        for (let dy = 0; ok && dy <= 4; dy++) {
-          const b = bot.blockAt(col.offset(0, dy, 0))
-          if (!b) { ok = false; break }
-          if (b.boundingBox === 'block') { ok = false; break }
-          if (b.name === 'air' || b.name === 'cave_air') break
-        }
-        if (ok) { best = col; bestD = dx * dx + dz * dz }
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z))
+    const open = (b) => b && b.boundingBox !== 'block' && b.name !== 'lava'
+    const wet = (b) => b.name === 'water' || b.name === 'bubble_column'
+    const s = bot.entity.position.floored()
+    const queue = [{ x: s.x, y: s.y, z: s.z, n: 0, from: null }]
+    const seen = new Set([`${s.x},${s.y},${s.z}`])
+    for (let i = 0; i < queue.length && i < 600; i++) {
+      const c = queue[i]
+      if (c.n && !wet(at(c.x, c.y + 1, c.z))) {
+        let step = c
+        while (step.from?.from) step = step.from
+        return step
+      }
+      if (c.n >= max) continue
+      for (const [dx, dy, dz] of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) {
+        const n = { x: c.x + dx, y: c.y + dy, z: c.z + dz, n: c.n + 1, from: c }
+        const k = `${n.x},${n.y},${n.z}`
+        if (seen.has(k)) continue
+        seen.add(k)
+        if (open(at(n.x, n.y, n.z)) && open(at(n.x, n.y + 1, n.z))) queue.push(n)
       }
     }
-    return best
+    return null
+  }
+
+  // Swim to a cell next to ours: over to its middle first, then up or down.
+  // Line up with the opening before going in, or a current holds us against
+  // the corner beside it until we drown.
+  swimTo(c) {
+    const bot = this.bot
+    const p = bot.entity.position
+    let dx = c.x + 0.5 - p.x
+    let dz = c.z + 0.5 - p.z
+    if (c.x !== Math.floor(p.x) && Math.abs(dz) > 0.18) dx = 0
+    else if (c.z !== Math.floor(p.z) && Math.abs(dx) > 0.18) dz = 0
+    const off = Math.hypot(dx, dz)
+    const level = c.y === Math.floor(p.y)
+    bot.look(Math.atan2(-dx, -dz), 0, true)
+    this.hold('forward', off > 0.15)
+    this.hold('sprint', false)
+    this.hold('jump', c.y > p.y || level && p.y < c.y + 0.15)
+    this.hold('sneak', c.y < Math.floor(p.y))
   }
 
   suffocate() {

@@ -36,6 +36,7 @@ export class Builder {
     this.plan = { x0: lim('x', Math.min), x1: lim('x', Math.max), y0: lim('y', Math.min), y1: lim('y', Math.max), z0: lim('z', Math.min), z1: lim('z', Math.max) }
     const p = this.plan
     this.floor = this.cells.filter((c) => c.names && c.y === p.y0)
+    this.roof = this.cells.filter((c) => c.y === p.y1)
     this.box = { x0: p.x0 - MARGIN, x1: p.x1 + MARGIN, y0: p.y0 - 6, y1: p.y1 + 4, z0: p.z0 - MARGIN, z1: p.z1 + MARGIN }
   }
 
@@ -50,6 +51,7 @@ export class Builder {
 
   left() {
     this.findHoles()
+    this.findHill()
     const digs = []
     const puts = []
     for (const c of this.cells) {
@@ -79,6 +81,23 @@ export class Builder {
         const k = key(c.x, y, c.z)
         if (this.byKey.has(k)) continue
         const f = { x: c.x, y, z: c.z, fill: true, fails: 0 }
+        this.cells.push(f)
+        this.byKey.set(k, f)
+      }
+    }
+  }
+
+  // A hill that is higher than the plan: the blocks that must go are covered by
+  // ground above the plan. That ground goes first.
+  findHill() {
+    for (const c of this.roof) {
+      if (this.right(c) || infoAt(this.bot, c.x, c.y, c.z)?.air) continue
+      for (let y = c.y + 1; y <= c.y + 12; y++) {
+        const i = infoAt(this.bot, c.x, y, c.z)
+        const k = key(c.x, y, c.z)
+        if (!i?.solid || /_leaves$|_log$/.test(i.name) || this.loose.has(k)) break
+        if (this.byKey.has(k)) continue
+        const f = { x: c.x, y, z: c.z, names: null, fails: 0 }
         this.cells.push(f)
         this.byKey.set(k, f)
       }

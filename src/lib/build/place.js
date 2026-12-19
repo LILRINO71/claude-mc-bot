@@ -130,7 +130,8 @@ export function aimDig(bot, c, feet, ghost) {
   for (const [dx, dy, dz] of [[0, 0, 0], [0, 0.4, 0], [0.4, 0, 0], [-0.4, 0, 0], [0, 0, 0.4], [0, 0, -0.4], [0, -0.4, 0]]) {
     const hit = ray(bot, eye, mid.offset(dx, dy, dz), ghost)
     if (!hit || hit.point.distanceTo(eye) > REACH) continue
-    if (hit.x === c.x && hit.y === c.y && hit.z === c.z || !infoAt(bot, hit.x, hit.y, hit.z).solid) return hit
+    if (hit.x === c.x && hit.y === c.y && hit.z === c.z) return hit
+    if (!infoAt(bot, hit.x, hit.y, hit.z).solid && !ghost?.has(key(hit.x, hit.y, hit.z))) return hit // our own pillar is no plant
   }
   return null
 }
