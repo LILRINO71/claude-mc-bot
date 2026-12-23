@@ -178,6 +178,9 @@ async function chain(S, h) {
         if (!hasPick(1)) { await dig(3); await ensureItem(S, 'stone_pickaxe', 1) }
         await dig(30)
         for (const k of ['sword', 'axe', 'shovel']) await ensureItem(S, `stone_${k}`, 1)
+        await ensureItem(S, 'stone_pickaxe', 2) // one does not last until the iron is in
+        // Without the wooden one a broken pickaxe is noticed at once.
+        for (const i of bot.inventory.items().filter((i) => /^wooden_/.test(i.name))) { try { await bot.tossStack(i) } catch {} }
         await pickUpPlaced(S, 'crafting_table')
       }, 5)
       mark('stone_tools')
