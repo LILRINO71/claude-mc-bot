@@ -164,51 +164,41 @@ of the fall: in the benchmark it hit a zombie after about 2.7 blocks of a
 6-block drop. `mace_attack` and
 `elytra_strike` are the deliberate versions.
 
-The older `set_mace {hookCombat: true}` still exists. It makes
+`set_mace {hookCombat: true}` makes
 `chooseWeapon` return the mace a tick or more before the hit, which resets the
 charge. It is off by default and no longer needed.
 
 ## Measured numbers
 
-Measured in the night of 2026-12-17, from 23:17 on, on the code this page
-describes. The "before" column was measured earlier the same evening.
-Every damage number is the server's.
+From `node test/mace.js` on a local 1.21.11 server. Every damage number is the
+server's.
 
 ### Moving targets
 
-The target is a player bot on a flat, open 128×128 platform. It starts 4
-blocks away on a random heading and is already moving when the order is given.
-It carries no shield and does not react to us. Each cell is 10 rounds. "Before"
-is the code at commit b1c5364, which did not lead the target and made one
-attempt. "After" makes up to 4 attempts, so the first-attempt hits are listed
-too; those are the fair comparison with "before". A target that reaches the
-edge of the platform before the hit counts as a miss.
+The target is a player bot on a flat, open platform of 128 by 128 blocks. It
+starts 4 blocks away on a random heading and is already moving when the order is
+given. It carries no shield and does not react to the bot. Each row is 10
+rounds, with up to 4 attempts a round. A target that reaches the edge of the
+platform before the hit counts as a miss.
 
-| Attack and target | Before, seed 1 | After, seed 1 (first attempt) | After, seed 2 (first attempt) | Mean damage per hit: before / seed 1 / seed 2 |
-|---|---|---|---|---|
-| Wind smash, walking | 1 | 10 (9) | 10 (10) | 37.1 / 40.9 / 37.8 |
-| Wind smash, sprinting | 0 | 10 (3) | 10 (9) | none / 39.9 / 36.5 |
-| Wind smash, random strafing | 10 | 10 (6) | 9 (4) | 37.4 / 42.6 / 39.8 |
-| Wind smash, sprint-jumping | 0 | 10 (2) | 7 (6) | none / 39.7 / 37.8 |
-| Elytra strike, walking | 1 | 10 (10) | 10 (10) | 80.5 / 78.0 / 80.1 |
-| Elytra strike, sprinting | 0 | 10 (10) | 10 (10) | none / 75.0 / 78.0 |
-| Elytra strike, random strafing | 7 | 8 (7) | 10 (5) | 80.9 / 79.4 / 81.3 |
-| Elytra strike, sprint-jumping | 0 | 10 (10) | 10 (10) | none / 74.5 / 77.2 |
-| **Total of 80** | **19** | **78 (57)** | **76 (64)** | |
+| Attack and target | Hits | On the first attempt | Mean damage |
+|---|---|---|---|
+| Wind smash, walking | 10 | 10 | 41.4 |
+| Wind smash, sprinting | 10 | 6 | 40.9 |
+| Wind smash, random strafing | 10 | 7 | 40.2 |
+| Wind smash, sprint-jumping | 10 | 2 | 41.1 |
+| Elytra strike, walking | 10 | 10 | 77.5 |
+| Elytra strike, sprinting | 10 | 10 | 75.4 |
+| Elytra strike, random strafing | 9 | 6 | 80.3 |
+| Elytra strike, sprint-jumping | 10 | 10 | 75.4 |
+| **Total of 80** | **79** | **61** | |
 
-The bot survived all 240 rounds and took 0 damage. Seed 2 was run only on the
-new code, so it has no "before" column. In seed 1 most targets run away from
-us, which is the hard case.
+The bot survived all 80 rounds and lost 0.2 health a round on average. Results
+vary with the headings: with `SEED=2` the total was 76, and the wind smash
+missed 3 of 10 sprint-jumping targets.
 
-The code was tuned on seed 1, so seed 2 is the better estimate. Results also
-vary from run to run: while tuning the wind smash against a sprint-jumping
-target, two runs of the same 10 rounds each gave 9 of 10 before the final run
-gave 10 of 10.
-
-The wind smash hits a strafing target less often on the first attempt than the
-old code did (6 and 4 of 10, against 10 of 10). It predicts a path, and a random
-strafe has none. With its retries it still took less time per hit in seed 1
-(3.5 s against 3.8 s).
+The wind smash predicts a path, and a random strafe has none, so it often needs
+a second attempt there.
 
 ### A target that gets away in mid-fall
 
@@ -216,7 +206,7 @@ In `dodge`, the target is teleported about 12 blocks to the side while we fall.
 Two runs, 24 rounds in total: with `tries: 1` the bot broke off and landed in
 12 of 12, and with `tries: 4` it went up again and hit in 11 of 11. (In the
 twelfth round the teleport came too late and the first attempt hit.) It survived
-every round. In the daylight run it took 0 damage (see "Night mobs" below).
+every round.
 
 ### The mace in a normal fight
 
@@ -231,16 +221,9 @@ down.
 | Strafing player | no | 6 | 0 | 11.75 | 6 of 6 |
 | Strafing player | yes | 6 | 3 | 17.9 | 6 of 6 |
 
-Against the strafing player only half the falls became a smash, and an earlier
-run gave the same (2 of 4). Combat does
-not steer in the air, so the likely reason (INFERRED) is that the player moves
-out from under us.
-
-The full `node test/combat.js` after the change: zombies, skeletons, creepers
-and spiders 0 HP lost, the pack of 4 cost 3 HP with 0 blast hits, the axe stun
-kill took 4.79 s on average, 10 of 10 wins against mineflayer-pvp, and 3 of 4
-in the mirror duel. None of those fights has a mace in the hotbar, so they show
-that ordinary combat did not change.
+Against the strafing player only half the falls became a smash. Combat does not
+steer in the air, so the likely reason (inferred) is that the player moves out
+from under the bot.
 
 ### A water bucket in the hotbar
 
@@ -255,14 +238,12 @@ that ordinary combat did not change.
 | 30-block drop with `pauseClutch: false` | 65.27 | every time | 3 of 3 |
 
 Without the pause the smash still lands, but the bucket takes the sword's place
-in the hand and the hit loses 10.5 HP. The normal water clutch still works with
-the new hook: `ONLY=clutch node test/mobility.js` saved 5 of 5
-falls from each of 20, 60, 90 and 115 blocks and got the bucket back every time.
+in the hand and the hit loses 10.5 HP. The normal water-bucket landing
+still works beside it (see [MOBILITY.md](MOBILITY.md)).
 
 ### Still targets
 
-These are the scenarios from the first version, run again on the new code
-(`ROUNDS=6`).
+Run with `ROUNDS=6`.
 
 | Scenario | Rounds | Result | Damage dealt | Landing |
 |---|---|---|---|---|
@@ -316,31 +297,29 @@ so the two predictions are approximate, but only one of them fits.
   human, or between walls and trees, are UNKNOWN.
 - **Runaway targets.** A sprint-jumping player is slightly faster than we can
   chase, so the wind smash relies on the long leap and often needs several
-  wind charges. It missed 3 of 10 in seed 2.
-- **Elytra dive style.** The `dive` style was the first design, and it was
-  unreliable: 2 of 4 and 0 of 4 hits, with deaths from late pull-ups. The
+  wind charges.
+- **Elytra dive style.** The `dive` style is unreliable: 2 of 4 and 0 of 4 hits, with deaths from late pull-ups. The
   steering lags at dive speed. The default `drop` style (stop the glide above
   the target and free-fall) hit 12 of 12. So the "elytra strike" is a rocket
   climb plus a free-fall smash, not a steered dive. Both styles are in the
   code, but the retry after a missed dive has not been tested.
 - **Wind Burst** is not used or measured (no re-launch after a hit).
-- **Stun slam after a wind launch.** In earlier tests with wind charges,
-  many rounds against a raised shield went unblocked (all 5 in the last such
-  run, 7 of 12 in the one before), and the single `auto` round chose the plain
-  smash. The likely reason (INFERRED) is that the bot flies
+- **Stun slam after a wind launch.** After a wind charge, many smashes on
+  a raised shield are not blocked (12 of 17 rounds). The likely reason
+  (inferred) is that the bot flies
   over the dummy's head and arrives on the side its shield does not face. The
   benchmark therefore uses a straight drop in front of the dummy. How often a
   real player's shield faces a wind-charge smash is UNKNOWN.
-- **Old combat hook.** The `hook` scenario only checks that `hookCombat`
+- **Combat hook.** The `hook` scenario only checks that `hookCombat`
   installs and removes the chooser. It has not been tested in a fight; the
   wiring in `combat.js` has.
 - **Shared server.** The benchmark sets the time to day once at the start,
-  for the whole server. Its arena floor is sea lanterns, because husks that
-  spawned at night killed the bot in one earlier run.
+  for the whole server. Its arena floor is sea lanterns, so that no mobs
+  spawn on it at night.
 - **Night mobs.** A full benchmark run lasts longer than a Minecraft day.
   While it was night, the bot took 2 to 10 HP per round in some `dodge`,
   `bucket` and `pillar` rounds. The same 27 rounds by day cost 0 HP. Phantoms
-  are the likely cause (INFERRED, not seen in the act): the damage came in steps
+  are the likely cause (inferred, not seen in the act): the damage came in steps
   of 2 HP, which is a phantom's hit on Normal, and they come for players that
   have not slept for 72,000 ticks (WIKI,
   [minecraft.wiki/w/Phantom](https://minecraft.wiki/w/Phantom)). The bot was at

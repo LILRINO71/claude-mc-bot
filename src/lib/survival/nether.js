@@ -395,7 +395,8 @@ export function bastionChests(S) {
   const id = bot.registry.blocksByName.chest.id
   const wall = bot.registry.blocksArray.filter((b) => /^(chiseled_|cracked_)?polished_blackstone/.test(b.name)).map((b) => b.id)
   return bot.findBlocks({ matching: id, maxDistance: 180, count: 60 })
-    .filter((p) => !S.bad.has(`chest ${p}`) && bot.findBlock({ point: p, matching: wall, maxDistance: 7 }))
+    .filter((p) => !S.bad.has(`chest ${p}`) && bot.findBlock({ point: p, matching: wall, maxDistance: 7 }) &&
+      !bot.findBlock({ point: p, matching: bot.registry.blocksByName.crying_obsidian.id, maxDistance: 9 })) // a ruined portal
 }
 
 // Open a chest from below, out of our own tunnel. Piglins only mind when they

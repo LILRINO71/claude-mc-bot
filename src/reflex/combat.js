@@ -536,12 +536,22 @@ export class CombatReflex {
     return !!b && b.boundingBox === 'block'
   }
 
-  // Would one step in direction (dx, dz) hit a wall or walk off a ledge?
+  // Lava at the feet of p, or what a drop from there ends in?
+  hot(p) {
+    for (let k = 0; k <= 4; k++) {
+      const b = this.bot.blockAt(p.offset(0, -k, 0).floored())
+      if (b?.name === 'lava' || b?.name === 'fire' || b?.name === 'magma_block') return true
+      if (b?.boundingBox === 'block') return false
+    }
+    return false
+  }
+
+  // Would one step in direction (dx, dz) hit a wall, walk off a ledge or into lava?
   blocked(dx, dz) {
     const p = this.bot.entity.position
     for (const s of [0.7, 1.3]) {
       const q = p.offset(dx * s, 0, dz * s)
-      if (this.solid(q) || this.solid(q.offset(0, 1, 0))) return true
+      if (this.solid(q) || this.solid(q.offset(0, 1, 0)) || this.hot(q)) return true
       if (!this.solid(q.offset(0, -1, 0)) && !this.solid(q.offset(0, -2, 0)) && !this.solid(q.offset(0, -3, 0))) return true
     }
     return false
@@ -581,6 +591,8 @@ export class CombatReflex {
     if (left && this.blocked(fz, -fx)) { left = false; right = !this.blocked(-fz, fx); this.strafeDir = 1 }
     if (right && this.blocked(-fz, fx)) { right = false; left = !this.blocked(fz, -fx); this.strafeDir = -1 }
     if (forward && back) back = false
+    // Out of our own tunnel we let melee mobs come to us, one at a time.
+    if (this.cfg.holdGround && this.target && !RANGED.has(this.target.name) && !/bow$/.test(this.target.equipment?.[0]?.name ?? '')) forward = left = right = false
     // Raised shield: vanilla moves at 20% and cannot sprint. Pulse movement 1 tick in 5.
     if (this.shieldUp || this.eatingGapple || bot.handBusy) {
       sprint = false

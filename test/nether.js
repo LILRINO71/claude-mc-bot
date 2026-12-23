@@ -255,6 +255,15 @@ try {
     return { pass: ['head', 'chest', 'legs', 'feet'].every((k) => /netherite/.test(w[k] ?? '')), worn: w, items: await items(), ...r }
   })
 
+  // Everything but the template: find a bastion from here.
+  await scenario('template', async () => {
+    await inNether(NX, NZ)
+    await give(['diamond_pickaxe', 'golden_helmet', 'gold_ingot 16', 'diamond 21', 'coal 8', 'furnace 4', 'crafting_table', 'smithing_table', 'ancient_debris 16', 'cobblestone 64', 'cooked_beef 16'])
+    const r = await chain(async () => !!(await items()).netherite_upgrade_smithing_template, 2400000)
+    const near = (await cmd(`execute in the_nether positioned ${NX} 40 ${NZ} run locate structure bastion_remnant`)).match(/\(\d+ blocks/)?.[0]
+    return { pass: !!(await items()).netherite_upgrade_smithing_template, nearest: near, at: await pos(), ...r }
+  })
+
   // The whole thing: a new player on a new world, nothing given, nothing set.
   // One life: it ends with the armour on, a death, or the time limit.
   await scenario('whole', async () => {

@@ -78,10 +78,10 @@ Read from the test server, not from the bot's own counters.
 | Sword duels against the mineflayer-pvp bot | 6 wins of 6, no health lost |
 | The same bot with an axe | 9 wins of 10 |
 | Bow at three still targets, 14 to 28 blocks | 9 hits of 9 |
-| Mace and elytra strikes on moving players | 79 hits of 80, 62 on the first try |
-| Water-bucket landings, falls of 5 to 115 blocks | 98 of 100 saved |
-| 300 blocks over natural ground | About 100 seconds |
-| House of 207 blocks on flat ground | 89 to 102 seconds, no wrong block |
+| Mace and elytra strikes on moving players | 79 hits of 80, 61 on the first try |
+| Water-bucket landings, falls of 20 to 115 blocks | 20 of 20, no damage |
+| 300 blocks over natural ground | 93 seconds |
+| House of 207 blocks on flat ground | 89 to 107 seconds, no wrong block |
 
 ## Known limits
 

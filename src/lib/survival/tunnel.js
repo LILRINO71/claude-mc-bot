@@ -423,6 +423,14 @@ async function digOne(S, block) {
 // Dig to a goal. Plans again when something changed on the way.
 export async function tunnel(S, makeGoal, { tries = 12, maxNodes, wide = true } = {}) {
   const bot = S.bot
+  const cfg = bot.reflex?.combat?.cfg
+  // In the Nether a chase leads into lava, or into the arms of the rest.
+  if (cfg && /nether/.test(bot.game.dimension)) cfg.holdGround = true
+  try { return await digWay(S, makeGoal, { tries, maxNodes, wide }) } finally { if (cfg) cfg.holdGround = false }
+}
+
+async function digWay(S, makeGoal, { tries, maxNodes }) {
+  const bot = S.bot
   let still = 0
   for (let i = 0; i < tries; i++) {
     check(S)

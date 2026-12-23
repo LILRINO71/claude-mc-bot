@@ -6,17 +6,19 @@ import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTo
 import { ORES, ensurePickaxe, explore, exposed, isNight, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near } from './tunnel.js'
+import { watchNether, nextSquare, bastionsSeen } from './structures.js'
 import { getObsidian, poolSpots, fillBucket, findWater, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
 
 // Four in each furnace: 40 seconds instead of 80, for a few more cobblestones.
-const FAST = { fuel: 'coal', maxFurnaces: 9, per: 3 }
+// Many furnaces at once: each takes a coal of its own, so leave `keep` for later.
+const fast = (bot, keep = 0) => ({ fuel: 'coal', maxFurnaces: Math.max(1, Math.min(9, count(bot, 'coal') - keep)), per: 3 })
 const TEMPLATE = 'netherite_upgrade_smithing_template'
 const ARMOUR = { helmet: 5, chestplate: 8, leggings: 7, boots: 4 }
 const DROP = Object.fromEntries(Object.entries(ORES).filter(([k]) => k !== 'stone').map(([k, v]) => [v.drop, k]))
 
 // Mine several ores in one trip, always the one that is quickest to get to.
 // wants: { drop name: how many to hold }.
-export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = {}) {
+export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, extra = [] } = {}) {
   const { bot } = S
   const t0 = Date.now()
   const id = (n) => bot.registry.blocksByName[n].id
@@ -31,7 +33,9 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
   let fails = 0
   let dir = null
   let wet = 0
-  while (left().length) {
+  // `extra` is taken along while we are at it, never searched for: coal is rare
+  // where the diamonds are.
+  while (Object.keys(wants).some((d) => !extra.includes(d) && count(bot, d) < wants[d])) {
     check(S)
     await sleep(20)
     if (Date.now() - t0 > maxMs) throw new Error(`mining took too long, have ${JSON.stringify(held(bot, wants))}`)
@@ -141,6 +145,7 @@ async function chain(S, h) {
   const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + spares() * 3 + copies() * 7
   const gold = () => Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
+  watchNether(bot)
   await h.wearArmor()
   if (!inNether(bot)) {
     // ---------- on the surface ----------
@@ -200,8 +205,8 @@ async function chain(S, h) {
       await h.attempt('iron', async () => {
         const need = iron() - count(bot, 'iron_ingot')
         if (need > 0) {
-          await gatherOres(S, { raw_iron: need, coal: 16 }, { maxMs: 8 * 60000 })
-          if (count(bot, 'raw_iron')) { await smelt(S, 'raw_iron', count(bot, 'raw_iron'), FAST); await pickUpPlaced(S, 'furnace') }
+          await gatherOres(S, { raw_iron: need, coal: 22 }, { maxMs: 8 * 60000 })
+          if (count(bot, 'raw_iron')) { await smelt(S, 'raw_iron', count(bot, 'raw_iron'), fast(bot, 8)); await pickUpPlaced(S, 'furnace') }
         }
         for (const k of missing()) await ensureItem(S, k, 1)
         if (count(bot, 'iron_pickaxe') < 2 && !hasPick(3)) await ensureItem(S, 'iron_pickaxe', 2)
@@ -210,7 +215,7 @@ async function chain(S, h) {
         // Cooked meat fills twice as much, and the coal is there.
         for (const raw of ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit']) {
           if (count(bot, raw) < 2 || count(bot, 'coal') < count(bot, raw)) continue
-          try { await smelt(S, raw, count(bot, raw), { ...FAST, per: 2 }) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
+          try { await smelt(S, raw, count(bot, raw), { ...fast(bot, 8), per: 2 }) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
         }
         await pickUpPlaced(S, 'furnace')
         await pickUpPlaced(S, 'crafting_table')
@@ -240,8 +245,8 @@ async function chain(S, h) {
     }
     await h.attempt('diamonds and gold', async () => {
       const g = Math.max(0, gold() - count(bot, 'gold_ingot'))
-      await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 10 }, { maxMs: 25 * 60000 })
-      if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), FAST); await pickUpPlaced(S, 'furnace') }
+      await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 12 }, { maxMs: 25 * 60000, extra: ['coal'] })
+      if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), fast(bot, 4)); await pickUpPlaced(S, 'furnace') }
       for (const k of pieces()) { await ensureItem(S, `diamond_${k}`, 1); await h.wearArmor() }
       while (spares()) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
       if (!count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
@@ -279,7 +284,7 @@ async function chain(S, h) {
   }
   await h.attempt('netherite', async () => {
     const n = count(bot, 'ancient_debris')
-    if (n) { await smelt(S, 'ancient_debris', n, FAST); await pickUpPlaced(S, 'furnace') }
+    if (n) { await smelt(S, 'ancient_debris', n, fast(bot)); await pickUpPlaced(S, 'furnace') }
     if (copies()) {
       if (!has(bot, 'netherrack', copies())) await mine(S, 'netherrack', copies())
       await ensureItem(S, TEMPLATE, todo().length)
@@ -308,33 +313,24 @@ async function findPool(S) {
   }
 }
 
-// Bastions and fortresses stand one to a square of 27 by 27 chunks, somewhere
-// in its first 23 (the game's own structure settings). So go from the middle of
-// one square to the middle of the next, low down in the rock, and look around.
+// Go from square to square, low down in the rock, until a chest has a template.
 async function findTemplate(S) {
   const { bot } = S
-  const r = await lootBastion(S)
-  if (r.found) return
-  const REGION = 27 * 16
-  const mid = 12 * 16
-  const at = (v) => Math.floor(v / REGION)
-  S.regions ??= new Set()
-  for (let hop = 0; hop < 14; hop++) {
+  const map = watchNether(bot)
+  const done = S.regions ??= new Set()
+  if ((await lootBastion(S)).found) return
+  for (let hop = 0; hop < 24; hop++) {
     if (!inNether(bot)) throw new Error('no longer in the Nether')
-    const me = bot.entity.position
-    let best = null
-    for (let x = at(me.x) - 1; x <= at(me.x) + 1; x++) for (let z = at(me.z) - 1; z <= at(me.z) + 1; z++) {
-      if (S.regions.has(`${x},${z}`)) continue
-      const p = { x: x * REGION + mid, z: z * REGION + mid }
-      const d = Math.abs(p.x - me.x) + Math.abs(p.z - me.z)
-      if (!best || d < best.d) best = { ...p, d, k: `${x},${z}` }
-    }
-    if (!best) throw new Error('no bastion around here')
-    S.regions.add(best.k)
-    S.log('survival', `looking for a bastion toward ${best.x} ${best.z}`)
-    await goFar(S, best, () => bastionChests(S).length > 0)
-    const got = await lootBastion(S)
-    if (got.found) return
+    const to = nextSquare(map, bot.entity.position, done)
+    if (!to) throw new Error('no bastion around here')
+    S.log('survival', `${to.bastion ? 'going to the bastion at' : 'looking for a bastion toward'} ${to.x} ${to.z}; fortresses in ${[...map.fortress].join(' ') || 'none'}`)
+    await goFar(S, to, to.bastion
+      ? () => bastionChests(S).length > 0
+      : () => map.fortress.has(to.k) || bastionsSeen(map, done).length > 0)
+    if (!to.bastion && bastionsSeen(map, done).length) continue
+    if (!to.bastion && map.fortress.has(to.k)) continue
+    if ((await lootBastion(S)).found) return
+    done.add(to.k)
   }
   throw new Error('no template found')
 }
