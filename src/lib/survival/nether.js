@@ -137,6 +137,16 @@ export async function fillBucket(S, range = 64) {
   await scoopUp(S, src)
 }
 
+// In the water anyway: any still water in reach will do, also deep under.
+export async function dip(S) {
+  const { bot } = S
+  if (!has(bot, 'bucket') || has(bot, 'water_bucket')) return
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  const src = bot.findBlocks({ matching: (b) => b.name === 'water' && b.metadata === 0, maxDistance: 5, count: 60 }).filter((p) => p.offset(0.5, 0.8, 0.5).distanceTo(eye) < 3.5)
+  if (!src.length) return
+  try { await scoopUp(S, src); S.log('survival', 'filled the bucket while in the water') } catch (err) { if (err instanceof Abort) throw err }
+}
+
 async function scoopUp(S, src) {
   const { bot } = S
   const here = bot.entity.position

@@ -2,6 +2,7 @@
 // sent so far. The game puts one of the two in each square of 27 by 27 chunks,
 // starting in its first 23, so a square with a fortress has no bastion.
 
+import { Vec3 } from 'vec3'
 import { inNether } from './nether.js'
 
 const SIDE = 27
@@ -34,6 +35,25 @@ export function watchNether(bot) {
   bot.on('chunkColumnLoad', (p) => look(p.x >> 4, p.z >> 4))
   for (const c of bot.world.getColumns()) look(Number(c.chunkX), Number(c.chunkZ))
   return map
+}
+
+// Open water at sea level, one spot for each chunk the server has sent.
+export function watchWater(bot) {
+  if (bot.lakes) return bot.lakes
+  const lakes = bot.lakes = []
+  const water = bot.registry.blocksByName.water.minStateId // still water, not flowing
+  const air = bot.registry.blocksByName.air.minStateId
+  const look = (cx, cz) => {
+    if (bot.game.dimension !== 'overworld') return
+    const col = bot.world.getColumn(cx, cz)
+    if (!col || lakes.some((p) => p.x >> 4 === cx && p.z >> 4 === cz)) return
+    for (let x = 1; x < 16; x += 3) for (let z = 1; z < 16; z += 3) {
+      if (col.getBlockStateId(new Vec3(x, 62, z)) === water && col.getBlockStateId(new Vec3(x, 63, z)) === air) { lakes.push(new Vec3(cx * 16 + x, 62, cz * 16 + z)); return }
+    }
+  }
+  bot.on('chunkColumnLoad', (p) => look(p.x >> 4, p.z >> 4))
+  for (const c of bot.world.getColumns()) look(Number(c.chunkX), Number(c.chunkZ))
+  return lakes
 }
 
 // Squares with a bastion in them that we have seen. One brick chunk alone can

@@ -6,8 +6,8 @@ import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTo
 import { ORES, ensurePickaxe, explore, exposed, isNight, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near } from './tunnel.js'
-import { watchNether, nextSquare, bastionsSeen } from './structures.js'
-import { getObsidian, poolSpots, fillBucket, findWater, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
+import { watchNether, nextSquare, bastionsSeen, watchWater } from './structures.js'
+import { getObsidian, poolSpots, fillBucket, findWater, dip, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
 
 // Four in each furnace: 40 seconds instead of 80, for a few more cobblestones.
 // Many furnaces at once: each takes a coal of its own, so leave `keep` for later.
@@ -39,7 +39,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
     check(S)
     await sleep(20)
     if (Date.now() - t0 > maxMs) throw new Error(`mining took too long, have ${JSON.stringify(held(bot, wants))}`)
-    if (inWater(bot)) await escapeWater(S)
+    if (inWater(bot)) { await dip(S); await escapeWater(S) }
     await waitCombat(S)
     await dropJunk(bot)
     await toolUpkeep(S)
@@ -146,6 +146,18 @@ async function chain(S, h) {
   const gold = () => Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
   watchNether(bot)
+  const lakes = watchWater(bot)
+  // To the nearest water we have seen, unless some is close or all is too far.
+  const toLake = async (max) => {
+    if (waterNear(S, 64).length) return
+    const me = bot.entity.position
+    const far = (p) => Math.hypot(p.x - me.x, p.z - me.z)
+    const p = [...lakes, ...(S.waterSeen ? [S.waterSeen] : [])].sort((a, b) => far(a) - far(b))[0]
+    if (!p || far(p) > max) return
+    log('survival', `going to the water at ${p.x} ${p.z}`)
+    await goFar(S, p, () => waterNear(S, 40).length > 0, [-60, 200])
+    if (!waterNear(S, 100).length) await tunnel(S, (b) => near(b, p, 30)) // right under it
+  }
   await h.wearArmor()
   if (!inNether(bot)) {
     // ---------- on the surface ----------
@@ -229,7 +241,7 @@ async function chain(S, h) {
     if (!has(bot, 'water_bucket') && count(bot, 'obsidian') < 10) {
       // no water about: the caves below have some, see gatherOres
       try {
-        if (S.waterSeen && !waterNear(S, 64).length && S.waterSeen.distanceTo(bot.entity.position) < 200) await goFar(S, S.waterSeen, () => waterNear(S, 40).length > 0, [-60, 200])
+        await toLake(150)
         await fillBucket(S, 112)
         mark('water')
       } catch (err) { if (err instanceof Abort) throw err; log('survival', `water: ${err.message}, later`) }
@@ -257,7 +269,7 @@ async function chain(S, h) {
     if (count(bot, 'obsidian') < 10) {
       await h.attempt('obsidian', async () => {
         S.tunnelStop = null
-        if (!has(bot, 'water_bucket')) await findWater(S)
+        if (!has(bot, 'water_bucket')) { await toLake(300); await findWater(S) }
         await findPool(S)
         await getObsidian(S, 10)
       }, 6)
