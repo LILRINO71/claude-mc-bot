@@ -6,6 +6,7 @@
 
 const DRAW = 21 // one tick of margin on the server's 20
 const SPEED = 3
+const NO_ARROWS = new Set(['enderman', 'breeze']) // one teleports away from them, the other throws them back
 const HEALING = new Set([24, 25]) // healing and strong healing in the 1.21.11 potion registry
 
 // Pitch (radians, up is positive) that hits a point `d` away and `h` above the
@@ -65,13 +66,18 @@ export class Bow {
     if (!this.drawn) return
     this.drawn = 0
     this.bot.handBusy = false
-    // changing the hotbar slot drops the draw without a shot
+    this.letGo()
+  }
+
+  // Changing the hotbar slot drops the draw without a shot, and ends a meal.
+  letGo() {
     const s = this.bot.quickBarSlot
     this.bot.setQuickBarSlot((s + 1) % 9)
     this.bot.setQuickBarSlot(s)
   }
 
-  armed() { return this.c.cfg.bow && !!this.item((n) => n === 'bow') && !!this.item((n) => /arrow$/.test(n)) }
+  // Can we shoot, and at `t` when it is given?
+  armed(t) { return this.c.cfg.bow && !NO_ARROWS.has(t?.name) && !!this.item((n) => n === 'bow') && !!this.item((n) => /arrow$/.test(n)) }
 
   // Out of sword reach for a while yet, in sight, and we have arrows. Also when
   // the sword has not reached it for two seconds: it stands where we cannot go.
@@ -81,7 +87,7 @@ export class Bow {
     if (this.c.cd.tick - this.c.lastAttackTick < 5 || this.last !== t.id) this.reachedAt = this.c.cd.tick
     this.last = t.id
     const stuck = this.c.cd.tick - this.reachedAt > 40 && hd + dy > 4
-    return (hd > (this.drawn ? 5.5 : 9) || dy > 3.5 || stuck) && hd < 48 && this.armed() && !this.bot.entity.isInWater && this.c.canSee(t)
+    return (hd > (this.drawn ? 5.5 : 9) || dy > 3.5 || stuck) && hd < 48 && this.armed(t) && !this.bot.entity.isInWater && this.c.canSee(t)
   }
 
   // Returns true while it owns this tick.

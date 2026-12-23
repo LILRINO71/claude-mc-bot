@@ -61,26 +61,27 @@ export function bestTool(bot, kind) {
 
 const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 1, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 16, basalt: 0, smooth_basalt: 0, soul_sand: 0, soul_soil: 0, magma_cream: 0, blackstone: 32, quartz: 0, gold_nugget: 0, redstone: 0, lapis_lazuli: 0, raw_copper: 0, cobweb: 0, string: 8, bone: 0, arrow: 64, spectral_arrow: 0, bone_block: 0, polished_blackstone_bricks: 0, cracked_polished_blackstone_bricks: 0, polished_basalt: 0, snout_armor_trim_smithing_template: 0, amethyst_block: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
 
-// Toss junk so the inventory never fills up while mining.
+// Toss junk so the inventory never fills up while mining. bot.wanted(name) says
+// what the task is after: that is never junk.
 const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
   const better = bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name))
   for (const it of bot.inventory.items()) {
-    if (!LITTER.test(it.name) || it.name === 'wooden_pickaxe' && !better) continue
+    if (!LITTER.test(it.name) || it.name === 'wooden_pickaxe' && !better || bot.wanted?.(it.name)) continue
     if (it.name.endsWith('_wool') && it.count >= 3) continue // enough for a bed
     try { await bot.tossStack(it) } catch {}
   }
   // a second helmet or sword is dead weight; a second pickaxe is not
   const seen = new Set()
   for (const it of bot.inventory.items()) {
-    if (it.stackSize !== 1 || /_pickaxe$|bucket|potion|totem|enchanted_book|_bed$/.test(it.name)) continue
+    if (it.stackSize !== 1 || /_pickaxe$|bucket|potion|totem|enchanted_book|_bed$/.test(it.name) || bot.wanted?.(it.name)) continue
     if (seen.has(it.name)) { try { await bot.tossStack(it) } catch {} }
     seen.add(it.name)
   }
   for (const [name, keep] of Object.entries(JUNK)) {
     const total = count(bot, name)
-    if (total <= keep) continue
+    if (total <= keep || bot.wanted?.(name)) continue
     let extra = total - keep
     for (const it of bot.inventory.items().filter((i) => i.name === name)) {
       if (extra <= 0) break
@@ -94,7 +95,7 @@ export async function dropJunk(bot, minFree = 5) {
   if (!bot.bagKeeps) return
   for (const it of bot.inventory.items()) {
     if (bot.inventory.emptySlotCount() >= minFree + 3) return
-    if (bot.bagKeeps.test(it.name) || bot.registry.foodsByName[it.name]) continue
+    if (bot.bagKeeps.test(it.name) || bot.registry.foodsByName[it.name] || bot.wanted?.(it.name)) continue
     try { await bot.tossStack(it) } catch {}
   }
 }
@@ -263,6 +264,10 @@ export async function waitCombat(S, maxMs = 60000) {
   const end = Date.now() + maxMs
   S.bot.pathfinder.setGoal(null)
   let farSince = null
+  let foe = null // whom we fight, and when that last got us anywhere
+  let near = 0
+  let hurt = 0
+  let gainAt = 0
   while (c.target && Date.now() < end) {
     check(S)
     if (passBy(S)) break
@@ -272,20 +277,39 @@ export async function waitCombat(S, maxMs = 60000) {
       farSince ??= Date.now()
       if (Date.now() - farSince > 2000) { dropTarget(c); break }
     } else farSince = null
+    // No hit and not a step nearer for five seconds: it is across a chasm or in
+    // a pit, and waiting here only gets us shot.
+    const hit = c.lastHurt?.get(c.target.id)
+    if (c.target !== foe || d < 3.5 || d < near - 0.5 || hit !== hurt || c.bow?.drawn || bot.handBusy || bot.hazard) {
+      near = c.target === foe ? Math.min(near, d) : d
+      foe = c.target
+      hurt = hit
+      gainAt = Date.now()
+    } else if (!c.explicit && Date.now() - gainAt > 5000) {
+      S.log('survival', `cannot get at the ${foe.name}: going on`)
+      c.ignored?.set(foe.id, Date.now() + 30000)
+      break
+    }
     await sleep(200)
   }
   if (c.target && !c.explicit) dropTarget(c)
   await S.recover?.()
   // Behind our own walls there is time to heal in full.
   const wall = bot.reflex?.wall
-  if (wall?.on && bot.health < 17) {
+  if (wall?.on && bot.health < 17 && canHeal(bot)) {
     if (wall.open().length) await wall.close()
-    for (const t0 = Date.now(); bot.health < 18 && Date.now() - t0 < 45000 && !wall.busy && !c.target;) { check(S); await sleep(250) }
+    for (const t0 = Date.now(); bot.health < 18 && canHeal(bot) && Date.now() - t0 < 45000 && !wall.busy && !c.target;) { check(S); await sleep(250) }
   }
   // Hurt and nothing near: heal before going on (food 18+ heals in seconds).
   const until = Date.now() + 20000
-  while (bot.health < 9 && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { check(S); await sleep(250) }
+  let hp = bot.health // falling again: something does get at us
+  while (bot.health < 9 && bot.health >= hp && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { hp = bot.health; check(S); await sleep(250) }
 }
+
+// Health comes back only on a full stomach, or with something in the bag that
+// the reflex eats: it leaves raw chicken and rotten flesh alone.
+const EATEN = /^(cooked_\w+|(enchanted_)?golden_apple|golden_carrot|baked_potato|bread|pumpkin_pie|beetroot_soup|mushroom_stew|rabbit_stew|carrot|apple|melon_slice|sweet_berries|glow_berries|cookie|beef|porkchop|mutton|potato)$/
+export const canHeal = (bot) => bot.food >= 18 || bot.inventory.items().some((i) => EATEN.test(i.name))
 
 // The combat reflex never runs from zombies or skeletons. Without a weapon we
 // lose to a skeleton or to two mobs at once (two skeletons killed the bot
@@ -320,7 +344,7 @@ export function dangers(bot) {
 const xyz = (e) => ({ x: e.position.x, y: e.position.y, z: e.position.z })
 
 export function hostiles(bot, range) {
-  return Object.values(bot.entities).filter((e) => e !== bot.entity && e.isValid && isHostile(e) && e.position.distanceTo(bot.entity.position) <= range)
+  return Object.values(bot.entities).filter((e) => e !== bot.entity && e.isValid && (isHostile(e) || bot.reflex?.combat?.attackedBy(e)) && e.position.distanceTo(bot.entity.position) <= range)
 }
 
 async function flee(S) {
@@ -395,7 +419,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     await waitCombat(S)
     if (dig) await cutBamboo(S, i > 0)
     useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater, place })
-    if (goal.isEnd(bot.entity.position.floored())) return true
+    if (goal.isEnd(bot.entity.position.offset(0, 0.2, 0).floored())) return true
     let why = null
     const t0 = Date.now()
     const stat = tracePath(bot)
@@ -439,7 +463,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     try {
       await bot.pathfinder.goto(goal)
       // It also resolves when the search ended with an empty path: no way at all.
-      if (stat.status !== 'noPath' || goal.isEnd(bot.entity.position.floored())) return true
+      if (stat.status !== 'noPath' || goal.isEnd(bot.entity.position.offset(0, 0.2, 0).floored())) return true
       lastErr = new Error('no path')
     } catch (err) {
       lastErr = err
@@ -449,7 +473,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
       if (process.env.DEBUG_PATH && Date.now() - t0 > 4000) S.log('path', `${goal.constructor.name} ${why ?? lastErr?.message ?? 'ok'} ${((Date.now() - t0) / 1000).toFixed(1)} s ${stat.text()}`)
     }
     if (why === 'abort') throw new Abort()
-    if (goal.isEnd(bot.entity.position.floored())) return true
+    if (goal.isEnd(bot.entity.position.offset(0, 0.2, 0).floored())) return true
     if ((why === 'combat' || why === 'hazard' || /goal was changed/i.test(lastErr?.message ?? '')) && ++fights < 20) {
       i--
       // the reflex clears the goal itself, often before the watch sees it
@@ -470,7 +494,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
 // Walk to whichever of `places` ([{ pos, goal }]) is cheapest to reach: one
 // search over all of them. Returns the pos we ended at.
 export async function gotoAny(S, places, opts) {
-  const here = () => { const p = S.bot.entity.position.floored(); return places.find((q) => q.goal.isEnd(p)) }
+  const here = () => { const p = S.bot.entity.position.offset(0, 0.2, 0).floored(); return places.find((q) => q.goal.isEnd(p)) }
   if (!here()) await goto(S, places.length === 1 ? places[0].goal : new goals.GoalCompositeAny(places.map((q) => q.goal)), opts)
   const q = here()
   if (!q) throw new Error('goto failed: ended beside the goal')
@@ -486,8 +510,11 @@ export function liquidNear(bot, pos, which = ['lava']) {
     const b = bot.blockAt(pos.offset(dx, dy, dz))
     if (b && which.includes(b.name)) return b.name
   }
-  return null
+  // Gravel or sand on top comes down with it and opens its own place.
+  const up = pos.offset(0, 1, 0)
+  return LOOSE.test(bot.blockAt(up)?.name ?? '') ? liquidNear(bot, up, which) : null
 }
+export const LOOSE = /^(gravel|sand|red_sand|suspicious_.*|.*concrete_powder)$/
 
 function eyeDist(bot, pos) {
   return bot.entity.position.offset(0, 1.62, 0).distanceTo(pos.offset(0.5, 0.5, 0.5))
@@ -585,7 +612,7 @@ export async function digAt(S, pos, { reach = false } = {}) {
   if (!block || block.name === 'air' || block.name === 'cave_air' || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return false
   if (liquidNear(bot, pos)) throw new Error(`lava next to ${block.name} at ${pos}`)
   const t0 = Date.now()
-  if (eyeDist(bot, pos) > (reach ? 4.4 : 1.9) || !reach && !new GoalAdjacent(pos).isEnd(bot.entity.position.floored())) {
+  if (eyeDist(bot, pos) > (reach ? 4.4 : 1.9) || !reach && !new GoalAdjacent(pos).isEnd(bot.entity.position.offset(0, 0.2, 0).floored())) {
     // a tunnel takes ~1.5 s per block; walks that get nowhere end much sooner
     await goto(S, reach ? new GoalReach(pos) : new GoalAdjacent(pos), { timeout: 25000 + eyeDist(bot, pos) * 2000, tries: 1 })
   }
@@ -1025,9 +1052,15 @@ export async function smelt(S, input, n, opts = {}) {
 // Collect a smelt job's output, waiting until every furnace is empty.
 export async function smeltFinish(S, job) {
   const bot = S.bot
-  const deadline = Date.now() + job.perFurnace * 10000 + 60000
+  // In short naps: a stopped task has to notice before the next one starts, and
+  // a mob can come by meanwhile.
   const ready = job.started + job.perFurnace * 10000
-  if (Date.now() < ready) await sleep(Math.min(ready - Date.now(), job.perFurnace * 10000))
+  while (Date.now() < ready) {
+    check(S)
+    await waitCombat(S)
+    await sleep(Math.max(20, Math.min(ready - Date.now(), 500)))
+  }
+  const deadline = Date.now() + job.perFurnace * 10000 + 60000
   let got = 0
   while (Date.now() < deadline) {
     check(S)
@@ -1046,7 +1079,7 @@ export async function smeltFinish(S, job) {
       })
     }
     if (remaining === 0) break
-    await sleep(Math.min(remaining * 10000 / job.furnaces.length + 500, 10000))
+    for (const next = Date.now() + Math.min(remaining * 10000 / job.furnaces.length + 500, 10000); Date.now() < next;) { check(S); await sleep(250) }
   }
   await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
   S.log('survival', `smelted ${got} ${job.outName ?? job.input}`)

@@ -205,6 +205,10 @@ export async function pursue(bot, task, ref, { range = 2, until = null, searchMs
   let best = null // closest we got to where it stands now
   const moved = () => { anchor = bot.entity.position.clone(); anchorAt = Date.now() }
   const combat = bot.reflex?.combat
+  let foughtAt = Date.now() // last time no mob held us up, or we hurt the one that does
+  let ignoreUntil = 0
+  let wasDefending = true
+  const heed = () => { if (ignoreUntil) { combat.autoDefend = wasDefending; ignoreUntil = 0 } }
   const busy = () => !!(bot.hazard || bot.handBusy || combat?.target)
   const dbg = process.env.DEBUG_TRACK ? setInterval(() => {
     const e = ref.get()
@@ -218,6 +222,8 @@ export async function pursue(bot, task, ref, { range = 2, until = null, searchMs
   }
   const onPath = (r) => { livePath = r.path }
   const onTick = () => {
+    if (!combat?.target || combat.cd.tick - (combat.lastHurt.get(combat.target.id) ?? -Infinity) < 5) foughtAt = Date.now()
+    if (Date.now() > ignoreUntil) heed()
     if (task.aborted) return
     if (mode === 'path') return sprintJumpTick(bot, livePath, stats)
     if (mode !== 'run' || busy()) return
@@ -238,6 +244,15 @@ export async function pursue(bot, task, ref, { range = 2, until = null, searchMs
       if (until?.(e)) return 'caught'
       const me = bot.entity.position
       if (anchor.distanceTo(me) > 3) moved()
+      // A mob that is in sight but out of reach would hold us here for ever: after
+      // 5 s without a hit on it, go on and let it be for a while.
+      if (combat?.target && Date.now() - foughtAt > 5000) {
+        log('mobility', `pursue ${ref.key}: cannot get at the ${combat.target.name}, going on`)
+        combat.dropTarget()
+        if (!ignoreUntil) wasDefending = combat.autoDefend
+        combat.autoDefend = false
+        ignoreUntil = Date.now() + 10000
+      }
       if (busy()) { halt(); moved(); await sleep(100); continue }
 
       if (e) {
@@ -319,6 +334,7 @@ export async function pursue(bot, task, ref, { range = 2, until = null, searchMs
     }
     return 'stopped'
   } finally {
+    heed()
     clearInterval(dbg)
     bot.removeListener('path_update', onPath)
     bot.removeListener('physicsTick', onTick)
@@ -341,7 +357,7 @@ export function canFight(bot, e, holding = false) {
   const me = bot.entity.position
   const d = e.position.distanceTo(me)
   if (d <= 3.6) return true
-  if (d < 30 && bot.reflex.combat.bow?.armed() && bot.reflex.combat.canSee(e)) return true
+  if (d < 30 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e)) return true
   if (d > (holding ? 14 : 10)) return false
   if (!bot.entity.onGround) return holding
   return !!walkLine(bot, me, groundBelow(bot, e.position))
@@ -354,10 +370,12 @@ export async function hunt(bot, task, ref, stats, log) {
   let last = ref.get()
   const onDead = (e) => { if (e === last || e === ref.get()) dead = true }
   bot.on('entityDead', onDead)
+  // A mob that cut in goes first, except when an enemy player is close enough to
+  // hit us: the reflex does not turn to a player before he has hit us twice.
+  const turn = (e) => !combat.target || (e.type === 'player' && e.position.distanceTo(bot.entity.position) < 6)
   try {
     while (!task.aborted && !dead) {
-      if (combat.target && combat.target !== ref.get()) { await sleep(100); continue } // a mob cut in
-      await pursue(bot, task, ref, { range: 2, until: (e) => dead || (e && (combat.target === e || canFight(bot, e))) }, stats, log)
+      await pursue(bot, task, ref, { range: 2, until: (e) => dead || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) }, stats, log)
       const e = ref.get()
       if (task.aborted || dead || !e) continue
       last = e

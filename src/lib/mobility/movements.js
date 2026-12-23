@@ -20,6 +20,7 @@
 //    (no breaking next to liquids) and dontMineUnderFallingBlock.
 
 import pathfinderPkg from 'mineflayer-pathfinder'
+import Move from 'mineflayer-pathfinder/lib/move.js'
 import { isHostile } from '../../reflex/combat.js'
 
 const { Movements } = pathfinderPkg
@@ -64,7 +65,8 @@ export function makeMovements(bot) {
   m.digCost = COSTS.digCost
   m.placeCost = COSTS.placeCost
   m.liquidCost = COSTS.liquidCost
-  const hasBucket = bot.inventory.items().some((i) => i.name === 'water_bucket')
+  // Water dries up in the Nether, so a bucket breaks no fall there.
+  const hasBucket = !/nether/.test(bot.game.dimension) && bot.inventory.items().some((i) => i.name === 'water_bucket')
   m.maxDropDown = hasBucket ? COSTS.maxDropBucket : COSTS.maxDropNoWater
   m.scafoldingBlocks = THROWAWAY.map((n) => reg.itemsByName[n]?.id).filter((id) => id !== undefined)
   for (const n of ['magma_block', 'cactus', 'sweet_berry_bush', 'powder_snow', 'soul_fire', 'wither_rose', 'pointed_dripstone']) {
@@ -73,6 +75,26 @@ export function makeMovements(bot) {
 
   const lava = reg.blocksByName.lava.id
   const water = reg.blocksByName.water.id
+
+  // The pathfinder has no way up out of deep water: it compares the top of the
+  // bank with the water under us and finds it too high, and it never rises.
+  // Holding jump against the bank lifts us onto it.
+  const swims = (node) => m.getBlock(node, 0, 0, 0).type === water
+  const jumpUp = m.getMoveJumpUp.bind(m)
+  m.getMoveJumpUp = (node, dir, neighbors) => {
+    const n = neighbors.length
+    jumpUp(node, dir, neighbors)
+    if (neighbors.length > n || !swims(node) || !m.getBlock(node, dir.x, 0, dir.z).physical) return
+    const bank = m.getBlock(node, dir.x, 1, dir.z)
+    if (!bank.safe || !m.getBlock(node, dir.x, 2, dir.z).safe || !m.getBlock(node, 0, 2, 0).safe) return
+    neighbors.push(new Move(bank.position.x, bank.position.y, bank.position.z, node.remainingBlocks, 3 + m.exclusionStep(bank)))
+  }
+  const up = m.getMoveUp.bind(m)
+  m.getMoveUp = (node, neighbors) => {
+    up(node, neighbors)
+    if (swims(node) && m.getBlock(node, 0, 1, 0).type === water && m.getBlock(node, 0, 2, 0).safe) neighbors.push(new Move(node.x, node.y + 1, node.z, node.remainingBlocks, 1))
+  }
+
   const cache = new Map()
   const mobs = Object.values(bot.entities).filter((e) => e !== bot.entity && isHostile(e)).map((e) => e.position.clone())
 
@@ -88,6 +110,8 @@ export function makeMovements(bot) {
     let c = cache.get(key)
     if (c !== undefined) return c
     c = 0
+    // Rise first, then swim: the follower floats up and never gets to a spot deeper down.
+    if (block.type === water && bot.blockAt(p.offset(0, 1, 0), false)?.type === water) { cache.set(key, 1); return 1 }
     const under = bot.blockAt(p.offset(0, -1, 0), false)
     if (!under || under.boundingBox !== 'block') { cache.set(key, 0); return 0 }
     let nearWater = false
@@ -104,6 +128,17 @@ export function makeMovements(bot) {
     cache.set(key, c)
     return c
   })
+
+  // A long drop must not end on something that hurts, nor on leaves, slabs or
+  // stairs: a water bucket fills those up and breaks no fall there.
+  const land = m.getLandingBlock.bind(m)
+  m.getLandingBlock = (node, dir) => {
+    const b = land(node, dir)
+    if (!b || b.liquid) return b
+    const floor = m.getBlock(b.position, 0, -1, 0)
+    if (/^(pointed_dripstone|magma_block)$/.test(floor.name)) return null
+    return node.y - b.position.y > 3 && floor.getProperties?.().waterlogged !== undefined ? null : b
+  }
 
   return m
 }

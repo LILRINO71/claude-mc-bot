@@ -7,9 +7,9 @@
 
 import {
   Abort, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
-  attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, goals, Vec3,
+  attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
-import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
+import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
 import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
@@ -76,6 +76,7 @@ export async function install(bot, log) {
       throw err
     } finally {
       bot.handBusy = false
+      bot.wanted = null
       S.busy = false
       stopWatch()
       if (!t.aborted && S.task === t) bot.pathfinder.setGoal(null) // done means standing still
@@ -130,7 +131,10 @@ export async function install(bot, log) {
     ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => (goal === 'netherite_armor' ? netheriteArmour(S, { attempt, ensureWood, wearArmor }) : progress(goal))))
 
   R('gather_ores', 'Mine several ores in one trip, always the quickest to reach, until we hold the numbers given. args: {wants: {diamond?, raw_gold?, raw_iron?, coal?, redstone?, lapis_lazuli?, ancient_debris?}, range?=48}',
-    ({ wants, range = 48 }) => task('gather_ores', () => gatherOres(S, wants, { range: Number(range) })))
+    ({ wants, range = 48 }) => task('gather_ores', () => {
+      bot.wanted = (n) => n in wants // redstone and lapis are junk to everybody else
+      return gatherOres(S, wants, { range: Number(range) })
+    }))
 
   R('sleep', 'If it is night: find, place or craft a bed and sleep. args: {force?, maxMs?}',
     ({ force = false, maxMs }) => task('sleep', () => sleepInBed(S, { force, maxMs: maxMs ? Number(maxMs) : undefined })))
@@ -154,7 +158,7 @@ export async function install(bot, log) {
     ({ x, y, z }) => task(`tunnel to ${x ?? ''} ${y ?? ''} ${z ?? ''}`, async () => {
       const t0 = Date.now()
       const from = bot.entity.position.floored()
-      const r = await tunnel(S, x === undefined ? (b) => downTo(b, Number(y)) : (b) => near(b, { x: Number(x), y: y === undefined ? undefined : Number(y), z: Number(z) }, 1))
+      const r = await tunnel(S, x === undefined ? (b) => (Number(y) > b.entity.position.y ? upTo : downTo)(b, Number(y)) : (b) => near(b, { x: Number(x), y: y === undefined ? undefined : Number(y), z: Number(z) }, 1))
       return { ...r, from, at: bot.entity.position.floored(), ms: Date.now() - t0 }
     }))
 
@@ -192,6 +196,8 @@ export async function install(bot, log) {
     const t0 = Date.now()
     const before = count(bot, info.drop)
     S.lightTunnels = true
+    const others = bot.wanted
+    bot.wanted = (nm) => nm === info.drop || !!others?.(nm) // also between two tries
     try {
       await attempt(`mine_for ${kind}`, async () => {
         const left = n - (count(bot, info.drop) - before)
@@ -201,7 +207,7 @@ export async function install(bot, log) {
         await ensurePickTier(info.tier)
         if (left > 0) await mine(S, kind, left, { y: info.bestY, maxDist: range, maxMs: 30 * 60000, side: kind === 'coal' ? null : coalSide })
       }, 6)
-    } finally { S.lightTunnels = false }
+    } finally { S.lightTunnels = false; bot.wanted = others }
     const res = { got: count(bot, info.drop) - before, item: info.drop, y: Math.floor(bot.entity.position.y), ms: Date.now() - t0 }
     if (back) res.back = await goBack(S)
     return res
@@ -236,6 +242,8 @@ export async function install(bot, log) {
     const t0 = Date.now()
     const have = () => (item === 'food' ? foodCount(bot) : item === 'log' ? count(bot, isLog) : item === 'planks' ? count(bot, isPlanks) : item === 'cobblestone' ? cobbleCount(bot) : count(bot, item))
     let rounds = 0
+    const others = bot.wanted
+    bot.wanted = (nm) => nm === item || !!others?.(nm) // until the task ends
     S.trail = [bot.entity.position.floored()]
     const mining = !['log', 'planks', 'food'].includes(item)
     if (mining && have() < n) await attempt('mining kit', () => miningKit())
@@ -366,7 +374,8 @@ export async function install(bot, log) {
     if (p && tierOf(p.name) >= tier) return
     if (tier >= 1) await ensurePickTier(tier - 1)
     const prefix = ['wooden', 'stone', 'iron', 'diamond'][tier]
-    await ensureWood(8)
+    // The table takes 4 planks, the sticks 2, a wooden pickaxe 3.
+    await ensureWood(tier ? 8 : 9)
     await ensureMaterial(prefix, 3)
     await ensureItem(S, `${prefix}_pickaxe`, 1)
   }
@@ -454,7 +463,7 @@ export async function install(bot, log) {
   // Badly hurt with mobs about: wall ourselves in and heal before going on.
   async function recover() {
     if (S.recovering || S.guarding || S.hurry || bot.health > 10 || inWater(bot)) return
-    if (bot.food < 18 && !foodCount(bot)) { // would not heal: no use hiding, find something to eat
+    if (!canHeal(bot)) { // would not heal: no use hiding, find something to eat
       if (S.foraging || /nether|end/.test(bot.game.dimension) || Date.now() - (S.foraged ?? 0) < 120000) return
       S.foraging = true
       try { await stockUp() } finally { S.foraging = false; S.foraged = Date.now() }
@@ -466,8 +475,15 @@ export async function install(bot, log) {
     if (!up && cobbleCount(bot) < 9) return
     S.recovering = true
     log('survival', `hurt (${bot.health.toFixed(0)} HP): hiding to heal`)
-    const healed = () => (bot.health >= 18 || bot.food < 18 && !foodCount(bot)) && !(up && isNight(bot))
-    try { await (up ? burrow : shelter)(S, { force: true, until: healed }) } catch (err) {
+    const healed = () => (bot.health >= 18 || !canHeal(bot)) && !(up && isNight(bot))
+    const opts = { force: true, until: healed }
+    try {
+      try { await (up ? burrow : shelter)(S, opts) } catch (err) {
+        if (err instanceof Abort || !up || buildBlocks(bot) < 11) throw err
+        log('survival', `${err.message}; building a box instead`) // rock, water or a bridge under us
+        await shelter(S, opts)
+      }
+    } catch (err) {
       if (err instanceof Abort) throw err
       S.recoverFailed = Date.now()
       log('survival', `could not hide: ${err.message}`)

@@ -1,6 +1,8 @@
 // Many bots at once, each alone in its own part of a world, each with one job.
 // Usage: node test/fleet.js <tests.json> [bots at once]
 //   PORTS=25590,25591: local test servers, bots are shared out over them
+//   WILD=25590: only these servers let creatures spawn by themselves, for the
+//   tests on natural ground. That costs a server 80 creatures for each bot.
 //   REPEAT=2: run every test that often. ONLY=a,b: only these tests
 //   FREE_GB=4, MAX_TICK=42: start no more bots with less free memory than
 //   this, or while the servers need longer than this for a tick
@@ -18,6 +20,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const file = process.argv[2]
 const AT_ONCE = Number(process.argv[3] ?? 100)
 const PORTS = (process.env.PORTS ?? '25590,25591,25592').split(',').map(Number)
+const WILD = (process.env.WILD ?? String(PORTS[0])).split(',').map(Number)
 const only = process.env.ONLY?.split(',')
 const BASE = Number(process.env.CONTROL ?? 4100)
 const FREE = Number(process.env.FREE_GB ?? 4)
@@ -30,9 +33,9 @@ const servers = await Promise.all(PORTS.map(async (port) => {
   const rcon = await Rcon.connect({ host: '127.0.0.1', port: port + 5, password: 'localtest', timeout: 60000 })
   let tail = Promise.resolve()
   const cmd = (c) => { const p = tail.then(() => rcon.send(c)); tail = p.catch(() => {}); return p }
-  return { port, cmd, rcon, lane: 0, busy: 0 }
+  return { port, cmd, rcon, lane: 0, busy: 0, wild: WILD.includes(port), free: [] }
 }))
-for (const s of servers) for (const c of ['time set noon', 'gamerule advance_time false', 'gamerule advance_weather false', 'weather clear', 'gamerule spawn_radius 0']) await s.cmd(c).catch(() => {})
+for (const s of servers) for (const c of [`gamerule spawn_mobs ${s.wild}`, 'time set noon', 'gamerule advance_time false', 'gamerule advance_weather false', 'weather clear', 'gamerule spawn_radius 0']) await s.cmd(c).catch(() => {})
 
 const GEAR = { leather: 'leather', iron: 'iron', diamond: 'diamond', netherite: 'netherite', nether: 'diamond' }
 const PARTS = { head: 'helmet', chest: 'chestplate', legs: 'leggings', feet: 'boots' }
@@ -86,6 +89,7 @@ class Bot {
     for (let i = 0; i < 90; i++) { if (/passed/.test(await cmd(`execute in ${dim} if loaded ${x} ${y} ${z} if loaded ${x + 24} ${y} ${z + 24} if loaded ${x - 24} ${y} ${z - 24}`))) break; await sleep(1000) }
     await sleep(2000)
     const in_ = (c) => cmd(`execute in ${dim} run ${c}`)
+    await in_(`kill @e[type=!player,x=${x - 40},z=${z - 40},y=${y - 60},dx=80,dy=120,dz=80]`) // from an earlier test
     if (where === 'surface') {
       // dry land near by
       for (let i = 0; i < 12; i++) {
@@ -93,6 +97,7 @@ class Bot {
         if (/passed/.test(await cmd(`execute in overworld positioned ${a} 0 ${b} positioned over motion_blocking_no_leaves unless block ~ ~-1 ~ water unless block ~ ~-1 ~ lava`))) break
       }
     } else if (where === 'sky') {
+      for (const h of [184, 200, 216]) await in_(`fill ${x - 24} ${h} ${z - 24} ${x + 24} ${h + 12} ${z + 24} air`)
       await in_(`fill ${x - 15} 199 ${z - 15} ${x + 15} 199 ${z + 15} stone`)
       await in_(`tp ${this.name} ${x + 0.5} 200 ${z + 0.5}`) // it sank while it waited
     } else {
@@ -134,8 +139,9 @@ class Bot {
 let n = 0
 async function runOne(t, server, id) {
   const row = { name: t.name, area: t.area, id, server: server.port, deaths: 0, low: 20 }
-  const lane = server.lane++
-  // Lanes lie on a spiral-free grid, 1200 blocks apart: no two bots in sight.
+  // Natural ground is used up by a test, the other places are built anew.
+  const lane = server.wild ? server.lane++ : server.free.shift() ?? server.lane++
+  // Lanes lie on a grid, 1200 blocks apart: no two bots in sight.
   const x = 1500 + (lane % 12) * 1200
   const z = -6000 + Math.floor(lane / 12) * 1200
   const name = `F${id}`
@@ -166,7 +172,10 @@ async function runOne(t, server, id) {
     if (foe) foe.api('/act', { action: 'fight', args: { target: name } }).catch(() => {})
     if (t.act) {
       bot.ended = null
-      const r = await bot.api('/act', { action: t.act.action, args: JSON.parse(JSON.stringify(t.act.args ?? {}).replaceAll('FOE', foe?.name ?? '').replace(/"REL(XX)?(-?\d+)"/g, (_, a, v, at, all) => String(Math.round((/"z":$/.test(all.slice(0, at)) ? from[2] : from[0]) + Number(v))))) })
+      const args = JSON.parse(JSON.stringify(t.act.args ?? {}).replaceAll('FOE', foe?.name ?? ''))
+      // "~12" is 12 from where we start.
+      for (const [i, k] of ['x', 'y', 'z'].entries()) if (/^~/.test(args[k])) args[k] = Math.floor(from[i]) + Number(args[k].slice(1) || 0)
+      const r = await bot.api('/act', { action: t.act.action, args })
       if (!r.ok) throw new Error(`action refused: ${r.error}`)
       row.act = String(r.result ?? '').slice(0, 80)
     }
@@ -192,7 +201,7 @@ async function runOne(t, server, id) {
     if (p.mobsDead && !(await dead())) fails.push(foe ? 'the opponent lives' : 'mobs left')
     if (p.taskDone && bot.ended?.how !== 'done') fails.push(`task: ${bot.ended ? `${bot.ended.how} ${bot.ended.text}` : 'not over'}`)
     if (p.has) { const bag = await bot.bag(); for (const [k, v] of Object.entries(p.has)) if ((bag[k] ?? 0) < v) fails.push(`${bag[k] ?? 0} of ${v} ${k}`) }
-    if (p.moved) { const q = await bot.pos(); const d = q ? Math.hypot(q[0] - from[0], q[2] - from[2]) : 0; if (d < p.moved) fails.push(`moved ${Math.round(d)} of ${p.moved}`) }
+    if (p.moved) { const q = await bot.pos(); const d = q ? Math.hypot(q[0] - from[0], q[1] - from[1], q[2] - from[2]) : 0; if (d < p.moved) fails.push(`moved ${Math.round(d)} of ${p.moved}`) }
     if (p.dimension && !(await server.cmd(`data get entity ${name} Dimension`)).includes(p.dimension)) fails.push(`not in ${p.dimension}`)
     if (p.ifServer && !/passed/.test(await server.cmd(`execute at ${name} ${p.ifServer.replaceAll('TAG', tag).replace(/^execute /, '')}`))) fails.push(`not true: ${p.ifServer}`)
     row.fails = fails
@@ -203,6 +212,7 @@ async function runOne(t, server, id) {
     row.fails = [err.message]
   } finally {
     row.last = bot.last
+    if (!server.wild) server.free.push(lane)
     await server.cmd(`kill @e[tag=${tag}]`).catch(() => {})
     bot.child.kill()
     foe?.child.kill()
@@ -218,35 +228,42 @@ for (let r = 0; r < Number(process.env.REPEAT ?? 1); r++) queue.push(...tests)
 const rows = []
 const running = new Set()
 let most = 0
+let bots = 0 // a duel has two
 let sum = 0
 let looks = 0
 let late = 0
 const ticks = async () => { for (const s of servers) s.tick = Number((await s.cmd('tick query')).match(/([\d.]+) ?ms/)?.[1] ?? 0) }
-(async () => { for (;;) { await ticks().catch(() => {}); sum += running.size; looks++; if (servers.some((s) => s.tick > 50)) late++; await sleep(2500) } })()
+(async () => { for (;;) { await ticks().catch(() => {}); sum += bots; looks++; if (servers.some((s) => s.tick > 50)) late++; await sleep(2500) } })()
 const out = file.replace(/\.json$/, '.results.json')
 const begin = Date.now()
 while (queue.length || running.size) {
-  while (queue.length && running.size < AT_ONCE && os.freemem() / 2 ** 30 > FREE) {
-    const server = servers.filter((s) => (s.tick ?? 0) < MAX_TICK).reduce((a, b) => (a && a.busy <= b.busy ? a : b), null)
-    if (!server) break
-    server.busy++
-    const t = queue.shift()
+  while (queue.length && bots < AT_ONCE && os.freemem() / 2 ** 30 > FREE) {
+    // The next test that a server with room can take.
+    const free = servers.filter((s) => (s.tick ?? 0) < MAX_TICK)
+    const next = queue.findIndex((t) => free.some((s) => s.wild === (t.where === 'surface')))
+    if (next < 0) break
+    const [t] = queue.splice(next, 1)
+    const server = free.filter((s) => s.wild === (t.where === 'surface')).reduce((a, b) => (b.busy < a.busy ? b : a))
+    const size = t.duel ? 2 : 1
+    server.busy += size
+    bots += size
     const job = runOne(t, server, ++n).then((row) => {
-      server.busy--
+      server.busy -= size
+      bots -= size
       running.delete(job)
       rows.push(row)
       fs.writeFileSync(out, JSON.stringify(rows, null, 1))
       console.log(`${row.pass ? 'ok  ' : row.broken ? 'TEST' : 'FAIL'} ${row.name}#${row.id} ${row.seconds ?? '-'} s, lowest ${row.low}${row.fails?.length ? ` | ${row.fails.join('; ')}` : ''}${row.setup ? ` | setup: ${row.setup}` : ''}`)
     })
     running.add(job)
-    most = Math.max(most, running.size)
+    most = Math.max(most, bots)
     await sleep(700)
   }
   await Promise.race([...running, sleep(3000)])
   if (Math.floor((Date.now() - begin) / 60000) > (globalThis.min ?? 0)) {
     globalThis.min = Math.floor((Date.now() - begin) / 60000)
 const mspt = servers.map((s) => s.tick)
-    console.log(`-- ${globalThis.min} min: ${running.size} bots at once, ${queue.length} waiting, ${(os.freemem() / 2 ** 30).toFixed(1)} GB free, tick ${mspt.join(' / ')} ms, load ${os.cpus().length} threads`)
+    console.log(`-- ${globalThis.min} min: ${bots} bots at once, ${queue.length} waiting, ${(os.freemem() / 2 ** 30).toFixed(1)} GB free, tick ${mspt.join(' / ')} ms, load ${os.cpus().length} threads`)
   }
 }
 const ok = rows.filter((r) => r.pass).length

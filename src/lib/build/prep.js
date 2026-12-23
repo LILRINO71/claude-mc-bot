@@ -6,7 +6,9 @@ import { THROWAWAY, throwawayCount } from '../mobility/movements.js'
 import { travel } from '../mobility/travel.js'
 import { infoAt, key } from './walk.js'
 
-const SOIL = ['dirt', 'grass_block', 'coarse_dirt', 'podzol', 'rooted_dirt']
+const SOIL = ['dirt', 'grass_block', 'coarse_dirt', 'podzol']
+const ROCK = ['netherrack', 'stone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff', 'blackstone'] // gives nothing without a pickaxe
+const JUNK = /^(rotten_flesh|spider_eye|poisonous_potato|gravel|leaf_litter|feather|ink_sac|egg|brown_egg|blue_egg)$|_(sapling|seeds|dye)$/
 
 // Anywhere within 4 blocks of the site, so that the builder takes over there.
 class AtSite extends goals.Goal {
@@ -82,27 +84,72 @@ export async function climbOut(S, plan, been = null) {
   return true
 }
 
+// Room in the bag for scaffold blocks: true, 'made' when something had to go
+// for it, or false. Never throws away what the plan needs.
+async function makeRoom(S) {
+  const { bot } = S
+  const items = bot.inventory.items()
+  const part = (names) => items.some((i) => names.includes(i.name) && i.count < i.stackSize)
+  if (bot.inventory.emptySlotCount() || part(['dirt'])) return true
+  const mine = items.filter((i) => !S.wanted.has(i.name))
+  const seen = new Set()
+  const out = mine.find((i) => JUNK.test(i.name))
+    // a second sword or bow is dead weight, a second pickaxe is not
+    ?? mine.find((i) => i.stackSize === 1 && !/_pickaxe$|bucket|potion|totem|enchanted_book|_bed$|shulker_box$/.test(i.name) && (seen.has(i.name) || !seen.add(i.name)))
+  if (!out) return part(THROWAWAY)
+  S.log('build', `throwing away ${out.count} ${out.name} to make room for scaffold blocks`)
+  try { await bot.tossStack(out) } catch {}
+  return 'made'
+}
+
+// The nearest of these blocks with open air on top, a few blocks away from the
+// site and not beside a liquid.
+function surface(bot, plan, names, bad) {
+  const me = bot.entity.position
+  const o = me.floored()
+  let best = null
+  for (let x = o.x - 24; x <= o.x + 24; x++) {
+    for (let z = o.z - 24; z <= o.z + 24; z++) {
+      if (x >= plan.x0 - 3 && x <= plan.x1 + 3 && z >= plan.z0 - 3 && z <= plan.z1 + 3) continue
+      for (let y = o.y - 4; y <= o.y + 4; y++) {
+        const d = me.distanceTo(new Vec3(x, y, z)) + (y < me.y - 1.5 ? 4 : 0)
+        if (d > 24 || best && d >= best.d || !names.includes(infoAt(bot, x, y, z)?.name) || !infoAt(bot, x, y + 1, z)?.pass || bad.has(`(${x}, ${y}, ${z})`)) continue
+        if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => infoAt(bot, x + dx, y, z + dz)?.liquid)) continue
+        best = { p: new Vec3(x, y, z), d }
+      }
+    }
+  }
+  return best?.p ?? null
+}
+
 // Dig `n` blocks of soil from the surface, a few blocks away from the site.
+// Rock will do where there is no soil and we have a pickaxe.
 export async function getDirt(S, plan, n) {
   const { bot } = S
-  const goal = throwawayCount(bot) + n
-  const ids = SOIL.map((b) => bot.registry.blocksByName[b].id)
+  const had = throwawayCount(bot)
+  const goal = had + n
+  let most = had
+  let dry = 0 // blocks dug since the last one that reached the bag
+  const kinds = bot.inventory.items().some((i) => i.name.endsWith('_pickaxe')) ? [SOIL, ROCK] : [SOIL]
   const bad = new Set()
   S.log('build', `digging ${n} dirt for scaffolds`)
   for (let i = 0; i < n * 3 && throwawayCount(bot) < goal; i++) {
     check(S)
+    if (throwawayCount(bot) > most) { most = throwawayCount(bot); dry = 0 }
+    const room = await makeRoom(S)
+    if (!room || dry > 8) {
+      if (most > had) return
+      throw new Error(room ? 'the blocks dug for scaffolds do not reach the bag' : 'the bag is full: no room for scaffold blocks')
+    }
     const me = bot.entity.position
-    const spot = bot.findBlocks({ matching: ids, maxDistance: 24, count: 400 })
-      .filter((p) => (p.x < plan.x0 - 3 || p.x > plan.x1 + 3 || p.z < plan.z0 - 3 || p.z > plan.z1 + 3)
-        && !bad.has(String(p)) && infoAt(bot, p.x, p.y + 1, p.z)?.pass && Math.abs(p.y - me.y) < 5
-        && ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => infoAt(bot, p.x + dx, p.y, p.z + dz)?.liquid))
-      .map((p) => ({ p, d: p.distanceTo(me) + (p.y < me.y - 1.5 ? 4 : 0) })).sort((a, b) => a.d - b.d)[0]?.p
+    const spot = kinds.reduce((p, names) => p ?? surface(bot, plan, names, bad), null)
     if (!spot) throw new Error(`no dirt near the site for scaffolds; carry some (${THROWAWAY.slice(0, 3).join(', ')}...)`)
     bad.add(String(spot))
     try {
       if (me.offset(0, 1.62, 0).distanceTo(spot.offset(0.5, 0.5, 0.5)) > 4) await goto(S, new GoalReach(spot, 3.5), { dig: false, place: false, timeout: 15000, tries: 1 })
       await digAt(S, spot, { reach: true })
-      if (i % 4 === 3 || throwawayCount(bot) >= goal - 4) await collectDrops(S, new Vec3(spot.x, spot.y, spot.z), 6, 4000)
+      dry++
+      if (room === 'made' || i % 4 === 3 || dry % 4 === 0 || throwawayCount(bot) >= goal - 4) await collectDrops(S, new Vec3(spot.x, spot.y, spot.z), 6, 4000)
     } catch (err) {
       if (err instanceof Abort) throw err
     }

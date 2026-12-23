@@ -3,7 +3,8 @@
 //  - eat: eat when hungry, or when hurt and not full, if not mid-fight swing
 //  - clutch: water-bucket MLG when a fall would hurt, then pick the water back up
 //  - lava: get out (move to the nearest safe block, water bucket on itself)
-//  - magma: sneak out of the bubbles over a magma block, or break the block
+//  - magma: sneak out of the bubbles over a magma block, or break the block;
+//    on dry land step off it, and out of a fire or a campfire
 //  - fire: put it out with a water bucket or by walking into water nearby
 //  - drowning: swim up when the head is under water and air runs low
 //  - suffocation: dig out the block the head is stuck in
@@ -25,12 +26,14 @@
 // so the water and the landing reached the server in the same tick.
 
 import { Vec3 } from 'vec3'
+import { isHostile } from './combat.js'
 
 const FOOD_PRIORITY = [
   'enchanted_golden_apple', 'golden_apple', 'golden_carrot', 'cooked_beef', 'cooked_porkchop',
   'cooked_mutton', 'cooked_salmon', 'cooked_chicken', 'cooked_cod', 'cooked_rabbit', 'baked_potato',
   'bread', 'pumpkin_pie', 'beetroot_soup', 'mushroom_stew', 'rabbit_stew', 'carrot', 'apple',
   'melon_slice', 'sweet_berries', 'glow_berries', 'cookie', 'beef', 'porkchop', 'mutton', 'potato',
+  'rabbit', 'chicken', 'rotten_flesh', // these can make us hungry, but starving kills
 ]
 
 const REACH = 4.5 // server block interaction range, measured from the eyes
@@ -39,6 +42,13 @@ const DEADLY_DROP = 23 // blocks of fall that kill an unarmoured player at full 
 // Sea plants and waterlogged blocks are water too: a head in sea grass drowns.
 const WATER = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
 const isWet = (b) => !!b && (WATER.test(b.name) || b.boundingBox !== 'block' && String(b.getProperties().waterlogged) === 'true')
+
+// Water used on a block that can hold water goes into it, not on top of it, and
+// then it breaks no fall. On a low one, like a bottom slab, it still covers us.
+const swallows = (b) => {
+  const { waterlogged, type } = b.getProperties()
+  return waterlogged !== undefined && type !== 'double' && Math.max(0, ...b.shapes.map((s) => s[4])) > 0.85
+}
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new Vec3(x, 0, z))
 
@@ -52,6 +62,10 @@ export class SurvivalReflex {
     this.eating = false
     this.clutchState = null // { placedAt: Vec3, tick }
     this.pauseClutch = null // set to a function: while it returns true, start no new clutch (mace dives)
+    this.tookHand = false // the hand is ours only until the bucket is used
+    this.handTick = 0 // last tick a reflex still wanted it
+    this.soft = null // the column we steer to when water does not work below us
+    this.glideTick = -1
     this.tickN = 0
     this.pendingSend = null // function to run right after this tick's position packet
     this.water = null // { pos, tick, reason }: water we placed and want back
@@ -136,7 +150,9 @@ export class SurvivalReflex {
 
     this.clutch()
     this.checkWater()
-    const hazard = this.clutchState ? 'fall' : (this.lava() || this.magma() || this.fire() || this.drown() || this.suffocate() || (this.bot.reflex?.wall?.busy ? 'siege' : null))
+    const hazard = this.clutchState || this.glideTick === this.tickN ? 'fall' : (this.lava() || this.magma() || this.hot() || this.fire() || this.drown() || this.suffocate() || (this.bot.reflex?.wall?.busy ? 'siege' : null))
+    // The danger passed before the bucket was used: give the hand back.
+    if (this.tookHand && this.handTick !== this.tickN) { this.tookHand = false; bot.handBusy = false }
     if (!hazard) this.releaseControls()
     if (hazard !== bot.hazard) {
       // Log a hazard once, not on every bob at the water surface.
@@ -171,8 +187,21 @@ export class SurvivalReflex {
     if (pf && (pf.goal || pf.isMoving?.())) pf.setGoal(null)
   }
 
+  // Take the main hand for the bucket. To be called every tick while we want it.
+  takeHand() {
+    if (!this.bot.handBusy) this.tookHand = true
+    this.bot.handBusy = true
+    this.handTick = this.tickN
+  }
+
+  // The off hand is free during a meal, but only once the food is in the hand:
+  // two moves in the inventory at the same time would mix up the items.
+  chewing() {
+    return (this.eating || this.combat.eatingGapple) && FOOD_PRIORITY.includes(this.bot.heldItem?.name) && !this.bot.inventory.selectedItem
+  }
+
   totem() {
-    if (this.bot.handBusy || this.totemBusy) return
+    if (this.totemBusy || this.bot.handBusy && !this.chewing()) return
     const off = this.offhand()
     if (off && off.name === 'totem_of_undying') return
     const t = this.find('totem_of_undying')
@@ -184,20 +213,34 @@ export class SurvivalReflex {
       .finally(() => { this.totemBusy = false })
   }
 
+  // Is there an enemy that can be on us before a meal is over?
+  enemyClose() {
+    const { bot, combat } = this
+    return Object.values(bot.entities).some((e) => e !== bot.entity && e.isValid && (e === combat.target || isHostile(e)) &&
+      e.position.distanceTo(bot.entity.position) < 6 && combat.canSee(e))
+  }
+
   async eat() {
     const bot = this.bot
-    if (this.eating || bot.handBusy || bot.hazard) return
+    if (this.eating || bot.handBusy || bot.hazard || this.combat.fleeing) return
     // Natural regen needs food >= 18, so top up early, like a pro does.
     const hungry = bot.food <= 17 || (bot.health < 20 && bot.food < 20)
     const urgent = bot.health <= 8 && bot.food < 20
     if (!hungry) return
-    // Do not start a 32-tick meal next to an enemy unless we are low.
-    if (this.combat.target && !urgent) return
-    const food = FOOD_PRIORITY.map((n) => this.find(n)).find(Boolean)
+    // Do not start a 32-tick meal in a fight unless we are low, and then only
+    // in a gap: we stand still for all of it. An enemy we cannot see does not
+    // count, so we can eat behind our own walls. At food 0 waiting kills too.
+    if (this.combat.target && (!urgent || bot.food > 0 && this.enemyClose())) return
+    // While an apple still works the next one would be wasted.
+    const apples = this.combat.cd.tick >= this.combat.gappleAfter
+    const food = FOOD_PRIORITY.filter((n) => apples || !/golden_apple/.test(n)).map((n) => this.find(n)).find(Boolean)
     if (!food) return
     this.eating = true
     bot.handBusy = true
     try {
+      // The server starts no meal while the shield is in use. Always send the
+      // release: combat can have forgotten a shield that is still up.
+      if (this.offhand()?.name === 'shield') { this.combat.shieldUp = false; bot.deactivateItem() }
       await bot.equip(food, 'hand')
       await bot.consume()
       this.stats.meals++
@@ -210,14 +253,26 @@ export class SurvivalReflex {
     }
   }
 
+  // What we will land on: the highest block under our middle or under a corner
+  // of our body, because a ledge under one corner stops us too.
   groundBelow() {
-    const p = this.bot.entity.position
-    for (let dy = 0; dy < 64; dy++) {
-      const b = this.bot.blockAt(p.offset(0, -dy - 0.01, 0).floored())
-      if (b && b.boundingBox === 'block') return b
-      if (b && (isWet(b) || b.name === 'lava')) return b
+    const { position: p, velocity: v } = this.bot.entity
+    let best = null
+    for (const [ox, oz] of [[0, 0], [0.29, 0.29], [0.29, -0.29], [-0.29, 0.29], [-0.29, -0.29]]) {
+      // A corner we drift away from is past the ledge when we get there.
+      if (ox * v.x < -0.01 || oz * v.z < -0.01) continue
+      const c = p.offset(ox, 0, oz)
+      // Beside a fence or a chest a corner is in its cell, but not above it.
+      const over = (b) => b.shapes.some((s) => c.x >= b.position.x + s[0] && c.x <= b.position.x + s[3] && c.z >= b.position.z + s[2] && c.z <= b.position.z + s[5] && b.position.y + s[4] <= p.y + 0.01)
+      for (let dy = 0; dy < 64; dy++) {
+        const b = this.bot.blockAt(c.offset(0, -dy - 0.01, 0).floored())
+        if (best && b && b.position.y < best.position.y) break
+        if (!b || !(b.boundingBox === 'block' ? !ox || over(b) : !ox && (isWet(b) || b.name === 'lava'))) continue
+        if (!best || b.position.y > best.position.y || best.boundingBox !== 'block') best = b
+        break
+      }
     }
-    return null
+    return best
   }
 
   // Use the water bucket on the top face of `block` (places water above it),
@@ -227,7 +282,7 @@ export class SurvivalReflex {
     const bot = this.bot
     const bucket = this.find('water_bucket')
     if (!bucket) return false
-    bot.handBusy = true
+    this.takeHand()
     if (bot.heldItem?.name !== 'water_bucket') {
       if (!this.equippingBucket) {
         this.equippingBucket = true
@@ -238,17 +293,20 @@ export class SurvivalReflex {
     bot.lookAt(block.position.offset(0.5, 1, 0.5), true)
     this.afterSend(() => bot.activateItem())
     this.water = { pos: block.position.offset(0, 1, 0), tick: this.tickN, reason }
+    this.tookHand = false // checkWater gives it back
     return true
   }
 
   // A bucket use that did not take (still holding water 4 ticks later, no
-  // water at the spot) is forgotten so the reflex can try again.
+  // water at the spot) is forgotten so the reflex can try again. Either way the
+  // hand is free again: it can take long until we may pick the water up.
   checkWater() {
     const w = this.water
     if (!w || this.tickN - w.tick < 4 || w.checked) return
     w.checked = true
     const b = this.bot.blockAt(w.pos)
-    if ((!b || b.name !== 'water') && this.bot.heldItem?.name === 'water_bucket') { this.water = null; this.bot.handBusy = false }
+    if ((!b || b.name !== 'water') && this.bot.heldItem?.name === 'water_bucket') this.water = null
+    if (!this.climbing && !this.clutchState && !this.tookHand) this.bot.handBusy = false
   }
 
   // Take back water we placed once the danger is over.
@@ -256,18 +314,19 @@ export class SurvivalReflex {
     const bot = this.bot
     const w = this.water
     if (!w || this.clutchState || this.pickingUp) return
+    if (this.eating || this.combat.eatingGapple || this.combat.bow?.drawn) return // finish that first
     if (this.tickN - w.tick < 6) return
-    if (this.tickN - w.tick > 600) { this.water = null; bot.handBusy = false; return }
+    if (this.tickN - w.tick > 600) { this.water = null; return }
     const b = bot.blockAt(w.pos)
     const bucket = this.find('bucket')
     const eye = bot.entity.position.offset(0, this.eyeHeight(), 0)
-    if (!b || b.name !== 'water' || b.metadata !== 0 || !bucket) { this.water = null; bot.handBusy = false; return }
+    if (!b || b.name !== 'water' || b.metadata !== 0 || !bucket) { this.water = null; return }
     if (eye.distanceTo(w.pos.offset(0.5, 0.5, 0.5)) > REACH - 0.3) return // walk back in reach first
     // The water keeps out lava that stands as high as we do: move on first.
     const feet = Math.floor(bot.entity.position.y + 0.1)
     if (bot.findBlock({ point: bot.entity.position, matching: (x) => x.name === 'lava', maxDistance: 5, useExtraInfo: (x) => x.position.y >= feet })) return
     // Leave it if lava is still next to it.
-    if (bot.findBlock({ point: w.pos, matching: (x) => x.name === 'lava', maxDistance: 2 })) { this.water = null; bot.handBusy = false; return }
+    if (bot.findBlock({ point: w.pos, matching: (x) => x.name === 'lava', maxDistance: 2 })) { this.water = null; return }
     this.pickingUp = true
     bot.handBusy = true
     bot.equip(bucket, 'hand')
@@ -283,11 +342,12 @@ export class SurvivalReflex {
     // Pick the water back up after landing.
     if (this.clutchState) {
       const s = this.clutchState
-      if (this.tickN - s.tick > 60) { this.clutchState = null; bot.handBusy = false; return }
+      // In lava the water did not help, and lava() has to swim now.
+      if (me.isInLava || this.tickN - s.tick > 60) { this.clutchState = null; bot.handBusy = false; return }
       // Still falling with a full bucket: the first use did not land. Retry.
       if (!me.onGround && !me.isInWater && bot.heldItem?.name === 'water_bucket' && (s.retries ?? 0) < 3) {
         const g = this.groundBelow()
-        if (g && me.position.y - (g.position.y + 1) + this.eyeHeight() <= REACH - 0.05) {
+        if (g && !/leaves$/.test(g.name) && me.position.y - (g.position.y + 1) + this.eyeHeight() <= REACH - 0.05) {
           bot.lookAt(g.position.offset(0.5, 1, 0.5), true)
           s.retries = (s.retries ?? 0) + 1
           this.afterSend(() => bot.activateItem())
@@ -317,7 +377,7 @@ export class SurvivalReflex {
 
     if (this.pauseClutch?.()) return
     if (process.env.DEBUG_CLUTCH && !me.onGround) this.log('debug', `y ${me.position.y.toFixed(2)} vy ${me.velocity.y.toFixed(2)} fall ${this.fall.toFixed(1)} held ${bot.heldItem?.name} water ${me.isInWater}`)
-    if (me.onGround || me.isInWater || me.velocity.y > -0.3) return
+    if (me.onGround || me.isInWater || me.velocity.y > -0.3) { this.soft = null; return }
     if (this.fall < 2.5) return
     const ground = this.groundBelow()
     if (!ground || isWet(ground)) return
@@ -328,7 +388,7 @@ export class SurvivalReflex {
     const bucket = this.find('water_bucket')
     if (!bucket) return
     // Pre-equip and look down early; place when the floor is in reach.
-    bot.handBusy = true
+    this.takeHand()
     const held = bot.heldItem
     if (!held || held.name !== 'water_bucket') {
       if (!this.equippingBucket) {
@@ -336,19 +396,63 @@ export class SurvivalReflex {
         bot.equip(bucket, 'hand').catch(() => {}).finally(() => { this.equippingBucket = false })
       }
     }
+    // Over leaves and the like, steer to a place where the water works, and
+    // keep steering until we are low enough there. With no such place, water in
+    // stairs can still catch us, but in leaves it is only lost.
+    const eyeDist = dy + this.eyeHeight()
+    if (swallows(ground) || this.soft && eyeDist > REACH) {
+      this.glide(ground)
+      if (this.soft || /leaves$/.test(ground.name)) return
+    }
     const target = ground.position.offset(0.5, 1, 0.5)
     bot.lookAt(target, true)
     // The server ray-casts the bucket from our eyes with block reach 4.5, from
     // the position we are about to send: dy + eyeHeight <= 4.5.
     const vy = -me.velocity.y
-    const eyeDist = dy + this.eyeHeight()
     if (held && held.name === 'water_bucket' && eyeDist <= REACH - 0.01) {
       this.clutchState = { tick: this.tickN }
+      this.tookHand = false // the end of the clutch gives it back
+      this.releaseControls()
       if (process.env.DEBUG_CLUTCH2) this.debugClutch(ground)
       this.afterSend(() => bot.activateItem())
       this.stats.clutches++
       this.log('survival', `water clutch: fall ${totalFall.toFixed(1)}, dy ${dy.toFixed(2)}, vy ${vy.toFixed(2)}, ticksToImpact ${ticksToImpact.toFixed(1)}`)
     }
+  }
+
+  // Steer in the air to the nearest column with water, or with a floor that
+  // water stays on top of. Does nothing when none is near enough.
+  glide(ground) {
+    const bot = this.bot
+    const { position: p, velocity: v } = bot.entity
+    // Ticks until we are down on b, or level with what we have to get clear of,
+    // and how far our speed still takes us.
+    const ticks = (b) => { let n = 0; for (let y = p.y, vy = v.y; y > Math.max(b.position.y, ground.position.y) + 1 && n < 100; n++) { y += vy; vy = (vy - 0.08) * 0.98 } return n }
+    const coast = (n) => (1 - 0.91 ** n) / 0.09
+    const off = (b, n) => [b.position.x + 0.5 - p.x - v.x * coast(n), b.position.z + 0.5 - p.z - v.z * coast(n)]
+    if (!this.soft && this.tickN % 4 === 0) {
+      const base = p.floored()
+      let bestD = Infinity
+      for (let dx = -6; dx <= 6; dx++) for (let dz = -6; dz <= 6; dz++) {
+        if (Math.hypot(dx, dz) >= bestD + 1) continue
+        let b = null
+        for (let dy = 0; dy < 64; dy++) {
+          b = bot.blockAt(base.offset(dx, -dy, dz))
+          if (!b || b.boundingBox === 'block' || isWet(b) || this.isLava(b)) break
+        }
+        if (!b || this.isLava(b) || !isWet(b) && (b.boundingBox !== 'block' || swallows(b)) || b.position.y >= base.y) continue
+        const n = ticks(b)
+        const d = Math.hypot(...off(b, n))
+        // Full thrust all the way down gets us this far.
+        if (d < bestD && d < 0.2 * (n - coast(n))) { bestD = d; this.soft = b }
+      }
+    }
+    if (!this.soft) return
+    this.glideTick = this.tickN
+    const [x, z] = off(this.soft, ticks(this.soft))
+    bot.look(Math.atan2(-x, -z), 0, true)
+    this.hold('forward', Math.hypot(x, z) > 0.1)
+    this.hold('sprint')
   }
 
   debugClutch(ground) {
@@ -367,7 +471,7 @@ export class SurvivalReflex {
 
   // ---- hazards ----
 
-  isLava(b) { return !!b && (b.name === 'lava' || b.name === 'fire' || b.name === 'soul_fire' || b.name === 'magma_block') }
+  isLava(b) { return !!b && (b.name === 'lava' || b.name === 'fire' || b.name === 'soul_fire' || b.name === 'magma_block' || /campfire$/.test(b.name)) }
 
   // A place the bot can stand: feet and head free and not lava, solid floor.
   standable(p) {
@@ -381,7 +485,7 @@ export class SurvivalReflex {
     return floor.boundingBox === 'block' || isWet(floor)
   }
 
-  nearestSafe(radius = 6, clearOfLava = false) {
+  nearestSafe(radius = 6, fits = () => true) {
     const me = this.bot.entity.position
     const base = me.floored()
     let best = null
@@ -392,7 +496,7 @@ export class SurvivalReflex {
           const p = base.offset(dx, dy, dz)
           const d = Math.hypot(p.x + 0.5 - me.x, p.z + 0.5 - me.z) + Math.max(0, dy) * 0.5
           if (d >= bestD) continue
-          if (this.standable(p) && (!clearOfLava || !this.lavaNear(p.offset(0.5, 0, 0.5)))) { best = p; bestD = d }
+          if (this.standable(p) && fits(p)) { best = p; bestD = d }
         }
       }
     }
@@ -419,13 +523,18 @@ export class SurvivalReflex {
     const inLava = me.isInLava || (feet && feet.name === 'lava') || (head && head.name === 'lava')
     // Once out, keep going until no lava is under or beside us: standing on
     // the rim with fire on us is how bots die after "escaping".
-    if (!inLava && !(this.lavaSince != null && this.lavaNear(me.position))) { this.lavaSince = null; return null }
+    if (!inLava && !(this.lavaSince != null && this.lavaNear(me.position))) { this.lavaSince = this.lavaYaw = null; return null }
     if (this.lavaSince == null) { this.lavaSince = this.tickN; this.stats.lavaEscapes++
       this.pausePath()
       if (bot.targetDigBlock) bot.stopDigging()
       for (const c of ['forward', 'back', 'left', 'right', 'sneak']) this.setKey(c, false)
     }
-    const safe = this.nearestSafe(6, true) ?? this.nearestSafe(6)
+    let safe = this.nearestSafe(6, (p) => !this.lavaNear(p.offset(0.5, 0, 0.5))) ?? this.nearestSafe(6)
+    if (!safe && inLava) {
+      // Far out on a lake. The wide search is slow, so not on every tick.
+      if (!(this.tickN - this.shoreTick < 20)) { this.shoreTick = this.tickN; this.shore = this.nearestSafe(24, (p) => this.straightOpen(me.position, p)) }
+      safe = this.shore
+    }
     const open = safe && this.straightOpen(me.position, safe)
     // Water on ourselves turns the lava we stand in into water (and the
     // sources next to it into obsidian). Aim at the floor under the lava. Two
@@ -450,7 +559,12 @@ export class SurvivalReflex {
     }
     if (process.env.DEBUG_LAVA && this.tickN % 5 === 0) this.log('debug', `lava: pos ${me.position.x.toFixed(2)} ${me.position.y.toFixed(2)} ${me.position.z.toFixed(2)} in ${inLava} safe ${safe}`)
     if (safe) this.steerTo(safe, { jump: inLava })
-    else { this.hold('jump'); this.hold('forward', false) }
+    else {
+      // No shore in sight: one way all the time gets us to one, floating does not.
+      if (inLava) bot.look(this.lavaYaw ??= bot.entity.yaw, 0, true)
+      this.hold('jump')
+      this.hold('forward', inLava)
+    }
     return 'lava'
   }
 
@@ -527,6 +641,7 @@ export class SurvivalReflex {
     const bot = this.bot
     const me = bot.entity
     this.climbing = true
+    this.tookHand = false
     bot.handBusy = true
     this.stats.lavaClimbs = (this.stats.lavaClimbs ?? 0) + 1
     const wait = async (ms, done) => { for (const t0 = Date.now(); Date.now() - t0 < ms && bot.health > 0;) { if (done()) return true; await new Promise((r) => setTimeout(r, 25)) } return done() }
@@ -618,6 +733,36 @@ export class SurvivalReflex {
     // Never open lava below us.
     if (me.onGround && floor?.name === 'magma_block' && !this.isLava(bot.blockAt(floor.position.offset(0, -1, 0)))) this.breakBlock(floor)
     return 'magma'
+  }
+
+  // In a fire or on a campfire, or on magma on dry land: step off it. Netherrack
+  // burns for ever, so waiting does not help. A path that only crosses it goes
+  // on, and so does everything else when there is no safe way off.
+  hot() {
+    const bot = this.bot
+    const me = bot.entity
+    const from = me.position
+    const burning = () => [0, 1].some((h) => [[0.29, 0.29], [0.29, -0.29], [-0.29, 0.29], [-0.29, -0.29]].some(([x, z]) => {
+      const b = bot.blockAt(from.offset(x, h, z).floored())
+      return !!b && /fire$/.test(b.name) && String(b.getProperties().lit) !== 'false'
+    }))
+    const onMagma = () => me.onGround && !bot.controlState.sneak && bot.blockAt(from.offset(0, -0.01, 0).floored())?.name === 'magma_block'
+    if (me.isInWater || bot.pathfinder?.isMoving?.() || this.hasFireResistance() || !(burning() || onMagma())) { this.hotSince = null; return null }
+    this.hotSince ??= this.tickN
+    const inside = this.tickN - this.hotSince
+    if (inside < 10 || inside > 110) return null
+    const footing = (p) => {
+      for (let i = 0; i <= 12; i++) {
+        const q = new Vec3(from.x + (p.x + 0.5 - from.x) * i / 12, p.y, from.z + (p.z + 0.5 - from.z) * i / 12)
+        if (![0, 1, 2, 3].some((h) => bot.blockAt(q.offset(0, -h, 0).floored())?.boundingBox === 'block')) return false
+      }
+      return true
+    }
+    const out = this.nearestSafe(6, (p) => this.straightOpen(from, p) && this.lavaFree(from, p) && footing(p))
+    if (!out) return null
+    this.pausePath()
+    this.steerTo(out, { sprint: false, jump: out.y > Math.floor(from.y + 0.01) || me.isCollidedHorizontally })
+    return 'magma' // the name under which only this reflex steers
   }
 
   // Dig one block with the best tool we have, unless we are digging already.

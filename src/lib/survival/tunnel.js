@@ -130,6 +130,15 @@ export function ears(bot) {
   const ids = ['sculk_sensor', 'calibrated_sculk_sensor', 'sculk_shrieker'].map((n) => bot.registry.blocksByName[n]?.id)
   return bot.findBlocks({ matching: ids.filter((i) => i !== undefined), maxDistance: 64, count: 100 })
 }
+
+// The cell our feet are in. On soul sand, mud or a slab they are inside the block
+// we stand on: the cell above it counts then.
+export function feet(bot) {
+  const p = bot.entity.position
+  const c = p.offset(0, 0.1, 0).floored()
+  return p.y - c.y > 0.4 && bot.blockAt(c)?.boundingBox === 'block' ? c.offset(0, 1, 0) : c
+}
+
 export const heard = (list, x, y, z) => list.some((e) => Math.hypot(e.x - x, e.y - y, e.z - z) < 10)
 
 // goal: { end(x, y, z), h(x, y, z) in ticks }.
@@ -167,7 +176,18 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       if (nk === LAVA || nk === WATER) return Infinity
       if (room(x + dx, y + dy, z + dz, n)) c += byRoom
     }
-    for (let i = 1; i < 12; i++) { const u = at(x, y + i, z); if (u < 0 || !falls[u]) break; c += ticks(u) + 8 }
+    // What is loose above comes down too, and leaves its place open to
+    // whatever is beside it or on top. Too tall a pile never ends.
+    for (let i = 1; ; i++) {
+      const u = at(x, y + i, z)
+      if (u < 0 || !falls[u]) break
+      if (i > 11) return Infinity
+      for (const [dx, dy, dz] of SIX) {
+        const nk = kind[at(x + dx, y + i + dy, z + dz)]
+        if (nk === LAVA || nk === WATER) return Infinity
+      }
+      c += ticks(u) + 8
+    }
     return c
   }
   const cost = (x, y, z) => {
@@ -183,8 +203,8 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     while (s >= 0 && falls[s]) s = at(x, --y, z)
     return s >= 0 && (kind[s] === DIG || kind[s] === WALL)
   }
-  const me = bot.entity.position
-  const start = { x: Math.floor(me.x), y: Math.floor(me.y + 0.1), z: Math.floor(me.z), g: 0, from: null, clear: [] }
+  const me = feet(bot)
+  const start = { x: me.x, y: me.y, z: me.z, g: 0, from: null, clear: [] }
   start.f = weight * goal.h(start.x, start.y, start.z)
   const best = new Map([[key(start.x, start.y, start.z), 0]])
   const heap = new Heap()
@@ -197,7 +217,14 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     if (goal.end(c.x, c.y, c.z)) {
       const steps = []
       for (let k = c; k.from; k = k.from) steps.push({ x: k.x, y: k.y, z: k.z, clear: k.clear })
-      return { steps: steps.reverse(), cost: c.g, nodes: n }
+      steps.reverse()
+      // A step up opens the roof over our own head. With something loose on it,
+      // take it out from the cell before, or the pile buries us.
+      for (let i = 1; i < steps.length; i++) {
+        const roof = steps[i].clear[0]
+        if (steps[i].y > steps[i - 1].y && falls[at(roof[0], roof[1] + 1, roof[2])]) steps[i - 1].clear.unshift(roof)
+      }
+      return { steps, cost: c.g, nodes: n }
     }
     if (++n > maxNodes) break
     if (n % 3000 === 0) { await sleep(0); check(S) } // keep the reflexes ticking
@@ -233,7 +260,10 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
           if (low < Infinity && floor(a, y - 2, b)) add(a, y - 1, b, 6 + head + feet + low, [[a, y + 1, b], [a, y, b], [a, y - 1, b]])
         }
       }
-      if (floor(a, y, b)) {
+      // Where we stand now the roof cannot be opened from beside: with two loose
+      // blocks on it, the second one falls on our head. One cell aside first.
+      const buried = !c.from && kind[at(x, y + 2, z)] === DIG && falls[at(x, y + 3, z)] && falls[at(x, y + 4, z)]
+      if (!buried && floor(a, y, b)) {
         const roof = cost(x, y + 2, z)
         const over = cost(a, y + 2, b)
         if (roof < Infinity && over < Infinity) add(a, y + 1, b, 8 + roof + over + head, [[x, y + 2, z], [a, y + 2, b], [a, y + 1, b]])
@@ -361,8 +391,12 @@ async function follow(S, steps) {
         const c = s.clear.find(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))
         if (!c) break
         check(S)
+        await meal(S)
         const b = bot.blockAt(new Vec3(...c))
+        if (free(b)) continue
         if (wetOrHot(b)) return false
+        // What fell or flowed since the plan was made can touch a liquid now.
+        if (SIX.some(([dx, dy, dz]) => /^(lava|water)$/.test(bot.blockAt(b.position.offset(dx, dy, dz))?.name ?? ''))) return false
         const above = bot.blockAt(new Vec3(c[0], c[1] + 1, c[2]))?.name ?? ''
         if (!(await digOne(S, b))) return false
         // Gravel comes down a moment later: wait for it, or it lands on the way.
@@ -414,6 +448,21 @@ async function seal(S, dug, way) {
     }
   }
   return true
+}
+
+// Between two digs the hands are never free for as long as a tick, so the reflex
+// that eats does not get to start. Give it that moment when we are hungry, and
+// let a meal end: another item in the hand cuts it off.
+async function meal(S) {
+  const { bot } = S
+  const eating = () => bot.reflex?.survival?.eating
+  const had = bot.food
+  const hungry = had <= 17 && !bot.hazard && !bot.reflex?.combat?.target && Date.now() > (S.mealAfter ?? 0) && bot.inventory.items().some((i) => bot.registry.foodsByName[i.name])
+  if (hungry) for (let i = 0; i < 8 && !eating(); i++) await sleep(20)
+  for (let i = 0; i < 60 && eating() && !bot.hazard; i++) { check(S); await sleep(50) }
+  if (!hungry) return
+  await sleep(100) // the new food level comes a tick later
+  if (bot.food <= had) S.mealAfter = Date.now() + 15000 // nothing it likes, or it failed
 }
 
 async function digOne(S, block) {

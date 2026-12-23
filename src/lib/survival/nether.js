@@ -2,7 +2,7 @@
 // upgrade template out of a bastion, and the smithing table.
 
 import { Abort, check, sleep, dropJunk, count, has, findItem, bestTool, tierOf, equipFor, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, Vec3 } from './core.js'
-import { tunnel, near, ears, heard } from './tunnel.js'
+import { tunnel, near, ears, heard, feet as me } from './tunnel.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 export const inNether = (bot) => /nether/.test(bot.game.dimension)
@@ -11,7 +11,6 @@ const name = (bot, x, y, z) => at(bot, x, y, z)?.name ?? 'unloaded'
 const isAir = (n) => /^(cave_|void_)?air$/.test(n)
 const solid = (b) => !!b && b.boundingBox === 'block'
 const SMITHING = 'netherite_upgrade_smithing_template'
-const me = (bot) => bot.entity.position.floored()
 
 // ---------- obsidian ----------
 
@@ -297,17 +296,34 @@ async function walk(S, cell, ms = 4000) {
 
 // Carve the frame out of solid rock around us: closed on all sides, so nothing
 // can walk up while we build. Returns once we are on the other side.
+// When something cut us off, the next call goes on with the same frame unless
+// the bag holds enough for a new one.
+const FRAME = [[-1, 0], [-1, 1], [-1, 2], [0, 3], [1, 3], [2, 0], [2, 1], [2, 2], [1, -1], [0, -1]]
 export async function buildPortal(S) {
   const { bot } = S
-  if (count(bot, 'obsidian') < 10) throw new Error(`a portal needs 10 obsidian, have ${count(bot, 'obsidian')}`)
-  if (!has(bot, 'flint_and_steel')) throw new Error('no flint and steel')
-  const site = portalSite(S)
-  if (!site) throw new Error('no solid rock for a portal near by')
+  const have = count(bot, 'obsidian')
+  const site = have < 10 ? S.portalAt : portalSite(S)
+  if (!site) throw new Error(have < 10 ? `a portal needs 10 obsidian, have ${have}` : 'no solid rock for a portal near by')
   const { o, d } = site // o: left inner cell at the bottom, d: direction to the right one
   const cell = (i, j) => o.offset(d.x * i, j, d.z * i)
-  await tunnel(S, () => ({ end: (x, y, z) => x === o.x && y === o.y && z === o.z, h: (x, y, z) => (Math.abs(o.x - x) + Math.abs(o.z - z)) * 10 + Math.abs(o.y - y) * 10 }))
+  const is = (c, n) => bot.blockAt(c)?.name === n
+  const need = FRAME.filter(([i, j]) => !is(cell(i, j), 'obsidian')).length
+  if (have < need) throw new Error(`a portal needs ${need} obsidian, have ${have}`)
+  const lit = is(o, 'nether_portal')
+  if (!lit && !has(bot, 'flint_and_steel')) throw new Error('no flint and steel')
+  S.portalAt = site
+  // Into the frame, or in front of it when it burns already: no tunnel ends in
+  // a portal. The floor under o is the last to go in and may still be open.
+  const c = solid(bot.blockAt(cell(0, -1))) ? o : cell(1, 0)
+  await tunnel(S, () => ({ end: (x, y, z) => Math.abs(c.x - x) + Math.abs(c.z - z) <= (lit ? 1 : 0) && y === c.y, h: (x, y, z) => (Math.abs(c.x - x) + Math.abs(c.z - z)) * 10 + Math.abs(c.y - y) * 10 }))
+  if (lit) {
+    await enterPortal(S, o)
+    S.portalAt = null
+    return
+  }
   for (const [i, j] of [[0, 2], [1, 1], [1, 0], [1, 2]]) await clear(S, cell(i, j))
   const put = async (i, j) => { const p = cell(i, j); if (name(bot, p.x, p.y, p.z) === 'obsidian') return; await clear(S, p); await placeAt(S, 'obsidian', p) }
+  if (c !== o) await put(0, -1)
   await stand(S, o)
   for (let j = 0; j < 3; j++) await put(-1, j)
   await put(0, 3)
@@ -319,6 +335,7 @@ export async function buildPortal(S) {
   await stand(S, cell(1, 0))
   await light(S, cell(0, -1), cell(0, 0))
   await enterPortal(S, cell(0, 0))
+  S.portalAt = null
 }
 
 async function clear(S, p) {
@@ -378,7 +395,7 @@ async function light(S, floor, inside) {
       await bot.equip(findItem(bot, 'flint_and_steel'), 'hand')
       await bot.activateBlock(bot.blockAt(floor), new Vec3(0, 1, 0))
     } finally { bot.handBusy = false }
-    for (let k = 0; k < 10; k++) { await sleep(100); if (bot.blockAt(inside)?.name === 'nether_portal') return }
+    for (let k = 0; k < 30; k++) { await sleep(100); if (bot.blockAt(inside)?.name === 'nether_portal') return } // a busy server takes its time
   }
   throw new Error('the portal does not light')
 }
@@ -415,9 +432,21 @@ export function bastionChests(S) {
       !bot.findBlock({ point: p, matching: bot.registry.blocksByName.crying_obsidian.id, maxDistance: 9 })) // a ruined portal
 }
 
+// One free slot at least, for what we came for: with a full bag of useful things
+// the least useful stack goes. Never the last stones, we wall ourselves in with
+// them. Not while a window is open: tossing closes it.
+async function makeRoom(bot, minFree) {
+  await dropJunk(bot, minFree)
+  if (bot.inventory.emptySlotCount()) return
+  const items = bot.inventory.items().sort((a, b) => a.count - b.count)
+  const stones = items.filter((i) => /^(cobblestone|cobbled_deepslate|blackstone|netherrack)$/.test(i.name))
+  const it = stones.length > 1 ? stones[0] : [/^(gravel|flint|raw_.*)$/, /^(wooden|stone)_/, /_(log|stem|planks)$/, /^iron_/, /^coal$/].map((r) => items.find((i) => r.test(i.name))).find(Boolean)
+  if (it) try { await bot.tossStack(it) } catch {}
+}
+
 // Open a chest from below, out of our own tunnel. Piglins only mind when they
 // see it, and through the floor nobody does.
-export async function lootChest(S, p, { strict = false } = {}) {
+export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) {
   const { bot } = S
   const below = (x, y, z) => x === p.x && z === p.z && (y === p.y - 2 || y === p.y - 3)
   const beside = (x, y, z) => Math.abs(x - p.x) + Math.abs(z - p.z) === 1 && y <= p.y && y >= p.y - 2
@@ -426,15 +455,22 @@ export async function lootChest(S, p, { strict = false } = {}) {
   await waitCombat(S)
   const wall = bot.reflex?.wall
   if (wall?.on && wall.open().length) await wall.close()
-  await dropJunk(bot)
+  await makeRoom(bot)
   const got = {}
   bot.handBusy = true
   let w = null
   try {
     w = await Promise.race([bot.openContainer(bot.blockAt(p)), sleep(5000).then(() => { throw new Error('the chest does not open') })])
-    for (const it of w.containerItems()) {
-      if (!LOOT.test(it.name)) continue
-      try { await w.withdraw(it.type, null, it.count); got[it.name] = (got[it.name] ?? 0) + it.count } catch (err) { S.log('survival', `loot ${it.name}: ${err.message}`); break }
+    // What we came for first, then the rest as far as there is room.
+    const loot = w.containerItems().filter((it) => it.name === item || LOOT.test(it.name))
+    for (const it of loot.sort((a, b) => (b.name === item) - (a.name === item))) {
+      const fits = w.slots.slice(w.inventoryStart, w.inventoryEnd).some((s) => !s || s.type === it.type && s.count + it.count <= s.stackSize)
+      if (!fits && it.name !== item) continue
+      try { await w.withdraw(it.type, null, it.count); got[it.name] = (got[it.name] ?? 0) + it.count } catch (err) {
+        S.log('survival', `loot ${it.name}: ${err.message}`)
+        if (it.name === item) throw err // the chest is not done yet
+        break
+      }
     }
   } finally {
     if (w) bot.closeWindow(w)
@@ -460,7 +496,7 @@ export async function lootBastion(S, item = SMITHING) {
     const strict = !S.bad.has(`hidden ${p}`)
     S.bad.add(`${strict ? 'hidden' : 'chest'} ${p}`)
     try {
-      const got = await lootChest(S, p, { strict })
+      const got = await lootChest(S, p, { strict, item })
       S.bad.add(`chest ${p}`)
       opened++
       for (const [k, v] of Object.entries(got)) all[k] = (all[k] ?? 0) + v
@@ -500,6 +536,7 @@ export async function upgrade(S, item) {
   patchSmithing(bot)
   // worn pieces have to come off first
   const slot = [5, 6, 7, 8].find((s) => bot.inventory.slots[s]?.name === item)
+  if (slot) await makeRoom(bot, 1) // or it falls on the ground
   if (slot) await bot.unequip({ 5: 'head', 6: 'torso', 7: 'legs', 8: 'feet' }[slot])
   bot.handBusy = true
   let w = null

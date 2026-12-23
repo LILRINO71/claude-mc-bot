@@ -9,7 +9,7 @@
 // feet. They form a stack: the last pillar is dug away first, on the way down.
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, waitCombat, equipFor, digBlock } from '../survival/core.js'
+import { Abort, check, sleep, waitCombat, waitHazard, equipFor, digBlock, hostiles } from '../survival/core.js'
 import { inWater, escapeWater } from '../survival/gather.js'
 import { THROWAWAY } from '../mobility/movements.js'
 import { infoAt, flood, pathTo, myCell, follow, inside, key, tick } from './walk.js'
@@ -18,6 +18,7 @@ import { FAMILIES, matches, needs } from './plan.js'
 
 const MARGIN = 5
 const MAX_PILLAR = 24
+const ARCHER = /^(skeleton|stray|bogged|parched|pillager|witch|blaze)$/
 const LATE = /torch|lantern|ladder|_bed$|carpet$|button$|lever$|sign$|banner$|rail$|_pressure_plate$|chest$|furnace$|crafting_table$|flower_pot$|_sapling$/
 
 export class Builder {
@@ -59,7 +60,7 @@ export class Builder {
       const i = infoAt(this.bot, c.x, c.y, c.z)
       if (!i) continue
       const k = key(c.x, c.y, c.z)
-      if (!i.air && !i.liquid) { if (!this.loose.has(k)) digs.push(c) } else if (!c.part && c.names !== null) puts.push(c)
+      if (!i.air && !i.liquid) { if (!this.loose.has(k) && !this.holdsBack(c)) digs.push(c) } else if (!c.part && c.names !== null) puts.push(c)
     }
     for (const [k, l] of this.loose) {
       const i = infoAt(this.bot, l.x, l.y, l.z)
@@ -68,6 +69,16 @@ export class Builder {
       else if (!l.until || this.right(l.until) || l.until.fails > 3 || l.until.noItem) digs.push(l)
     }
     return { digs, puts }
+  }
+
+  // Would digging this let lava or water run over the site? Then it stays. Where
+  // the plan has a block water may come in, that block takes its place again.
+  holdsBack(c) {
+    const next = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]
+      .some(([dx, dy, dz]) => { const i = infoAt(this.bot, c.x + dx, c.y + dy, c.z + dz); return i?.name === 'lava' || i?.liquid && c.names === null && dy >= 0 })
+    if (next && !this.held) this.S.log('build', `leaving the block at ${c.x} ${c.y} ${c.z}: there is lava or water behind it`)
+    if (next) this.held = true
+    return next
   }
 
   // Holes under the bottom layer get filled with cheap blocks. Looked up again
@@ -233,12 +244,43 @@ export class Builder {
 
   // ---------- one thing at a time ----------
 
+  // On our own pillar, too high to step off.
+  high() {
+    const s = this.stack.at(-1)
+    const p = this.bot.entity.position
+    return !!s && Math.abs(p.x - s.x - 0.5) < 0.9 && Math.abs(p.z - s.z - 0.5) < 0.9 && p.y > s.base + 2.9
+  }
+
+  // The same with every mob near us too far below to hit us or to be hit. That
+  // fight can only happen on the ground.
+  aloft() { return this.high() && !hostiles(this.bot, 5).some((e) => e.position.y > this.bot.entity.position.y - 2.5) }
+
+  // An archer in range that sees us, at any height: on foot the combat reflex
+  // only goes for those on about our own level. When they have stopped us ten
+  // times we build on all the same, or it would never end.
+  archer() {
+    const c = this.bot.reflex?.combat
+    return (this.shots ?? 0) < 10 && hostiles(this.bot, c?.cfg?.rangedRadius ?? 14)
+      .some((e) => (ARCHER.test(e.name) || /^(bow|crossbow|trident)$/.test(e.equipment?.[0]?.name ?? '')) && c?.canSee?.(e))
+  }
+
+  // Up on a pillar an arrow also pushes us off.
+  exposed() { return this.high() && this.archer() }
+
   // Wait for reflexes (fights, fire, eating) and stop when told to.
   async calm() {
     const { S, bot } = this
     check(S)
     if (bot.health <= 0 || S.died) throw new Error('died while building')
-    await waitCombat(S, 20000)
+    const c = bot.reflex?.combat
+    const t = c?.target
+    if (t && !c.explicit && this.aloft() && !(c.bow?.armed(t) && bot.entity.position.y - t.position.y > 3.5)) {
+      // No waiting for a fight that cannot happen, only for the reflex to let go of our hands.
+      c.lowerShield()
+      c.dropTarget()
+      await waitHazard(S)
+      for (let i = 0; i < 20 && (c.equipping || c.equippingShield); i++) await sleep(50)
+    } else await waitCombat(S, 20000)
     if (bot.currentWindow && !bot.handBusy) bot.closeWindow(bot.currentWindow) // opened by mistake
     for (let i = 0; i < 100 && bot.handBusy; i++) { check(S); await sleep(50) }
   }
@@ -265,13 +307,15 @@ export class Builder {
     return Object.keys(have).filter((n) => have[n] > wanted(n)).sort((a, b) => wanted(a) - wanted(b) || have[b] - have[a])[0] ?? null
   }
 
-  async dig(c) {
+  // `force`: also with a mob close by.
+  async dig(c, force = false) {
     const { S, bot } = this
+    const safe = () => force || this.aloft()
     const block = bot.blockAt(new Vec3(c.x, c.y, c.z))
     bot.handBusy = true
     try {
       await equipFor(S, block)
-      if (!(await digBlock(S, block))) return false
+      if (!(await (safe() ? digOn(S, block, () => !safe()) : digBlock(S, block)))) return false
       this.stats.dug++
       return true
     } finally { bot.handBusy = false }
@@ -283,6 +327,7 @@ export class Builder {
     let done = 0
     for (const j of jobs) {
       await this.calm()
+      if (this.exposed()) return done
       const me = myCell(bot)
       const feet = bot.entity.position
       if (!me || !bot.entity.onGround) return done
@@ -322,8 +367,11 @@ export class Builder {
   async pillarUp(n) {
     const { bot } = this
     let s = this.stack.at(-1)
+    // Give the reflex time to deal with an archer before we go up.
+    for (const end = Date.now() + 10000; this.archer() && Date.now() < end;) { await sleep(200); await this.calm() }
     for (let i = 0; i < n; i++) {
       await this.calm()
+      if (this.archer()) { this.shots = (this.shots ?? 0) + 1; return }
       const me = myCell(bot)
       if (!me || !bot.entity.onGround || me.off > 0.35) return
       if (!s || me.x !== s.x || me.z !== s.z || me.y !== s.top) this.stack.push(s = { x: me.x, z: me.z, base: me.y, top: me.y })
@@ -362,18 +410,32 @@ export class Builder {
     const s = this.stack.at(-1)
     const top = where?.all.get(key(s.x, s.top, s.z))
     if (!top) return this.dropStack()
-    if (!(await this.go(top))) return
+    if (!(await this.go(top)) && !this.aloft()) return
+    const start = Date.now()
+    let last = start
     while (s.top > s.base) {
       await this.calm()
       const me = myCell(bot)
       if (!me || me.x !== s.x || me.z !== s.z || me.y !== s.top) return
       const i = infoAt(bot, s.x, s.top - 1, s.z)
-      if (i?.solid && !(await this.dig({ x: s.x, y: s.top - 1, z: s.z }))) { await sleep(300); continue }
+      // A creeper lights its fuse within 3 blocks: stay above that for a while,
+      // it may be hit from here or walk off. No mob may keep us up here for ever.
+      const fuse = Date.now() - start < 20000 && hostiles(bot, 6).some((e) => e.name === 'creeper' && Math.abs(s.top - e.position.y - 3) < 0.6)
+      if (i?.solid && (fuse || !(await this.dig({ x: s.x, y: s.top - 1, z: s.z }, Date.now() - last > 25000)))) { await sleep(300); continue }
       s.top--
+      last = Date.now()
       for (let t = 0; t < 30 && (bot.entity.position.y > s.top + 0.2 || !bot.entity.onGround); t++) await tick(bot)
     }
     this.stack.pop()
     check(S)
+  }
+
+  // Come down to fight. False when that did not get us any lower.
+  async retreat(where) {
+    const s = this.stack.at(-1)
+    const was = s.top
+    await this.climbDown(where)
+    return this.stack.at(-1) !== s || s.top < was
   }
 
   // We fell off: the pillars become blocks to dig from below.
@@ -441,6 +503,7 @@ export class Builder {
         const where = this.stands()
         if (!where) { await this.enter(); continue }
         if (this.stack.length && !where.all.has(key(this.stack.at(-1).x, this.stack.at(-1).top, this.stack.at(-1).z))) { this.dropStack(); continue }
+        if (this.exposed()) { this.shots = (this.shots ?? 0) + 1; if (await this.retreat(where)) continue }
 
         // In a hole or on a ledge: get out before starting to build from there,
         // and later when nothing else can be done.
@@ -490,6 +553,9 @@ export class Builder {
         const p0 = bot.entity.position.clone()
         here.sort((a, b) => (g.id === 'dig' ? b.c.y - a.c.y : 0) || dist(a.c, p0) - dist(b.c, p0))
         if (here.length && bot.entity.onGround && await this.work(g.id === 'dig' ? here.slice(0, 6) : here.slice(0, 12))) { progress(); continue }
+        // Mobs at the foot of the pillar stop every step we try: go down and fight.
+        const c = bot.reflex?.combat
+        if (this.aloft() && c?.autoDefend && c.defenseTarget() && await this.retreat(where)) continue
 
         const spot = await this.findStand(g.jobs.filter((j) => !here.includes(j)), where, near.filter((j) => !g.jobs.includes(j)))
         if (!spot) {
@@ -561,6 +627,22 @@ export class Builder {
     if (Object.keys(short).length) r.shortOf = short
     return r
   }
+}
+
+// Dig with mobs near us, which digBlock refuses. Stops for a hazard, for the end
+// of the task, and when `stop` says so.
+async function digOn(S, block, stop) {
+  const { bot } = S
+  let cut = false
+  const iv = setInterval(() => {
+    if (!cut && (stop() || S.task?.aborted || bot.hazard && bot.hazard !== 'fall')) { cut = true; bot.stopDigging() }
+  }, 100)
+  try {
+    await bot.dig(block, true)
+  } catch (err) {
+    if (!cut) throw err
+  } finally { clearInterval(iv) }
+  return !cut
 }
 
 const spotKey = (p) => `${key(p.cell.x, p.cell.y, p.cell.z)}+${p.up}`

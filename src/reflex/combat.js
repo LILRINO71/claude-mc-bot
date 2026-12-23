@@ -24,12 +24,14 @@ const HOSTILE = new Set([
   'zombie', 'husk', 'drowned', 'skeleton', 'stray', 'bogged', 'spider', 'cave_spider', 'creeper',
   'witch', 'pillager', 'vindicator', 'evoker', 'ravager', 'zombie_villager', 'slime', 'magma_cube',
   'blaze', 'wither_skeleton', 'piglin_brute', 'hoglin', 'zoglin', 'phantom', 'silverfish', 'endermite',
-  'guardian', 'elder_guardian', 'vex', 'breeze', 'creaking', 'warden',
+  'guardian', 'elder_guardian', 'vex', 'breeze', 'creaking', 'warden', 'ghast', 'parched',
 ])
 // Nobody picks a fight with these: a creaking cannot be hurt at all (its heart
 // is a block somewhere near), and a warden kills in two hits.
 const RUN_FROM = new Set(['creaking', 'warden'])
-const RANGED = new Set(['skeleton', 'stray', 'bogged', 'pillager', 'witch', 'blaze'])
+const RANGED = new Set(['skeleton', 'stray', 'bogged', 'parched', 'pillager', 'witch', 'blaze', 'ghast'])
+// Drowned with a trident, piglins with a crossbow and players shoot as well.
+const shoots = (e) => RANGED.has(e.name) || /^(bow|crossbow|trident)$/.test(e.equipment?.[0]?.name ?? '')
 // Mob melee reach (1.20.5+): the mob's box grown by sqrt(2.04) - 0.6 = 0.828
 // sideways must touch our box. In centre-to-centre horizontal distance that is
 // mob half-width + 0.828 + our half-width (0.3).
@@ -40,6 +42,7 @@ const META_LIVING_FLAGS = 8 // bit 0: using an item, bit 1: it is the off hand
 const META_HEALTH = 9
 const META_CREEPER_SWELL = 16 // -1 idle, 1 fusing
 const META_CREEPER_IGNITED = 18
+const META_CHARGING = 16 // bit 0: a blaze on fire, a ghast with its mouth open
 
 const SHIELD_DELAY = 5 // ticks a raised shield needs before it blocks
 const IMMUNITY = 10 // hurt-immunity ticks after a hit
@@ -87,6 +90,18 @@ const WALL = new Set(['cobblestone', 'cobbled_deepslate', 'stone', 'dirt', 'neth
 const hdist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const usingItem = (e) => (Number(e.metadata?.[META_LIVING_FLAGS] ?? 0) & 1) === 1
 const usingOffhand = (e) => (Number(e.metadata?.[META_LIVING_FLAGS] ?? 0) & 3) === 3
+const drawing = (e) => (e.name === 'blaze' || e.name === 'ghast' ? (Number(e.metadata?.[META_CHARGING] ?? 0) & 1) === 1 : usingItem(e) && !usingOffhand(e))
+// Ticks from the first sign of a shot until the shield has to go up. It needs 5
+// to work. A bow is drawn for 20, a drowned throws every 40, a blaze burns for
+// 60 before its first fireball and a ghast shoots 10 after it opens its mouth.
+// A crossbow does not shoot while it is being loaded.
+const shotLead = (e) => {
+  if (e.name === 'blaze') return 45
+  if (e.name === 'ghast') return 0
+  return { crossbow: 99, trident: 26 }[e.equipment?.[0]?.name] ?? 8
+}
+// What a fight needs in the hotbar.
+const FIGHT_ITEM = /sword|mace|bow|trident|shield|totem|apple|pearl|bucket|potion|wind_charge/
 
 export class CombatReflex {
   constructor(bot, cooldown, log) {
@@ -111,7 +126,10 @@ export class CombatReflex {
     this.readySince = null
     this.lastAttackTick = -100
     this.axeTick = -100
-    this.arrowGuard = new Map() // archer id -> tick its arrow has surely landed
+    this.arrowGuard = new Map() // archer id -> [first, last] tick its arrow can hit us
+    this.hitsBy = new Map() // player id -> { n, at }: hits on us and the tick of the last
+    this.fruitless = new Map() // entity id -> how long a group fight got nowhere with it
+    this.ignored = new Map() // entity id -> time until which we leave it alone: we cannot get at it
     this.seenIdle = new Set() // ranged mobs we have seen not drawing
     this.shieldUp = false
     this.shieldSince = 0
@@ -120,6 +138,7 @@ export class CombatReflex {
     this.closeSince = null // tick we came within swinging range of a player
     this.waitingSince = null
     this.eatingGapple = false
+    this.gappleAfter = 0 // the last apple still works until this tick
     // What the server knows: positions we already sent. physicsTick runs before
     // this tick's movement packet, so an attack sent now is judged on these.
     this.sent = { y: null, prevY: null, onGround: true, falling: false }
@@ -141,6 +160,13 @@ export class CombatReflex {
       if (!e) return
       this.lastHurt.set(e.id, this.cd.tick)
       if (e === bot.entity && source?.name === 'creeper') { this.stats.blastHits++; this.blastPending = true; this.log('combat', 'hit by a creeper blast') }
+      if (e === bot.entity && source) {
+        this.fruitless.delete(source.id) // it can get at us after all
+        if (source.type === 'player' && source !== bot.entity) {
+          const h = this.hitsBy.get(source.id)
+          this.hitsBy.set(source.id, { n: h && this.cd.tick - h.at <= 200 ? h.n + 1 : 1, at: this.cd.tick })
+        }
+      }
       if (e === bot.entity && this.debug) {
         const s = source ?? this.target
         if (s) this.log('combat', `hurt by ${s.name ?? s.username} at hd ${hdist(s.position, bot.entity.position).toFixed(2)} hit ${hitboxDistance(bot, s).toFixed(2)} hp ${bot.health.toFixed(1)} shield ${this.shieldUp ? this.cd.tick - this.shieldSince : '-'} drawFlag ${usingItem(s)} drawn ${this.useSince.has(s.id) ? this.cd.tick - this.useSince.get(s.id) : '-'} hasShield ${this.hasShield()} off ${this.offhand()?.name}`)
@@ -150,6 +176,18 @@ export class CombatReflex {
       const gap = this.cd.tick - (this.lastSwing.get(e.id) ?? -100)
       if (gap >= 8 && gap <= 40) this.swingGaps.set(e.id, [...(this.swingGaps.get(e.id) ?? []), gap].slice(-5))
       this.lastSwing.set(e.id, this.cd.tick)
+      // Hits that our shield takes do not hurt us, but he is still at it.
+      if (this.shieldUp && this.attackedBy(e) && hdist(e.position, bot.entity.position) < 5) this.hitsBy.get(e.id).at = this.cd.tick
+    })
+    // The shot itself, with who fired it. A crossbow gives no sign before it,
+    // and a drowned holds its trident up all the time between two throws.
+    bot._client.on('spawn_entity', (p) => {
+      if (!/^(arrow|spectral_arrow|trident)$/.test(bot.entities[p.entityId]?.name ?? '')) return
+      const by = bot.entities[p.objectData]
+      if (!by || !bot.entity || !this.useSince.has(by.id) && !this.arrowGuard.has(by.id)) return
+      const now = this.cd.tick
+      this.arrowGuard.set(by.id, [now, now + Math.ceil(hdist(by.position, bot.entity.position) / 1.5) + 2])
+      if (this.useSince.has(by.id) && by.equipment?.[0]?.name === 'trident') this.useSince.set(by.id, now)
     })
     // The server's crit particles on whatever we just hit: ground truth for crits.
     bot.on('entityCriticalEffect', (e) => { if (e !== bot.entity && this.cd.tick - this.lastAttackTick <= 3) this.stats.serverCrits++ })
@@ -168,6 +206,7 @@ export class CombatReflex {
       this.log('combat', `our shield is disabled for ${p.cooldownTicks} ticks`)
     })
     bot.on('entityDead', (e) => {
+      this.hitsBy.delete(e.id)
       if (this.target && e.id === this.target.id) {
         this.stats.kills++
         this.log('combat', `killed ${e.name ?? e.username}`)
@@ -176,7 +215,7 @@ export class CombatReflex {
     })
     bot.on('entityGone', (e) => {
       if (this.target && e.id === this.target.id) this.dropTarget()
-      for (const m of [this.lastHurt, this.lastSwing, this.swingGaps, this.useSince, this.shieldDisabledUntil, this.arrowGuard]) m.delete(e.id)
+      for (const m of [this.lastHurt, this.lastSwing, this.swingGaps, this.useSince, this.shieldDisabledUntil, this.arrowGuard, this.hitsBy, this.fruitless, this.ignored]) m.delete(e.id)
       this.seenIdle.delete(e.id)
     })
     bot.on('death', () => this.stop())
@@ -195,6 +234,7 @@ export class CombatReflex {
   fightGroup(radius = 16) {
     this.group = { radius }
     this.explicit = false
+    this.fruitless.clear()
   }
 
   dropTarget() {
@@ -207,6 +247,7 @@ export class CombatReflex {
     this.target = null
     this.explicit = false
     this.group = null
+    this.hitsBy.clear()
     this.lowerShield()
     this.releaseControls()
   }
@@ -248,13 +289,31 @@ export class CombatReflex {
     } catch { return true }
   }
 
+  // A player who is after us. One hit can be an accident in a fight side by side,
+  // the second one is not. Over when nothing came for ten seconds.
+  attackedBy(e) {
+    const h = this.hitsBy.get(e.id)
+    return !!h && h.n >= 2 && this.cd.tick - h.at <= 200
+  }
+
+  // A group target that we neither hit nor get at: behind a wall, in a cave
+  // below, up on a pillar. Asked every 5 ticks. True after 10 seconds next to
+  // one we cannot see, or 30 seconds in the open or on the way.
+  outOfReach(e) {
+    const hurt = this.cd.tick - (this.lastHurt.get(e.id) ?? -100) < 10
+    const hidden = e.position.distanceTo(this.bot.entity.position) <= 8 && !this.canSee(e)
+    const n = hurt ? 0 : (this.fruitless.get(e.id) ?? 0) + (hidden ? 15 : 5)
+    this.fruitless.set(e.id, n)
+    return n >= 600
+  }
+
   // Tier 3: creeper close by. Tier 2: can hit us now (melee in reach soon, or a
   // ranged mob with line of sight). Tier 1: the rest, lowest health first.
   threat(e) {
     const me = this.bot.entity.position
     const hd = hdist(e.position, me)
     if (e.name === 'creeper' && hd < this.cfg.creeperRadius) return { tier: 3, key: hd }
-    if (RANGED.has(e.name) && hd < this.cfg.rangedRadius && this.canSee(e)) return { tier: 2, key: hd }
+    if (shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)) return { tier: 2, key: hd }
     if (hd < this.mobReach(e) * 1.41 + 2) return { tier: 2, key: hd }
     return { tier: 1, key: this.healthOf(e) + hd * 0.01 }
   }
@@ -264,7 +323,8 @@ export class CombatReflex {
     let best = null
     let bestT = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !isHostile(e) || !e.isValid || RUN_FROM.has(e.name)) continue
+      if (e === this.bot.entity || !isHostile(e) && !this.attackedBy(e) || !e.isValid || RUN_FROM.has(e.name)) continue
+      if (this.fruitless.get(e.id) >= 600) continue
       const hd = hdist(e.position, me)
       if (hd > radius || Math.abs(e.position.y - me.y) > 6) continue
       const t = this.threat(e)
@@ -291,22 +351,34 @@ export class CombatReflex {
     const me = this.bot.entity.position
     let worst = null
     for (const e of Object.values(this.bot.entities)) {
-      if (!RANGED.has(e.name) || !e.isValid) continue
+      if (e === this.bot.entity || !e.isValid || !shoots(e)) continue
+      const isPlayer = e.type === 'player'
+      // Other players shoot at other things: only the one we fight counts.
+      if (isPlayer ? e !== this.target && !this.attackedBy(e) : !isHostile(e)) continue
       const hd = hdist(e.position, me)
-      if (hd > 20) continue
-      if (usingItem(e)) {
+      const range = isPlayer || e.name === 'ghast' ? 32 : 16
+      if (hd > range + 4) continue
+      const lead = shotLead(e)
+      const weapon = e.equipment?.[0]?.name
+      if (drawing(e)) {
         // First seen mid-draw: assume the worst, it is about to shoot.
-        if (!this.useSince.has(e.id)) this.useSince.set(e.id, this.seenIdle.has(e.id) ? now : now - 8)
-      } else {
+        if (!this.useSince.has(e.id)) this.useSince.set(e.id, this.seenIdle.has(e.id) ? now : now - lead)
+        // A throw that did not come: the drowned starts to count again.
+        if (weapon === 'trident' && now - this.useSince.get(e.id) > 45) this.useSince.set(e.id, now)
+      } else if (!usingOffhand(e)) { // a raised shield is timed in targetBlocking
         // Released: the arrow flies ~1.5 blocks a tick, keep covering until it lands.
-        if (this.useSince.has(e.id) && now - this.useSince.get(e.id) >= 8) this.arrowGuard.set(e.id, now + Math.ceil(hd / 1.5) + 2)
+        // A fireball starts slowly. A mob waits 20 to 40 ticks with a loaded crossbow.
+        if (this.useSince.has(e.id) && now - this.useSince.get(e.id) >= 8) {
+          const flight = e.name === 'blaze' || e.name === 'ghast' ? 8 + Math.ceil(hd * 0.9) : Math.ceil(hd / 1.5) + 2
+          this.arrowGuard.set(e.id, weapon === 'crossbow' ? [isPlayer ? now : now + 12, now + 40 + flight] : [now, now + flight])
+        }
         this.useSince.delete(e.id)
         this.seenIdle.add(e.id)
       }
-      // A bow needs 20 ticks of draw; the shield needs 5 to work. Cover from 8.
-      const drawn = this.useSince.has(e.id) ? now - this.useSince.get(e.id) : -1
-      const urgent = drawn >= 8 || now <= (this.arrowGuard.get(e.id) ?? -1)
-      if (urgent && hd < 16 && (!worst || hd < worst.hd) && this.canSee(e)) worst = { e, hd }
+      const drawn = this.useSince.has(e.id) && !usingOffhand(e) ? now - this.useSince.get(e.id) : -1
+      const guard = this.arrowGuard.get(e.id)
+      const urgent = drawn >= lead || !!guard && now >= guard[0] && now <= guard[1]
+      if (urgent && hd < range && (!worst || hd < worst.hd) && this.canSee(e)) worst = { e, hd }
     }
     return worst?.e ?? null
   }
@@ -317,12 +389,19 @@ export class CombatReflex {
     let best = null
     let bestT = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !isHostile(e) || !e.isValid || RUN_FROM.has(e.name)) continue
+      const attacker = this.attackedBy(e)
+      if (e === this.bot.entity || !isHostile(e) && !attacker || !e.isValid || RUN_FROM.has(e.name)) continue
       const hd = hdist(e.position, me)
-      if (Math.abs(e.position.y - me.y) > 4) continue
-      const ok = (e.name === 'creeper' && hd < this.cfg.creeperRadius) ||
-        (RANGED.has(e.name) && hd < this.cfg.rangedRadius && this.canSee(e)) ||
-        hd < this.cfg.defendRadius
+      const dy = Math.abs(e.position.y - me.y)
+      if (dy > 14) continue
+      if (this.ignored.get(e.id) > Date.now() && e.position.distanceTo(me) > 3.5) continue
+      const sniper = shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)
+      // On foot we only get at what stands about level with us. For one up on a
+      // ledge, in the air or with a trident down the beach it takes a bow, and
+      // a bow is no use in or under water.
+      const ok = dy <= 4 && (hd < this.cfg.defendRadius || e.name === 'creeper' && hd < this.cfg.creeperRadius ||
+          sniper && RANGED.has(e.name) && e.name !== 'ghast' || attacker && hd < 16 && this.canSee(e)) ||
+        sniper && !this.bot.entity.isInWater && !this.wet(e.position.offset(0, 1, 0)) && this.bow.armed(e)
       if (!ok) continue
       // Behind our own walls: what we cannot see cannot hit us.
       if (this.bot.reflex?.wall?.on && !this.canSee(e)) continue
@@ -330,6 +409,20 @@ export class CombatReflex {
       if (!best || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t }
     }
     return best
+  }
+
+  // Nothing to fight and nothing to do, but arrows come from where we cannot
+  // go: hold the shield towards them. A task has to keep its hands and camera.
+  guardIdle() {
+    const bot = this.bot
+    if (!this.autoDefend || bot.actions?.task || bot.pathfinder?.goal || bot.hazard) return false
+    const archer = this.trackArchers()
+    if (!archer) return false
+    this.ensureShield()
+    if (!this.hasShield()) return false
+    bot.lookAt(archer.position.offset(0, (archer.height ?? 1.8) * 0.7, 0), true)
+    this.raiseShield()
+    return true
   }
 
   // A fusing creeper near us overrides any target: we run first.
@@ -392,6 +485,23 @@ export class CombatReflex {
     this.bot.equip(s, 'off-hand').catch(() => {}).finally(() => { this.equippingShield = false })
   }
 
+  // An axe in the bag is no use against a shield: bring one to the hotbar.
+  ensureAxe(t) {
+    const bot = this.bot
+    if (t.type !== 'player' || t.equipment?.[1]?.name !== 'shield' || this.cd.tick < (this.axeAfter ?? 0)) return
+    if (bot.handBusy || bot.currentWindow || this.swapping || this.equipping || this.equippingShield) return
+    if (this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0) return
+    const axe = bot.inventory.items().find((i) => i.name.endsWith('_axe'))
+    if (!axe) return
+    const slots = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    const at = (i) => bot.inventory.slots[36 + i]
+    const to = slots.find((i) => !at(i)) ?? slots.find((i) => i !== bot.quickBarSlot && !FIGHT_ITEM.test(at(i).name))
+    if (to === undefined) return
+    this.axeAfter = this.cd.tick + 40
+    this.equipping = true
+    bot.moveSlotItem(axe.slot, 36 + to).catch(() => {}).finally(() => { this.equipping = false })
+  }
+
   raiseShield() {
     if (this.shieldUp || !this.hasShield() || this.bot.handBusy) return
     this.bot.activateItem(true)
@@ -421,7 +531,7 @@ export class CombatReflex {
         this.stats.shieldDisables++
         this.log('combat', 'shield disabled with the axe')
       }
-      this.useSince.delete(t.id)
+      if (!shoots(t)) this.useSince.delete(t.id) // the draw of a bow is timed in trackArchers
       return false
     }
     if (!this.useSince.has(t.id)) this.useSince.set(t.id, now)
@@ -509,6 +619,9 @@ export class CombatReflex {
     if (!this.cfg.gapple || this.eatingGapple || this.bot.handBusy) return false
     if (this.bot.health > 10) return false
     if (t && hd < 3.5 && this.bot.health > 6) return false
+    // Absorption and regeneration do not show in the health yet. Eating on
+    // would empty the bag without one hit back.
+    if (this.cd.tick < this.gappleAfter && (this.bot.health > 4 || t && hd < 3.5)) return false
     const g = this.bot.inventory.items().find((i) => i.name === 'enchanted_golden_apple') ?? this.bot.inventory.items().find((i) => i.name === 'golden_apple')
     if (!g) return false
     this.eatingGapple = true
@@ -518,8 +631,13 @@ export class CombatReflex {
     ;(async () => {
       try {
         await this.bot.equip(g, 'hand')
+        const from = this.cd.tick
         await this.bot.consume()
-        this.stats.gapples++
+        // It also ends early, when a creeper makes us let go. A meal takes 32 ticks.
+        if (this.cd.tick - from >= 28) {
+          this.stats.gapples++
+          this.gappleAfter = this.cd.tick + (g.name === 'golden_apple' ? 100 : 400)
+        }
       } catch (err) {
         this.log('combat', `gapple failed: ${err.message}`)
       } finally {
@@ -538,6 +656,10 @@ export class CombatReflex {
     return !!b && b.boundingBox === 'block'
   }
 
+  wet(p) {
+    return /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(this.bot.blockAt(p.floored())?.name ?? '')
+  }
+
   // Lava at the feet of p, or what a drop from there ends in?
   hot(p) {
     for (let k = 0; k <= 4; k++) {
@@ -549,12 +671,14 @@ export class CombatReflex {
   }
 
   // Would one step in direction (dx, dz) hit a wall, walk off a ledge or into lava?
-  blocked(dx, dz) {
+  // Deep water carries us too, but we only go in with `swim`: a fight is worse there.
+  blocked(dx, dz, swim = this.bot.entity.isInWater) {
     const p = this.bot.entity.position
     for (const s of [0.7, 1.3]) {
       const q = p.offset(dx * s, 0, dz * s)
       if (this.solid(q) || this.solid(q.offset(0, 1, 0)) || this.hot(q)) return true
-      if (!this.solid(q.offset(0, -1, 0)) && !this.solid(q.offset(0, -2, 0)) && !this.solid(q.offset(0, -3, 0))) return true
+      if (swim && this.wet(q)) continue
+      if (![-1, -2, -3].some((k) => this.solid(q.offset(0, k, 0)) || swim && this.wet(q.offset(0, k, 0)))) return true
     }
     return false
   }
@@ -585,7 +709,8 @@ export class CombatReflex {
     const yaw = bot.entity.yaw
     const fx = -Math.sin(yaw)
     const fz = -Math.cos(yaw)
-    if (forward && this.blocked(fx, fz)) {
+    // An ordered target is worth a swim.
+    if (forward && this.blocked(fx, fz, this.explicit || bot.entity.isInWater)) {
       if (this.canStep(fx, fz)) jump ||= bot.entity.onGround
       else forward = false
     }
@@ -594,12 +719,16 @@ export class CombatReflex {
     if (right && this.blocked(-fz, fx)) { right = false; left = !this.blocked(fz, -fx); this.strafeDir = -1 }
     if (forward && back) back = false
     // Out of our own tunnel we let melee mobs come to us, one at a time.
-    if (this.cfg.holdGround && this.target && !RANGED.has(this.target.name) && !/bow$/.test(this.target.equipment?.[0]?.name ?? '')) forward = left = right = false
+    if ((this.cfg.holdGround || bot.reflex?.wall?.busy) && this.target && !shoots(this.target)) forward = left = right = false
     // Raised shield: vanilla moves at 20% and cannot sprint. Pulse movement 1 tick in 5.
-    if (this.shieldUp || this.eatingGapple || bot.handBusy) {
+    // The same with a drawn bow or a meal, but not while a task has the hand.
+    if (this.shieldUp || this.eatingGapple || this.bow.drawn || bot.handBusy && bot.usingHeldItem) {
       sprint = false
       if (this.cd.tick % 5 !== 0) { forward = back = left = right = false }
     }
+    // Too deep to stand: stay at the surface, that also gets us up the shore.
+    const p = bot.entity.position
+    if (bot.entity.isInWater && (this.wet(p.offset(0, 1, 0)) || this.wet(p.offset(0, -1, 0)))) jump = true
     // Sprint only while moving forward (legit), and drop it for the W-tap tick.
     if (!forward || this.cd.tick <= this.wtapUntil) sprint = false
     bot.setControlState('forward', forward)
@@ -627,7 +756,7 @@ export class CombatReflex {
     let rx = 0
     let rz = 0
     for (const e of Object.values(this.bot.entities)) {
-      if (e === t || e === this.bot.entity || !e.isValid || !isHostile(e) || RANGED.has(e.name)) continue
+      if (e === t || e === this.bot.entity || !e.isValid || !isHostile(e) || shoots(e)) continue
       if (Math.abs(e.position.y - me.y) > 3) continue
       const dx = me.x - e.position.x
       const dz = me.z - e.position.z
@@ -724,11 +853,13 @@ export class CombatReflex {
 
   // Put a block between us: a creeper that cannot see us stops its fuse, and
   // what still explodes hits the block. One block at head height is enough.
+  // False when there is no way to do it.
   wallOff(c) {
     const bot = this.bot
-    if (this.walling || bot.handBusy) return
+    if (this.walling) return true
+    if (bot.handBusy) return false
     const item = bot.inventory.items().find((i) => WALL.has(i.name))
-    if (!item) return
+    if (!item) return false
     const me = bot.entity.position
     const eye = me.offset(0, 1.62, 0)
     const to = c.position.offset(0, (c.height ?? 1.7) * 0.85, 0).minus(eye)
@@ -740,10 +871,10 @@ export class CombatReflex {
     for (let s = 0.4; s < len && !spot; s += 0.2) {
       const p = eye.plus(to.scaled(s / len)).floored()
       const b = bot.blockAt(p)
-      if (b?.boundingBox === 'block') return // it cannot see us any more
+      if (b?.boundingBox === 'block') return true // it cannot see us any more
       if (b && !taken(p)) spot = p
     }
-    if (!spot) return
+    if (!spot) return false
     for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
       const against = bot.blockAt(spot.offset(x, y, z))
       if (against?.boundingBox !== 'block') continue
@@ -753,8 +884,9 @@ export class CombatReflex {
       this.log('combat', `cornered by a creeper: ${item.name} between us`)
       bot.equip(item, 'hand').then(() => bot._genericPlace(against, new Vec3(-x, -y, -z), { swingArm: 'right', forceLook: true }))
         .catch((err) => this.log('combat', `wall: ${err.message}`)).finally(() => { setTimeout(() => { this.walling = false }, 150) })
-      return
+      return true
     }
+    return false
   }
 
   // --- the tick ------------------------------------------------------------
@@ -784,12 +916,20 @@ export class CombatReflex {
     const now = this.cd.tick
 
     // A fusing creeper beats everything else, eating included: run first.
-    // While eating we still walk (at the legit eating pace in drive()). Only a
-    // water clutch in the air keeps the hand and the camera.
+    // Let go of a drawn bow or a meal, both make us walk. Only a water clutch in
+    // the air keeps the hand and the camera.
     const boom = this.creeperEmergency()
     if (boom && (!bot.handBusy || bot.entity.onGround)) {
       if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
-      if (this.cornered(boom)) this.wallOff(boom)
+      if (this.bow.drawn) this.bow.stop()
+      else if ((this.eatingGapple || bot.reflex?.survival?.eating) && bot.usingHeldItem) this.bow.letGo()
+      if (this.cornered(boom) && !this.wallOff(boom) && this.hasShield() && !bot.handBusy) {
+        // Nowhere to run and no block: a shield that faces the blast takes it.
+        bot.lookAt(boom.position.offset(0, (boom.height ?? 1.7) * 0.5, 0), true)
+        this.drive({})
+        this.raiseShield()
+        return
+      }
       this.flee(boom)
       return
     }
@@ -798,18 +938,23 @@ export class CombatReflex {
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.
     if (bot.handBusy && !this.eatingGapple && !this.bow.drawn) {
-      if (this.shieldUp) this.shieldUp = false
+      this.lowerShield() // with a real release, or the server starts no meal
       this.releaseControls()
       return
     }
 
     if (this.target && (!this.target.isValid || this.target.health === 0)) this.dropTarget()
     if (this.target && !this.explicit && bot.reflex?.wall?.on && !this.canSee(this.target)) this.dropTarget()
+    if (this.target?.type === 'player' && !this.explicit && !this.attackedBy(this.target)) this.dropTarget() // he stopped
 
     // Target choice. Ordered targets stick; picked ones are re-checked every 5 ticks.
     if (!this.explicit && now % 5 === 0) {
       let pick = null
       if (this.group) {
+        if (this.target && this.outOfReach(this.target)) {
+          this.log('combat', `cannot get at ${this.target.name}, leaving it`)
+          this.dropTarget()
+        }
         pick = this.pickTarget(this.group.radius)?.e ?? null
         if (!pick && !this.target) { this.group = null; this.log('combat', 'area clear'); this.releaseControls() }
       } else if (this.autoDefend) {
@@ -819,7 +964,7 @@ export class CombatReflex {
     }
 
     const t = this.target
-    if (!t) { this.bow.stop(); this.lowerShield(); if (this.owned) this.releaseControls(); return }
+    if (!t) { this.bow.stop(); if (this.owned) this.releaseControls(); if (!this.guardIdle()) this.lowerShield(); return }
 
     const me = bot.entity
     const hd = hdist(t.position, me.position)
@@ -837,12 +982,13 @@ export class CombatReflex {
     if (this.bow.tick(t, hd)) return
     this.ensureWeapon()
     this.ensureShield()
+    this.ensureAxe(t)
 
     // Aim at the chest, led one tick by its velocity.
     const v = t.velocity ?? new Vec3(0, 0, 0)
     bot.lookAt(t.position.offset(v.x, (t.height ?? 1.8) * 0.7 + v.y, v.z), true)
 
-    const kind = t.type === 'player' ? 'player' : t.name === 'creeper' ? 'creeper' : RANGED.has(t.name) ? 'ranged' : 'melee'
+    const kind = t.type === 'player' ? 'player' : t.name === 'creeper' ? 'creeper' : shoots(t) ? 'ranged' : 'melee'
     const ttr = this.cd.ticksToReady()
     const ready = this.cd.ready()
     const immuneLeft = IMMUNITY - (now - (this.lastHurt.get(t.id) ?? -100))

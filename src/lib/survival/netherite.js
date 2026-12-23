@@ -5,7 +5,7 @@
 import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, explore, exposed, isNight, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
-import { tunnel, nextTo, downTo, near } from './tunnel.js'
+import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { watchNether, nextSquare, bastionsSeen, watchWater } from './structures.js'
 import { getObsidian, poolSpots, fillBucket, findWater, dip, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
 
@@ -52,7 +52,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
       await ensurePickaxe(S, Math.max(...left().map((o) => o.tier))) // worn out half way: make another
       if (list.length) {
         await tunnel(S, (b) => nextTo(b, list))
-        const here = bot.entity.position.floored()
+        const here = feet(bot)
         const p = list.find((q) => new GoalAdjacent(q).isEnd(here))
         if (!p) continue
         const total = () => Object.keys(wants).reduce((n, d) => n + count(bot, d), 0)
@@ -108,7 +108,7 @@ async function getFlint(S) {
       .sort((a, b) => a.distanceTo(me) - b.distanceTo(me)).slice(0, 32)
     if (!list.length) { await tunnel(S, (b) => near(b, { x: Math.floor(me.x) + 32, y: Math.floor(me.y), z: Math.floor(me.z) }, 6)); continue }
     await tunnel(S, (b) => nextTo(b, list))
-    const here = me.floored && bot.entity.position.floored()
+    const here = feet(bot)
     const p = list.find((q) => new GoalAdjacent(q).isEnd(here))
     if (!p) continue
     await digAt(S, p).catch((err) => { if (err instanceof Abort) throw err; S.bad.add(`${p.x},${p.y},${p.z}`) })
@@ -294,7 +294,7 @@ async function chain(S, h) {
   // Smelt it here, in closed rock, not next to a bastion.
   await h.attempt('scrap', async () => {
     const n = count(bot, 'ancient_debris')
-    if (n) { await smelt(S, 'ancient_debris', n, fast(bot)); await pickUpPlaced(S, 'furnace') }
+    if (n) { try { await smelt(S, 'ancient_debris', n, fast(bot)) } finally { await pickUpPlaced(S, 'furnace') } } // broken, a furnace gives back what is in it
   }, 3)
   mark('scrap')
   if (!templates()) {
@@ -303,7 +303,7 @@ async function chain(S, h) {
   }
   await h.attempt('netherite', async () => {
     const n = count(bot, 'ancient_debris')
-    if (n) { await smelt(S, 'ancient_debris', n, fast(bot)); await pickUpPlaced(S, 'furnace') }
+    if (n) { try { await smelt(S, 'ancient_debris', n, fast(bot)) } finally { await pickUpPlaced(S, 'furnace') } } // broken, a furnace gives back what is in it
     if (copies()) {
       if (!has(bot, 'netherrack', copies())) await mine(S, 'netherrack', copies())
       await ensureItem(S, TEMPLATE, todo().length)

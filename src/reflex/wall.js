@@ -45,16 +45,43 @@ export class WallReflex {
     return near.find(({ e }) => HEAVY.test(e.name))?.e ?? (near.length > 1 || bot.health <= 11 ? near[0].e : null)
   }
 
-  // The open cells round us, the side `from` comes from first, feet before head.
+  // The cell our feet are in. On soul sand, mud or a slab they are inside the
+  // block we stand on: the cell above it counts then.
+  feet() {
+    const p = this.bot.entity.position
+    const f = p.offset(0, 0.1, 0).floored()
+    return p.y - f.y > 0.4 && this.bot.blockAt(f)?.boundingBox === 'block' ? f.offset(0, 1, 0) : f
+  }
+
+  // The open cells round us, the side `from` comes from first, feet before head,
+  // the top last.
   open(from) {
     const bot = this.bot
-    const f = bot.entity.position.offset(0, 0.1, 0).floored()
+    const f = this.feet()
     const free = (p) => { const b = bot.blockAt(p); return b && b.boundingBox !== 'block' }
     const to = from ? from.position.minus(bot.entity.position) : new Vec3(0, 0, 0)
     const sides = [...SIDES].sort((a, b) => b.dot(to) - a.dot(to))
-    const top = f.offset(0, 2, 0)
-    const roof = [...SIDES, new Vec3(0, 1, 0)].some((v) => !free(top.plus(v))) // else nothing holds a lid
-    return [...sides.map((v) => f.plus(v)), ...sides.map((v) => f.plus(v).offset(0, 1, 0)), ...(roof ? [top] : [])].filter(free)
+    return [...sides.map((v) => f.plus(v)), ...sides.map((v) => f.plus(v).offset(0, 1, 0)), f.offset(0, 2, 0)].filter(free)
+  }
+
+  // What to put down to close cell p of open(). A lid needs something beside it
+  // to hold on to: in a high room that is one more block, on the ring once the
+  // lid is all that is left. Not on a chest, which would not open any more.
+  // Null when there is no way yet.
+  blockFor(p, last) {
+    const solid = (q) => this.bot.blockAt(q)?.boundingBox === 'block'
+    if (!p.equals(this.feet().offset(0, 2, 0)) || SIDES.some((v) => solid(p.plus(v)))) return p
+    const v = last && SIDES.find((v) => solid(p.plus(v).offset(0, -1, 0)) && !/chest/.test(this.bot.blockAt(p.plus(v).offset(0, -1, 0)).name))
+    return v ? p.plus(v) : null
+  }
+
+  // Into the middle of our cell, or we stand in the way of our own blocks.
+  async centre() {
+    const { bot, survival } = this
+    const off = () => { const p = bot.entity.position; return Math.max(Math.abs(p.x - Math.floor(p.x) - 0.5), Math.abs(p.z - Math.floor(p.z) - 0.5)) }
+    const ours = () => !/lava|fall|magma/.test(bot.hazard ?? '') // else the reflex steers
+    for (let i = 0; i < 12 && off() > 0.19 && ours(); i++) { survival.steerTo(bot.entity.position.floored(), { sprint: false, jump: false }); await sleep(40) }
+    if (ours()) survival.hold('forward', false)
   }
 
   inWay(p) {
@@ -70,7 +97,7 @@ export class WallReflex {
   // round it and a floor below.
   async burrow() {
     const { bot, survival } = this
-    const f = bot.entity.position.offset(0, 0.1, 0).floored()
+    const f = this.feet()
     const at = (p) => bot.blockAt(p)
     const rock = (p) => { const b = at(p); return b && b.boundingBox === 'block' && !/gravel|sand$|magma/.test(b.name) }
     if (!bot.entity.onGround) return false
@@ -85,6 +112,7 @@ export class WallReflex {
     if (!tool || bot.digTime(at(f.offset(0, -1, 0))) > 5000) return false
     this.log('survival', `no room for a wall: ${deep} down`)
     bot.handBusy = true
+    await this.centre()
     await bot.equip(tool, 'hand')
     for (let d = 1; d <= deep; d++) {
       for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(25)
@@ -108,18 +136,22 @@ export class WallReflex {
       for (let i = 0; i < 8 && bot.handBusy; i++) await sleep(50)
       if (bot.targetDigBlock) bot.stopDigging()
       bot.handBusy = true
-      // Into the middle, or we stand in the way of our own blocks.
-      const off = () => { const p = bot.entity.position; return Math.max(Math.abs(p.x - Math.floor(p.x) - 0.5), Math.abs(p.z - Math.floor(p.z) - 0.5)) }
-      for (let i = 0; i < 12 && off() > 0.19; i++) { survival.steerTo(bot.entity.position.floored(), { sprint: false, jump: false }); await sleep(40) }
-      survival.hold('forward', false)
+      // The next cell to close, or none while someone stands in every gap.
+      const next = () => {
+        left = this.open(from).filter((p) => (failed.get(String(p)) ?? 0) < 4)
+        return left.find((q) => !this.inWay(q) && this.blockFor(q, left.length === 1))
+      }
       while (Date.now() - t0 < 8000 && bot.health > 0) {
         if (bot.hazard === 'lava' || bot.hazard === 'fall') break
-        left = this.open(from).filter((p) => (failed.get(String(p)) ?? 0) < 4)
+        let p = next()
         if (!left.length || !survival.stones().length) break
-        const p = left.find((q) => !this.inWay(q))
         if (p) {
           bot.handBusy = true
-          const ok = await survival.fillCell(p)
+          // A hit or a fight moves us off the middle, or into another cell.
+          await this.centre()
+          p = next()
+          if (!p) continue
+          const ok = await survival.fillCell(this.blockFor(p, left.length === 1))
           if (process.env.DEBUG_WALL) this.log('debug', `wall ${p}: ${ok ? 'closed' : 'refused'} at ${Date.now() - t0} ms, us at ${bot.entity.position.x.toFixed(2)} ${bot.entity.position.y.toFixed(2)} ${bot.entity.position.z.toFixed(2)}, holding ${bot.heldItem?.name}`)
           if (!ok) failed.set(String(p), (failed.get(String(p)) ?? 0) + 1)
         } else {

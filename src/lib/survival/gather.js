@@ -1,10 +1,10 @@
 // Gathering: wood, stone, ores (with a safe staircase down and strip
 // tunnels), food, shelter and sleep. All take the context S from core.js.
 
-import { tunnel, nextTo, downTo, near } from './tunnel.js'
+import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk,
-  goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
+  goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
@@ -15,7 +15,11 @@ const LIQ = ['lava', 'water']
 const isFree = (b) => b && b.boundingBox === 'empty' && !LIQ.includes(b.name)
 const isSolid = (b) => b && b.boundingBox === 'block' && !LIQ.includes(b.name) && b.name !== 'pointed_dripstone'
 
+// Only the overworld has nights: elsewhere the clock runs on, but no morning
+// comes and a bed explodes.
+const noNight = (bot) => /nether|end/.test(bot.game.dimension)
 export function isNight(bot) {
+  if (noNight(bot)) return false
   const t = bot.time.timeOfDay
   return t >= 12542 && t < 23460
 }
@@ -55,7 +59,9 @@ async function climb(S) {
     await waitCombat(S)
     const p = bot.entity.position.floored()
     const clear = (d) => [p.offset(0, 2, 0), p.plus(d).offset(0, 1, 0), p.plus(d).offset(0, 2, 0)]
-    const ok = (d) => clear(d).every((c) => bot.blockAt(c) && !LIQ.includes(bot.blockAt(c).name) && !liquidNear(bot, c, LIQ))
+    // Our own roof must not bring a pile of gravel down on us.
+    const buried = [2, 3, 4].every((y) => (y === 2 ? isSolid : (b) => LOOSE.test(b?.name ?? ''))(bot.blockAt(p.offset(0, y, 0))))
+    const ok = (d) => !buried && clear(d).every((c) => bot.blockAt(c) && !LIQ.includes(bot.blockAt(c).name) && !liquidNear(bot, c, LIQ))
     const open = [dir, ...DIRS.filter((d) => d !== dir)].filter(ok)
     const d = open.find((q) => isSolid(bot.blockAt(p.plus(q)))) ?? open[0]
     let up = false
@@ -379,12 +385,14 @@ async function stepTo(S, f) {
     await goto(S, new goals.GoalBlock(f.x, f.y, f.z), { timeout: 6000, tries: 1, dig: false })
   } catch (err) {
     if (err instanceof Abort) throw err
-    // fallback: walk forward by hand
-    const bot = S.bot
-    await bot.lookAt(f.offset(0.5, 1.6, 0.5), true)
-    bot.setControlState('forward', true)
-    await sleep(700)
-    bot.setControlState('forward', false)
+    // fallback: walk forward by hand, into that block and no further
+    const off = () => { const p = bot.entity.position.floored(); return Math.abs(f.x - p.x) + Math.abs(f.z - p.z) }
+    if (off() === 1) {
+      await bot.lookAt(f.offset(0.5, 1.6, 0.5), true)
+      bot.setControlState('forward', true)
+      for (const end = Date.now() + 700; Date.now() < end && off() === 1;) await sleep(25)
+      bot.setControlState('forward', false)
+    }
   }
   return S.bot.entity.position.floored().equals(f)
 }
@@ -394,9 +402,20 @@ async function patchFloor(S, floor) {
   const bot = S.bot
   const fl = bot.blockAt(floor)
   if (isSolid(fl)) return true
-  const blk = ['cobblestone', 'cobbled_deepslate', 'dirt'].find((n) => has(bot, n))
+  const blk = BUILD.find((n) => has(bot, n))
   if (!blk) return false
   try { await placeAt(S, blk, floor); return true } catch (err) { if (err instanceof Abort) throw err; return false }
+}
+
+// May we step out over this hole? Yes when there is ground at most `deep` blocks
+// below it, and nothing that burns.
+function landing(bot, hole, deep) {
+  if (!isFree(bot.blockAt(hole))) return false
+  for (let d = 1; d <= deep; d++) {
+    const b = bot.blockAt(hole.offset(0, -d, 0))
+    if (!isFree(b)) return !!isSolid(b) && b.name !== 'magma_block'
+  }
+  return false
 }
 
 // Walk down a 1-wide staircase (never straight down) toward targetY.
@@ -427,10 +446,8 @@ export async function staircase(S, targetY, maxSteps = 10, toward = null) {
     for (const c of [f.offset(0, 1, 0), f, f.offset(0, -1, 0)]) {
       if (!(await digHere(S, c))) throw new Error(`staircase: cannot clear ${c}`)
     }
-    if (!(await patchFloor(S, f.offset(0, -2, 0)))) {
-      // open cave below: stop here, the caller will look around
-      if (!isSolid(bot.blockAt(f.offset(0, -2, 0))) && !isSolid(bot.blockAt(f.offset(0, -3, 0))) && !isSolid(bot.blockAt(f.offset(0, -4, 0)))) return 'cave'
-    }
+    // open cave below: stop here, the caller will look around
+    if (!(await patchFloor(S, f.offset(0, -2, 0))) && !landing(bot, f.offset(0, -2, 0), 2)) return 'cave'
     await center(bot)
     if (!(await stepTo(S, f.offset(0, -1, 0)))) {
       if (++turns > 6) throw new Error('staircase: stuck')
@@ -465,7 +482,12 @@ export async function strip(S, len = 8) {
       continue
     }
     for (const c of [f.offset(0, 1, 0), f]) if (!(await digHere(S, c))) throw new Error(`strip: cannot clear ${c}`)
-    await patchFloor(S, f.offset(0, -1, 0))
+    if (!(await patchFloor(S, f.offset(0, -1, 0))) && !landing(bot, f.offset(0, -1, 0), 3)) {
+      if (++turns > 4) throw new Error('strip: stuck, a deep hole on every side')
+      S.stripDir = DIRS.filter((d) => !d.equals(S.stripDir))[Math.floor(Math.random() * 3)]
+      i--
+      continue
+    }
     await center(bot)
     if (!(await stepTo(S, f))) {
       if (++turns > 6) throw new Error('strip: stuck')
@@ -476,15 +498,16 @@ export async function strip(S, len = 8) {
   }
 }
 
+// low: there is little or none of it below this level.
 export const ORES = {
   iron: { blocks: ['iron_ore', 'deepslate_iron_ore'], drop: 'raw_iron', y: 16, tier: 1 },
-  coal: { blocks: ['coal_ore', 'deepslate_coal_ore'], drop: 'coal', y: 96, tier: 0 },
-  copper: { blocks: ['copper_ore', 'deepslate_copper_ore'], drop: 'raw_copper', y: 48, tier: 1 },
+  coal: { blocks: ['coal_ore', 'deepslate_coal_ore'], drop: 'coal', y: 96, low: 40, tier: 0 },
+  copper: { blocks: ['copper_ore', 'deepslate_copper_ore'], drop: 'raw_copper', y: 48, low: 40, tier: 1 },
   gold: { blocks: ['gold_ore', 'deepslate_gold_ore'], drop: 'raw_gold', y: -16, tier: 2 },
   diamond: { blocks: ['diamond_ore', 'deepslate_diamond_ore'], drop: 'diamond', y: -58, tier: 2 },
   redstone: { blocks: ['redstone_ore', 'deepslate_redstone_ore'], drop: 'redstone', y: -58, tier: 2 },
   lapis: { blocks: ['lapis_ore', 'deepslate_lapis_ore'], drop: 'lapis_lazuli', y: 0, tier: 1 },
-  emerald: { blocks: ['emerald_ore', 'deepslate_emerald_ore'], drop: 'emerald', y: 100, tier: 2 },
+  emerald: { blocks: ['emerald_ore', 'deepslate_emerald_ore'], drop: 'emerald', y: 100, low: 40, tier: 2 },
   stone: { blocks: ['stone', 'deepslate', 'cobblestone'], drop: COBBLE, y: 50, tier: 0 },
   ancient_debris: { blocks: ['ancient_debris'], drop: 'ancient_debris', y: 16, tier: 3 },
 }
@@ -508,6 +531,12 @@ function oreScore(bot, p, me, ids) {
   return d + 1.5 * Math.max(0, p.y - me.y - 1) + (p.y < me.y - 1 ? 1.5 * (me.y - p.y) : 0) - Math.min(vein, 6) * 1.2 - (open ? Math.min(6, d * 0.3) : 0)
 }
 
+// Tunnel goal: up to level y1.
+export function upTo(bot, y1) {
+  const n = near(bot, { x: 0, y: y1, z: 0 }, 0)
+  return { end: (x, y) => y >= y1, h: (x, y) => (y >= y1 ? 0 : 2 * n.h(0, y, 0)) } // a step up digs three blocks
+}
+
 // Mine `n` drops of a resource. `what` is a key of ORES or a block name.
 // Searches loaded chunks around us; if nothing is in range it walks a
 // staircase down toward the resource's best Y level, then strip-mines.
@@ -517,7 +546,11 @@ function oreScore(bot, p, me, ids) {
 // Ores are reached with tunnel(), which digs about three times as fast as the
 // staircase and the pathfinder; those two stay as the way out when it finds no
 // safe way.
-export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null, credit = () => 0, descend = true, y = undefined } = {}) {
+export async function mine(S, what, n, opts) {
+  const was = S.bot.wanted
+  try { return await digFor(S, what, n, opts) } finally { S.bot.wanted = was }
+}
+async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null, credit = () => 0, descend = true, y = undefined } = {}) {
   const bot = S.bot
   const blk = bot.registry.blocksByName[what]
   if (!ORES[what] && !blk) throw new Error(`unknown block ${what}`)
@@ -525,6 +558,8 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
   const spec = { ...(ORES[what] ?? { blocks: [what], drop: drops.length ? drops : null, y: null, tier: 0 }) }
   if (y !== undefined) spec.y = y
   const dropPred = spec.drop === null ? null : Array.isArray(spec.drop) ? (nm) => spec.drop.includes(nm) : (nm) => nm === spec.drop
+  const others = bot.wanted
+  if (dropPred) bot.wanted = (nm) => dropPred(nm) || !!others?.(nm) // or dropJunk throws it out again
   const ids = spec.blocks.map((b) => bot.registry.blocksByName[b].id)
   const start = dropPred ? count(bot, dropPred) + credit() : 0
   let dug = 0
@@ -559,6 +594,8 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
     await sleep(50)
     if (Date.now() - t0 > maxMs) throw new Error(`mine ${what}: time budget spent, got ${got()}/${n}`)
     await dropJunk(bot)
+    // What we dig now would stay on the floor.
+    if (dropPred && !bot.inventory.emptySlotCount() && !bot.inventory.items().some((i) => dropPred(i.name) && i.count < i.stackSize)) throw new Error(`mine ${what}: the bag is full`)
     if (inWater(bot) && !(await escapeWater(S))) await moveOn('stuck in water')
     await toolUpkeep(S)
     if (spec.tier > 0) await ensurePickaxe(S, spec.tier)
@@ -583,7 +620,7 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
         if (!plain) {
           try {
             await tunnel(S, (b) => nextTo(b, found.slice(0, 16).map((o) => o.p)))
-            const here = bot.entity.position.floored()
+            const here = feet(bot)
             p = (found.find((o) => new GoalAdjacent(o.p).isEnd(here)) ?? found[0]).p
             tried = [p]
             there = true
@@ -638,6 +675,11 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
         if (bot.entity.position.distanceTo(from) > 1) idle = 0
         else if (++idle >= 6) { idle = 0; await moveOn('a cave below on every side') }
       } else if (spec.y !== null) {
+        if (me.y < spec.low - 8) {
+          S.log('survival', `no ${what} this deep (y=${Math.floor(me.y)}), going up`)
+          const up = Math.min(spec.low, Math.floor(me.y) + 16)
+          if (await digOn((b) => upTo(b, up))) continue
+        }
         S.log('survival', `no ${what} in range at y=${Math.floor(me.y)}, strip-mining`)
         const d = S.stripDir ??= DIRS[Math.floor(Math.random() * 4)]
         if (!plain && await digOn((b) => near(b, { x: Math.floor(me.x) + d.x * 24, y: Math.floor(me.y), z: Math.floor(me.z) + d.z * 24 }, 4))) continue
@@ -684,9 +726,20 @@ export async function hunt(S, kinds = ANIMALS, range = 32) {
   combat.engage(e)
   const end = Date.now() + 30000
   let last = e.position.clone()
+  let fights = 0
   while (e.isValid && Date.now() < end) {
     check(S)
     last = e.position.clone()
+    // An ordered target is never swapped: let go of the animal, or the reflex
+    // does not hit back.
+    if (fights < 4 && attacker(bot, 10)) {
+      fights++
+      if (combat.target === e) combat.dropTarget()
+      bot.pathfinder.setGoal(null)
+      await sleep(500) // the reflex picks its target
+      await waitCombat(S)
+      continue
+    }
     if (combat.target !== e) combat.engage(e)
     const d = e.position.distanceTo(bot.entity.position)
     if (d > 3) bot.pathfinder.setGoal(new goals.GoalFollow(e, 1.5), true)
@@ -696,13 +749,13 @@ export async function hunt(S, kinds = ANIMALS, range = 32) {
   bot.pathfinder.setGoal(null)
   if (combat.target === e) combat.stop()
   await collectDrops(S, last, 6, 4000)
-  return !e.isValid
+  return !e.isValid || fights > 0 // after a fight the caller looks again
 }
 
 // ---------- night ----------
 
-const BUILD = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack', 'stone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff']
-const buildBlocks = (bot) => count(bot, (n) => BUILD.includes(n) || n.endsWith('_planks'))
+const BUILD = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack', 'blackstone', 'stone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff']
+export const buildBlocks = (bot) => count(bot, (n) => BUILD.includes(n) || n.endsWith('_planks'))
 const pickBuild = (bot) => findItem(bot, (n) => BUILD.includes(n)) ?? findItem(bot, (n) => n.endsWith('_planks'))
 
 // ---- burrow: what a player does with an empty bag ----
@@ -754,6 +807,7 @@ async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true, u
       .map((c) => ({ c, s: burrowCost(bot, c) })).filter((o) => o.s !== null)
       .map((o) => ({ ...o, s: o.s + o.c.distanceTo(me) * 0.3 })).sort((a, b) => a.s - b.s)
     if (!spots.length) {
+      if (buildBlocks(bot) >= 11) break // enough for a box: safer than a walk
       // beach, desert, bare rock or a thin shore: go to the nearest good spot
       S.log('survival', 'burrow: no good ground here, looking for some')
       const end = await travel(S, (x, z, c) => (c.kind === 1 && !S.bad.has('burrow' + key(new Vec3(x, c.y, z))) && burrowCost(bot, new Vec3(x, c.y, z)) !== null ? 0 : null), { what: 'ground to dig in', tries: 3 })
@@ -786,8 +840,8 @@ async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true, u
     const here = c.offset(0, -3, 0)
     S.log('survival', `burrow at ${here}: sealed`)
     S.hurry = false
-    await waitMorning(S, force, maxWaitMs, until)
-    if (leave && (until || !isNight(bot))) {
+    const clear = await waitMorning(S, { force, maxWaitMs, until, leave })
+    if (leave && (until || !isNight(bot)) && (clear || !(await slipOut(S)))) {
       await digHere(S, c.offset(0, -1, 0)).catch((e) => { if (e instanceof Abort) throw e })
       await goto(S, new goals.GoalNear(c.x, c.y, c.z, 1.5), { timeout: 30000 }).catch((e) => { if (e instanceof Abort) throw e })
     }
@@ -796,7 +850,8 @@ async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true, u
   throw new Error(`burrow: ${why}`)
 }
 
-async function waitMorning(S, force, maxWaitMs, until = null) {
+// Returns whether the way out is clear.
+async function waitMorning(S, { force = false, maxWaitMs, until = null, leave = true }) {
   const bot = S.bot
   const t0 = Date.now()
   const hp = bot.health
@@ -806,9 +861,39 @@ async function waitMorning(S, force, maxWaitMs, until = null) {
     if (bot.health < hp - 5) throw new Error('the shelter is not safe') // something gets at us
     await sleep(500)
   }
-  // The sun needs a while to burn the undead: do not step out among them.
+  // The sun needs a while to burn the undead: do not step out among them. After
+  // a rest by day only those right beside us count.
+  const about = (r) => hostiles(bot, r).some((e) => e.position.y > bot.entity.position.y - 4)
   const day = Date.now()
-  while (!force && Date.now() - day < 60000 && hostiles(bot, 20).some((e) => e.position.y > bot.entity.position.y - 4)) { check(S); await sleep(500) }
+  while ((!force || leave) && Date.now() - day < (force ? 30000 : 60000) && about(force ? 8 : 20)) { check(S); await sleep(500) }
+  return !about(6)
+}
+
+// A mob still waits outside, and a creeper does not burn: go ten blocks through
+// closed rock before we come up. False when there is no such way.
+async function slipOut(S) {
+  const bot = S.bot
+  const me = bot.entity.position.floored()
+  const mob = hostiles(bot, 6).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0]
+  if (!mob) return false
+  const away = me.minus(mob.position)
+  S.log('survival', `${mob.name} outside: leaving under ground`)
+  const stop = S.tunnelStop
+  const dug = S.dug
+  S.tunnelStop = null
+  S.dug = new Set() // then the plan takes the hole we sit in for ours, not for a cave
+  try {
+    for (const d of [...DIRS].sort((a, b) => b.dot(away) - a.dot(away)).slice(0, 2)) {
+      try {
+        await tunnel(S, (b) => near(b, { x: me.x + d.x * 10, z: me.z + d.z * 10 }, 2), { tries: 3, strict: true })
+        return true
+      } catch (err) { if (err instanceof Abort) throw err }
+    }
+    return false
+  } finally {
+    S.tunnelStop = stop
+    S.dug = new Set([...dug ?? [], ...S.dug])
+  }
 }
 
 // Last resort where there is only sand: stand on a pillar of it. Zombies
@@ -846,7 +931,7 @@ export async function pillar(S, { high = 4, maxWaitMs = 12 * 60000 } = {}) {
   const combat = bot.reflex?.combat
   const was = combat?.enabled
   if (combat) combat.enabled = false // it would step off to fight
-  try { await waitMorning(S, false, maxWaitMs) } finally { if (combat) combat.enabled = was }
+  try { await waitMorning(S, { maxWaitMs }) } finally { if (combat) combat.enabled = was }
   return { pillar: true }
 }
 
@@ -883,6 +968,7 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   for (const d of DIRS) walls.push(here.plus(d).offset(0, 1, 0))
   walls.push(here.offset(0, 2, 0))
   let placed = 0
+  const built = new Set()
   // Up to three passes: a mob or a late block update can refuse one block.
   for (const p of [...walls, ...walls, ...walls]) {
     check(S)
@@ -902,17 +988,21 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
         if (anchored(p)) break
       }
     }
-    try { await placeAt(S, pickBuild(bot).name, p); placed++ } catch (err) {
+    try { await placeAt(S, pickBuild(bot).name, p); placed++; built.add(key(p)) } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `shelter: could not fill ${p}: ${err.message}`)
     }
   }
   const sealed = walls.every((p) => isSolid(bot.blockAt(p)))
   S.log('survival', `shelter at ${here}: placed ${placed}, sealed=${sealed}`)
-  await waitMorning(S, force, maxWaitMs, until)
-  if (leave && (until || !isNight(bot))) {
-    // open the side we came from
-    for (const p of [here.plus(DIRS[0]).offset(0, 1, 0), here.plus(DIRS[0])]) await digHere(S, p).catch(() => {})
+  const clear = await waitMorning(S, { force, maxWaitMs, until, leave })
+  if (leave && (until || !isNight(bot)) && (clear || !(await slipOut(S)))) {
+    // Open a side where no water or lava waits behind the wall, best one that we
+    // built. When there is none stay closed: the next way out is planned.
+    const cells = (d) => [here.plus(d).offset(0, 1, 0), here.plus(d)]
+    const dry = DIRS.filter((d) => cells(d).every((p) => !LIQ.includes(bot.blockAt(p)?.name) && !liquidNear(bot, p, LIQ)))
+    const d = dry.find((q) => cells(q).some((p) => built.has(key(p)))) ?? dry[0]
+    if (d) for (const p of cells(d)) await digHere(S, p).catch((err) => { if (err instanceof Abort) throw err })
   }
   return { sealed, placed, at: here }
 }
@@ -921,6 +1011,7 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
 // craft (hunting sheep for wool if needed).
 export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) {
   const bot = S.bot
+  if (noNight(bot)) throw new Error('a bed explodes here')
   if (!force && !isNight(bot)) return 'it is day; cannot sleep'
   const bedIds = bot.registry.blocksArray.filter((b) => b.name.endsWith('_bed')).map((b) => b.id)
   // A block over either half makes a bed "obstructed".

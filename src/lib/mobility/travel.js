@@ -55,6 +55,7 @@ export async function travel(bot, task, args, stats, log) {
   const onPath = (r) => {
     if (process.env.DEBUG_TRAVEL) log('debug', `path ${r.status} len ${r.path.length} nodes ${r.visitedNodes} ${r.time?.toFixed?.(0)}ms, ${Date.now() - plannedAt}ms after plan`)
     livePath = r.path
+    if (r.status === 'partial') lastBusyAt = Date.now() // still thinking, and a new plan would start that over
     if (r.status === 'noPath' && r.path.length === 0) noPath = true
   }
   let livePath = null
@@ -206,6 +207,7 @@ async function recover(bot, level, wp, log) {
   const yaw = Math.atan2(-(wp.x - p.x), -(wp.z - p.z))
   if (level === 1) return // a fresh plan is the first fix
   if (level === 2) {
+    if (!safeLeap(bot, yaw)) return
     await bot.look(yaw, 0, true)
     bot.setControlState('forward', true)
     bot.setControlState('jump', true)
@@ -228,7 +230,28 @@ async function recover(bot, level, wp, log) {
   }
 }
 
-function nextToLiquid(bot, pos) {
+// Can we jump that way, about three blocks far, without coming down in lava, on
+// something that hurts, or more than three blocks lower?
+function safeLeap(bot, yaw) {
+  const p = bot.entity.position
+  const y = Math.floor(p.y + 0.01)
+  const fx = -Math.sin(yaw)
+  const fz = -Math.cos(yaw)
+  const lands = (x, z) => {
+    for (let k = 1; k >= -4; k--) {
+      const b = bot.blockAt(new Vec3(Math.floor(x), y + k, Math.floor(z)))
+      if (!b || bot.pathfinder.movements.blocksToAvoid.has(b.type)) return false
+      if (b.boundingBox === 'block' || b.name === 'water') return true
+    }
+    return false
+  }
+  for (let d = 0.5; d <= 3.5; d += 0.5) {
+    for (const side of [-0.3, 0.3]) if (!lands(p.x + fx * d - fz * side, p.z + fz * d + fx * side)) return false
+  }
+  return true
+}
+
+export function nextToLiquid(bot, pos) {
   for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
     const b = bot.blockAt(pos.offset(dx, dy, dz))
     if (b && (b.name === 'water' || b.name === 'lava')) return true

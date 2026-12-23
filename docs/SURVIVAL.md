@@ -66,11 +66,39 @@ Mobs then neither see it nor get in.
   would call the warden.
 - When a dig is refused, it asks the server for the real block and digs again.
 
+## Lava
+
+- Loose blocks count as a floor only when something solid holds them up. Gravel
+  over a lava lake falls in as soon as the block beside it changes.
+- In lava only the survival reflex steers. No other routine can release the
+  keys it holds.
+- With a shore in reach, the bot swims there. In a closed pocket it places a
+  block under itself and a step beside it, digs the space above the step, and
+  climbs out.
+- It remembers the lakes it passes on the surface, and goes back to one for
+  water or to put out a fire.
+
+## Piglin brutes
+
+A brute hits for about half a health bar through diamond armor, and gold does
+not calm it. The bot does not fight brutes. `src/reflex/wall.js` closes it in
+when a brute, hoglin, zoglin, ravager or wither skeleton comes within 12 blocks
+in sight, when two other mobs come within 7, or at low health. It fills the open
+sides, lower ones first, about 50 ms for each block. When a mob already stands
+in the gap, it digs two or three blocks down and puts a lid on top. It heals
+behind the wall before it goes on.
+
+Walls are on for the whole Nether part of the chain. `walls {on: true}` turns
+them on for other work.
+
 ## Bastions
 
 - The bot wears one piece of gold, so piglins leave it alone.
 - It opens a chest from its own tunnel, from below when there is room. Piglins
-  get angry at a player they see opening a chest.
+  get angry at a player they see opening a chest. Chests it can reach only
+  through a room come last, and it closes the open sides before it opens one.
+- It smelts the debris to scrap before it goes near a bastion, so it does not
+  stand at a furnace there.
 - It never digs chests, gold blocks or gilded blackstone, which piglins guard.
 - With no bastion in sight, it tunnels at about Y 14 from the middle of one
   structure region to the middle of the next. The game places one bastion or
@@ -105,6 +133,14 @@ server confirms each result over RCON: worn items, bag, position and deaths.
 
 ```
 ONLY=whole MC_PORT=25581 node test/nether.js
+```
+
+`test/fleet.js` runs many bots at once, each alone in its own part of a hard
+world, each with one job from a list. It starts more bots until memory or the
+server's tick time runs out, because a late server makes every bot react late.
+
+```
+PORTS=25590,25591,25592 node test/fleet.js tests.json 100
 ```
 
 `whole` gives the bot nothing and sets nothing. It ends with the armor worn, a
