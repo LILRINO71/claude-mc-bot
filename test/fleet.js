@@ -2,7 +2,8 @@
 // Usage: node test/fleet.js <tests.json> [bots at once]
 //   PORTS=25590,25591: local test servers, bots are shared out over them
 //   REPEAT=2: run every test that often. ONLY=a,b: only these tests
-//   FREE_GB=2.5: start no more bots below this much free memory
+//   FREE_GB=4, MAX_TICK=42: start no more bots with less free memory than
+//   this, or while the servers need longer than this for a tick
 // One connection per server carries all commands, so replies cannot mix.
 // Results go to <tests>.results.json, the log of each bot to <tests>.logs/.
 
@@ -19,7 +20,8 @@ const AT_ONCE = Number(process.argv[3] ?? 100)
 const PORTS = (process.env.PORTS ?? '25590,25591,25592').split(',').map(Number)
 const only = process.env.ONLY?.split(',')
 const BASE = Number(process.env.CONTROL ?? 4100)
-const FREE = Number(process.env.FREE_GB ?? 2.5)
+const FREE = Number(process.env.FREE_GB ?? 4)
+const MAX_TICK = Number(process.env.MAX_TICK ?? 42) // a server has 50 ms a tick; past that every bot reacts late
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const logs = file.replace(/\.json$/, '.logs')
 fs.mkdirSync(logs, { recursive: true })
@@ -87,20 +89,27 @@ class Bot {
     if (where === 'surface') {
       // dry land near by
       for (let i = 0; i < 12; i++) {
-        const [a, b] = [x + (i % 4) * 12, z + Math.floor(i / 4) * 12]
-        await cmd(`execute in overworld positioned ${a} 0 ${b} positioned over motion_blocking_no_leaves run tp ${this.name} ~0.5 ~ ~0.5`)
-        await sleep(300)
-        if (/failed/i.test(await this.at('execute if block ~ ~-1 ~ water')) && /failed/i.test(await cmd(`execute at ${this.name} if block ~ ~-1 ~ water`))) break
+        const [a, b] = this.spot = [x + (i % 4) * 12, z + Math.floor(i / 4) * 12]
+        if (/passed/.test(await cmd(`execute in overworld positioned ${a} 0 ${b} positioned over motion_blocking_no_leaves unless block ~ ~-1 ~ water unless block ~ ~-1 ~ lava`))) break
       }
     } else if (where === 'sky') {
       await in_(`fill ${x - 15} 199 ${z - 15} ${x + 15} 199 ${z + 15} stone`)
+      await in_(`tp ${this.name} ${x + 0.5} 200 ${z + 0.5}`) // it sank while it waited
     } else {
       const rock = where === 'rock' ? 'deepslate' : 'netherrack'
       await in_(`fill ${x - 15} ${y - 7} ${z - 15} ${x + 15} ${y + 7} ${z + 15} ${rock}`)
       await in_(`fill ${x} ${y} ${z} ${x} ${y + 1} ${z} air`)
       await in_(`tp ${this.name} ${x + 0.5} ${y} ${z + 0.5}`)
     }
-    await cmd(`spawnpoint ${this.name} ~ ~ ~`).catch(() => {})
+    // A spectator sinks through the ground: remember the spot, equip() goes back.
+    const p = where === 'surface' ? await this.top(this.spot[0], this.spot[1]) : [x + 0.5, y, z + 0.5]
+    this.home = `execute in ${dim} run tp ${this.name} ${p.join(' ')}`
+  }
+
+  // The first free block above the ground at (a, b), asked of the server.
+  async top(a, b) {
+    await this.server.cmd(`execute in overworld positioned ${a} 0 ${b} positioned over motion_blocking_no_leaves run tp ${this.name} ~0.5 ~ ~0.5`)
+    return (await this.pos()).map((v, i) => (i === 1 ? Math.round(v) : v))
   }
 
   async equip(kit, gear) {
@@ -110,6 +119,7 @@ class Bot {
     if (GEAR[gear]) for (const [slot, part] of Object.entries(PARTS)) await cmd(`item replace entity ${this.name} armor.${slot} with minecraft:${gear === 'nether' && slot === 'feet' ? 'golden' : GEAR[gear]}_${part}`)
     for (const i of kit) await cmd(`give ${this.name} minecraft:${i.replace(/^minecraft:/, '')}`)
     await cmd(`gamemode survival ${this.name}`)
+    if (this.home) await cmd(this.home)
     await cmd(`effect give ${this.name} minecraft:instant_health 1 10`)
     await cmd(`effect give ${this.name} minecraft:saturation 1 20`)
   }
@@ -142,7 +152,7 @@ async function runOne(t, server, id) {
     await sleep(1500)
     const from = await bot.pos()
     row.place = from?.map(Math.round)
-    const cmds = async (c) => { const r = await bot.at(c.replaceAll('TAG', tag)); if (/unknown|incorrect|expected|invalid|cannot|error|<--/i.test(r)) row.setup = `${c.slice(0, 120)} => ${r.slice(0, 160)}` }
+    const cmds = async (c) => { const r = await bot.at(c.replaceAll('TAG', tag).replaceAll('@p', name)); if (/unknown|incorrect|expected|invalid|cannot|error|<--/i.test(r)) row.setup = `${c.slice(0, 120)} => ${r.slice(0, 160)}` }
     if (t.duel) {
       foe = new Bot(server, `E${id}`, BASE + 1000 + id, path.join(logs, `${t.name}_${id}_foe.log`))
       await foe.up()
@@ -156,7 +166,7 @@ async function runOne(t, server, id) {
     if (foe) foe.api('/act', { action: 'fight', args: { target: name } }).catch(() => {})
     if (t.act) {
       bot.ended = null
-      const r = await bot.api('/act', { action: t.act.action, args: JSON.parse(JSON.stringify(t.act.args ?? {}).replaceAll('FOE', foe?.name ?? '')) })
+      const r = await bot.api('/act', { action: t.act.action, args: JSON.parse(JSON.stringify(t.act.args ?? {}).replaceAll('FOE', foe?.name ?? '').replace(/"REL(XX)?(-?\d+)"/g, (_, a, v, at, all) => String(Math.round((/"z":$/.test(all.slice(0, at)) ? from[2] : from[0]) + Number(v))))) })
       if (!r.ok) throw new Error(`action refused: ${r.error}`)
       row.act = String(r.result ?? '').slice(0, 80)
     }
@@ -208,11 +218,17 @@ for (let r = 0; r < Number(process.env.REPEAT ?? 1); r++) queue.push(...tests)
 const rows = []
 const running = new Set()
 let most = 0
+let sum = 0
+let looks = 0
+let late = 0
+const ticks = async () => { for (const s of servers) s.tick = Number((await s.cmd('tick query')).match(/([\d.]+) ?ms/)?.[1] ?? 0) }
+(async () => { for (;;) { await ticks().catch(() => {}); sum += running.size; looks++; if (servers.some((s) => s.tick > 50)) late++; await sleep(2500) } })()
 const out = file.replace(/\.json$/, '.results.json')
 const begin = Date.now()
 while (queue.length || running.size) {
   while (queue.length && running.size < AT_ONCE && os.freemem() / 2 ** 30 > FREE) {
-    const server = servers.reduce((a, b) => (b.busy < a.busy ? b : a))
+    const server = servers.filter((s) => (s.tick ?? 0) < MAX_TICK).reduce((a, b) => (a && a.busy <= b.busy ? a : b), null)
+    if (!server) break
     server.busy++
     const t = queue.shift()
     const job = runOne(t, server, ++n).then((row) => {
@@ -229,10 +245,10 @@ while (queue.length || running.size) {
   await Promise.race([...running, sleep(3000)])
   if (Math.floor((Date.now() - begin) / 60000) > (globalThis.min ?? 0)) {
     globalThis.min = Math.floor((Date.now() - begin) / 60000)
-    const mspt = await Promise.all(servers.map(async (s) => (await s.cmd('tick query')).match(/([\d.]+)ms/)?.[1] ?? '?'))
+const mspt = servers.map((s) => s.tick)
     console.log(`-- ${globalThis.min} min: ${running.size} bots at once, ${queue.length} waiting, ${(os.freemem() / 2 ** 30).toFixed(1)} GB free, tick ${mspt.join(' / ')} ms, load ${os.cpus().length} threads`)
   }
 }
 const ok = rows.filter((r) => r.pass).length
-console.log(`FLEET ${ok} of ${rows.length} passed, ${rows.filter((r) => r.broken).length} broken tests, ${rows.reduce((s, r) => s + r.deaths, 0)} deaths, at most ${most} bots at once, ${Math.round((Date.now() - begin) / 60000)} min`)
+console.log(`FLEET ${ok} of ${rows.length} passed, ${rows.filter((r) => r.broken).length} broken tests, ${rows.reduce((s, r) => s + r.deaths, 0)} deaths, at most ${most} bots at once, ${Math.round(sum / looks)} on average, a server over 50 ms ${Math.round(100 * late / looks)}% of the time, ${Math.round((Date.now() - begin) / 60000)} min`)
 process.exit(0)

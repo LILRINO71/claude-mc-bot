@@ -483,6 +483,11 @@ export class SurvivalReflex {
       for (let i = 0; i <= 6; i++) if (block(new Vec3(me.x + dx * i / 6 + ox, base.y + h, me.z + dz * i / 6 + oz).floored())) return false
       return true
     })))
+    // A block needs something to hold on to: beside the step, or beside the
+    // blocks we put under it and under us first.
+    const down = new Vec3(0, -1, 0)
+    const beside = (p) => [down, ...SIDES].some((v) => block(p.plus(v)))
+    const anchored = (floor, c) => beside(floor) || beside(floor.plus(down)) || beside(c.plus(down))
     let best = null
     for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
       let c = base.offset(dx, 0, dz)
@@ -493,7 +498,7 @@ export class SurvivalReflex {
       for (const v of SIDES) {
         const floor = c.plus(v)
         const build = lava(floor)
-        if (build ? !canBuild : !holds(floor)) continue
+        if (build ? !canBuild || !anchored(floor, c) : !holds(floor)) continue
         const cells = [...own, floor.offset(0, 2, 0), floor.offset(0, 1, 0)]
         const cost = cells.reduce((n, p) => n + opens(p, c), 0) + Math.hypot(dx, dz) * 1.5 + (build ? 0.7 : 0)
         if (cost < (best?.cost ?? Infinity)) best = { cost, c, to: floor.offset(0, 1, 0), cells, build }
@@ -807,8 +812,11 @@ export class SurvivalReflex {
   suffocate() {
     const bot = this.bot
     const me = bot.entity
-    const eye = bot.blockAt(me.position.offset(0, this.eyeHeight(), 0).floored())
-    if (!eye || eye.boundingBox !== 'block' || eye.transparent || eye.name.includes('glass') || eye.name.includes('leaves')) { this.inWall = 0; return null }
+    // The game looks at a box round our eyes, 0.48 wide, not only at one block.
+    const chokes = (b) => b && b.boundingBox === 'block' && !b.transparent && !/glass|leaves/.test(b.name)
+    const eye = [[0, 0], [0.24, 0.24], [0.24, -0.24], [-0.24, 0.24], [-0.24, -0.24]]
+      .map(([x, z]) => bot.blockAt(me.position.offset(x, this.eyeHeight(), z).floored())).find(chokes)
+    if (!eye) { this.inWall = 0; return null }
     // A teleport or a chunk arriving late can put us in a block for a tick.
     if (++this.inWall < 5) return null
     if (this.digging) return 'suffocation'
