@@ -596,7 +596,10 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
     await dropJunk(bot)
     // What we dig now would stay on the floor.
     if (dropPred && !bot.inventory.emptySlotCount() && !bot.inventory.items().some((i) => dropPred(i.name) && i.count < i.stackSize)) throw new Error(`mine ${what}: the bag is full`)
-    if (inWater(bot) && !(await escapeWater(S))) await moveOn('stuck in water')
+    if (inWater(bot) && !(await escapeWater(S))) {
+      if (!exposed(bot) || !(await roam(S))) await moveOn('stuck in water') // at sea: swim on until there is land
+      continue
+    }
     await toolUpkeep(S)
     if (spec.tier > 0) await ensurePickaxe(S, spec.tier)
     trail(S)

@@ -404,6 +404,7 @@ export async function install(bot, log) {
     const missing = Object.keys(ARMOR).filter((k) => !has(bot, `${prefix}_${k}`))
     const mat = missing.reduce((s, k) => s + ARMOR[k][1], 0)
     await ensureMaterial(prefix, mat)
+    if (!has(bot, 'crafting_table') && !bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 12 })) await ensureWood(4)
     for (const k of Object.keys(ARMOR)) await ensureItem(S, `${prefix}_${k}`, 1)
     await wearArmor()
     return { worn: [5, 6, 7, 8].map((s) => bot.inventory.slots[s]?.name ?? null) }

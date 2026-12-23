@@ -184,7 +184,11 @@ export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}
       if (d.kind === WATER) k *= 2.4
       if (dy > 0 && c.kind === WATER) { if (dy > 3) continue; k += 25 + 60 * (dy - 1) } // a bank above the water line has to be dug away first
       else if (dy > 1) { if (dy > 4) continue; k += 9 * (dy - 1) } // has to dig or build its way up
-      else if (dy < -3) { if (d.kind === WATER) k += 1; else if (dy < -8) continue; else k += 4 * -dy }
+      else if (dy < -3) {
+        // From high up we drift past the water, and a fall costs a health point for each block over three.
+        if (dy < (d.kind === WATER ? -20 : -8) || d.kind !== WATER && -dy - 3 > bot.health - 6) continue
+        k += d.kind === WATER ? 1 : 4 * -dy
+      }
       else if (dy) k += 0.4
       if (d.leafy) k += c.kind === WATER ? 25 : 4 // has to be cut away first
       if (S.blocked?.has(`${nx >> 2},${nz >> 2}`)) k += 30 // a piece through here failed before
