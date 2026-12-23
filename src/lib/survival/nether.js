@@ -108,17 +108,24 @@ async function scoop(S, cell) {
   }
 }
 
-export async function fillBucket(S) {
+export async function fillBucket(S, range = 64) {
   const { bot } = S
   if (!has(bot, 'bucket')) throw new Error('no bucket')
   const water = bot.registry.blocksByName.water.id
-  const src = bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: 64, count: 200 })
+  const src = bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: range, count: 200 })
     .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
   if (!src.length) throw new Error('no water in range')
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  if (src.some((p) => p.offset(0.5, 0.8, 0.5).distanceTo(eye) < 3.5)) return scoopUp(S, src)
   await tunnel(S, (b) => {
     const g = near(b, src[0], 1)
     return { h: (x, y, z) => Math.min(...src.slice(0, 40).map((p) => (Math.abs(p.x - x) + Math.abs(p.z - z)) * 8 + Math.abs(p.y + 1 - y) * 8)), end: (x, y, z) => src.some((p) => Math.abs(p.x - x) + Math.abs(p.z - z) === 1 && (y === p.y + 1 || y === p.y)), g }
   })
+  await scoopUp(S, src)
+}
+
+async function scoopUp(S, src) {
+  const { bot } = S
   const here = bot.entity.position
   const p = src.sort((a, b) => a.distanceTo(here) - b.distanceTo(here))[0]
   bot.handBusy = true
@@ -130,6 +137,23 @@ export async function fillBucket(S) {
     for (let i = 0; i < 20 && !has(bot, 'water_bucket'); i++) await sleep(50)
   } finally { bot.handBusy = false }
   if (!has(bot, 'water_bucket')) throw new Error('the bucket stayed empty')
+}
+
+// Fill the bucket wherever there is water: go on straight ahead until some
+// comes into view.
+export async function findWater(S) {
+  const { bot } = S
+  for (let i = 0; i < 14 && !has(bot, 'water_bucket'); i++) {
+    check(S)
+    try { await fillBucket(S, 112); return } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `water: ${err.message}`)
+    }
+    const me = bot.entity.position.floored()
+    const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][(S.waterDir ??= 0) % 4]
+    try { await tunnel(S, (b) => near(b, { x: me.x + dx * 48, z: me.z + dz * 48 }, 8)) } catch (err) { if (err instanceof Abort) throw err; S.waterDir++ }
+  }
+  if (!has(bot, 'water_bucket')) throw new Error('no water found')
 }
 
 async function digObsidian(S, here, need) {

@@ -12,7 +12,7 @@ import {
 import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
-import { getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
+import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
 import { netheriteArmour, gatherOres } from '../lib/survival/netherite.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
@@ -155,6 +155,8 @@ export async function install(bot, log) {
       const r = await tunnel(S, x === undefined ? (b) => downTo(b, Number(y)) : (b) => near(b, { x: Number(x), y: y === undefined ? undefined : Number(y), z: Number(z) }, 1))
       return { ...r, from, at: bot.entity.position.floored(), ms: Date.now() - t0 }
     }))
+
+  R('fill_bucket', 'Find water and fill a bucket. args: {}', () => task('fill_bucket', () => findWater(S)))
 
   R('get_obsidian', 'Turn a lava pool in range into obsidian with a water bucket and mine it. Needs a diamond pickaxe and a bucket. args: {count?=10}',
     ({ count: n = 10 }) => task(`get_obsidian ${n}`, async () => ({ got: await getObsidian(S, Number(n)) })))

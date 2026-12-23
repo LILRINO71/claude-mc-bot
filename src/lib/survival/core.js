@@ -59,7 +59,7 @@ export function bestTool(bot, kind) {
   return best
 }
 
-const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 1, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 16, basalt: 0, smooth_basalt: 0, soul_sand: 0, soul_soil: 0, magma_cream: 0, blackstone: 32, quartz: 0, gold_nugget: 0, redstone: 0, lapis_lazuli: 0, raw_copper: 0, cobweb: 0, string: 8, bone: 0, arrow: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
+const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 1, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 16, basalt: 0, smooth_basalt: 0, soul_sand: 0, soul_soil: 0, magma_cream: 0, blackstone: 32, quartz: 0, gold_nugget: 0, redstone: 0, lapis_lazuli: 0, raw_copper: 0, cobweb: 0, string: 8, bone: 0, arrow: 64, spectral_arrow: 0, bone_block: 0, polished_blackstone_bricks: 0, cracked_polished_blackstone_bricks: 0, polished_basalt: 0, snout_armor_trim_smithing_template: 0, amethyst_block: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
 
 // Toss junk so the inventory never fills up while mining.
 export async function dropJunk(bot, minFree = 5) {
@@ -909,11 +909,11 @@ export function fuelAvailable(bot, exclude = []) {
 
 // Load `n` of input item `input` into up to `maxFurnaces` furnaces (placing
 // new ones from cobblestone when it can) and return a job; does not wait.
-export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4 } = {}) {
+export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, per = 8 } = {}) {
   const bot = S.bot
   n = Math.min(n, count(bot, input))
   if (n <= 0) throw new Error(`no ${input} to smelt`)
-  const want = Math.max(1, Math.min(maxFurnaces, Math.ceil(n / 8)))
+  const want = Math.max(1, Math.min(maxFurnaces, Math.ceil(n / per)))
   const fid = bot.registry.blocksByName.furnace.id
   let furnaces = bot.findBlocks({ matching: fid, maxDistance: 12, count: want }).map((p) => bot.blockAt(p))
   while (furnaces.length < want) {
@@ -971,6 +971,7 @@ export async function smeltFinish(S, job) {
   while (Date.now() < deadline) {
     check(S)
     let remaining = 0
+    await dropJunk(bot, 3) // what does not fit into the bag falls on the floor
     for (const pos of job.furnaces) {
       const f = bot.blockAt(pos)
       if (!f || f.name !== 'furnace') continue

@@ -159,6 +159,15 @@ try {
     return { pass: inv.ancient_debris >= n, debris: inv.ancient_debris ?? 0, minutes: +((Date.now() - t0) / 60000).toFixed(1), at: await pos(), ...r }
   })
 
+  // An empty bucket and no water near by.
+  await scenario('water', async () => {
+    await fresh()
+    await give(['iron_pickaxe', 'bucket', 'cobblestone 32', 'cooked_beef 8'])
+    const t0 = Date.now()
+    const r = await run('fill_bucket', {}, 300000)
+    return { pass: !!(await items()).water_bucket, minutes: +((Date.now() - t0) / 60000).toFixed(1), at: await pos(), ...r }
+  })
+
   // ---------- the three parts of the whole run ----------
 
   const chain = async (until, ms) => {
@@ -195,6 +204,15 @@ try {
     const r = await chain(async () => false, 2400000)
     const w = await worn()
     return { pass: ['head', 'chest', 'legs', 'feet'].every((k) => /netherite/.test(w[k] ?? '')), worn: w, items: await items(), at: await pos(), ...r }
+  })
+
+  // Only the last stage, with a bag full of netherrack.
+  await scenario('finish', async () => {
+    await inNether(NX, NZ)
+    await give(['diamond_boots', 'golden_helmet', 'gold_ingot 16', 'diamond 21', 'coal 8', 'furnace 4', 'smithing_table', 'ancient_debris 16', 'netherite_upgrade_smithing_template', 'bone_block 6', 'basalt 7', 'gravel 9', 'netherrack 640'])
+    const r = await chain(async () => false, 400000)
+    const w = await worn()
+    return { pass: ['head', 'chest', 'legs', 'feet'].every((k) => /netherite/.test(w[k] ?? '')), worn: w, items: await items(), ...r }
   })
 
   // Dropped 60 blocks beside a bastion that the server points out.

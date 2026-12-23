@@ -6,7 +6,7 @@
 //  - never open a block that touches lava or water;
 //  - never dig straight down unless the landing is known to be solid ground.
 
-import { Abort, check, sleep, waitCombat, equipFor, attacker, count, findItem, tierOf, placeAt, Vec3 } from './core.js'
+import { Abort, check, sleep, waitCombat, equipFor, attacker, count, findItem, tierOf, placeAt, dropJunk, Vec3 } from './core.js'
 import { toolUpkeep, trail } from './extra.js'
 
 const AIR = 0
@@ -414,6 +414,7 @@ export async function tunnel(S, makeGoal, { tries = 12, maxNodes, wide = true } 
     check(S)
     await waitCombat(S)
     await toolUpkeep(S)
+    await dropJunk(bot)
     // let the reflex eat: it needs the hands
     for (let k = 0; k < 60 && S.bot.reflex?.survival?.eating; k++) await sleep(100)
     for (let k = 0; k < 20 && !bot.entity.onGround; k++) await sleep(50)

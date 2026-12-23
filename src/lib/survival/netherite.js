@@ -6,8 +6,10 @@ import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTo
 import { ORES, ensurePickaxe, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near } from './tunnel.js'
-import { getObsidian, fillBucket, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
+import { getObsidian, fillBucket, findWater, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
 
+// Four in each furnace: 40 seconds instead of 80, for a few more cobblestones.
+const FAST = { fuel: 'coal', maxFurnaces: 6, per: 4 }
 const TEMPLATE = 'netherite_upgrade_smithing_template'
 const ARMOUR = { helmet: 5, chestplate: 8, leggings: 7, boots: 4 }
 const DROP = Object.fromEntries(Object.entries(ORES).filter(([k]) => k !== 'stone').map(([k, v]) => [v.drop, k]))
@@ -28,6 +30,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
   }
   let fails = 0
   let dir = null
+  let wet = 0
   while (left().length) {
     check(S)
     await sleep(20)
@@ -36,6 +39,10 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
     await waitCombat(S)
     await dropJunk(bot)
     await toolUpkeep(S)
+    if (has(bot, 'bucket') && !has(bot, 'water_bucket') && Date.now() - wet > 15000) {
+      wet = Date.now()
+      try { await fillBucket(S, 24); S.log('survival', 'filled the bucket on the way') } catch (err) { if (err instanceof Abort) throw err }
+    }
     const list = seen().slice(0, 32)
     try {
       await ensurePickaxe(S, Math.max(...left().map((o) => o.tier))) // worn out half way: make another
@@ -145,7 +152,7 @@ export async function netheriteArmour(S, h) {
         const need = iron() - count(bot, 'iron_ingot')
         if (need > 0) {
           await gatherOres(S, { raw_iron: need, coal: 16 }, { maxMs: 8 * 60000 })
-          if (count(bot, 'raw_iron')) { await smelt(S, 'raw_iron', count(bot, 'raw_iron'), { fuel: 'coal' }); await pickUpPlaced(S, 'furnace') }
+          if (count(bot, 'raw_iron')) { await smelt(S, 'raw_iron', count(bot, 'raw_iron'), FAST); await pickUpPlaced(S, 'furnace') }
         }
         for (const k of missing()) await ensureItem(S, k, 1)
         if (count(bot, 'iron_pickaxe') < 2 && !hasPick(3)) await ensureItem(S, 'iron_pickaxe', 2)
@@ -160,8 +167,8 @@ export async function netheriteArmour(S, h) {
       mark('flint')
     }
     if (!has(bot, 'water_bucket') && count(bot, 'obsidian') < 10) {
-      await h.attempt('water', () => fillBucket(S), 3)
-      mark('water')
+      // no water about: the caves below have some, see gatherOres
+      try { await fillBucket(S); mark('water') } catch (err) { if (err instanceof Abort) throw err; log('survival', `water: ${err.message}, later`) }
     }
     // ---------- deep down ----------
     if (!hasPick(3)) {
@@ -174,8 +181,8 @@ export async function netheriteArmour(S, h) {
     }
     await h.attempt('diamonds and gold', async () => {
       const g = Math.max(0, gold() - count(bot, 'gold_ingot'))
-      await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 5 }, { maxMs: 25 * 60000 })
-      if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), { fuel: 'coal' }); await pickUpPlaced(S, 'furnace') }
+      await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 10 }, { maxMs: 25 * 60000 })
+      if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), FAST); await pickUpPlaced(S, 'furnace') }
       for (const k of pieces()) await ensureItem(S, `diamond_${k}`, 1)
       if (!count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
       await pickUpPlaced(S, 'crafting_table')
@@ -185,6 +192,7 @@ export async function netheriteArmour(S, h) {
     if (count(bot, 'obsidian') < 10) {
       await h.attempt('obsidian', async () => {
         S.tunnelStop = null
+        if (!has(bot, 'water_bucket')) await findWater(S)
         await findPool(S)
         await getObsidian(S, 10)
       }, 6)
@@ -211,7 +219,7 @@ export async function netheriteArmour(S, h) {
   }
   await h.attempt('netherite', async () => {
     const n = count(bot, 'ancient_debris')
-    if (n) { await smelt(S, 'ancient_debris', n, { fuel: 'coal' }); await pickUpPlaced(S, 'furnace') }
+    if (n) { await smelt(S, 'ancient_debris', n, FAST); await pickUpPlaced(S, 'furnace') }
     if (copies()) {
       if (!has(bot, 'netherrack', copies())) await mine(S, 'netherrack', copies())
       await ensureItem(S, TEMPLATE, todo().length)
