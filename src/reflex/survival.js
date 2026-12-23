@@ -482,6 +482,19 @@ export class SurvivalReflex {
   }
 
   // Can we go in a straight line from here to block p, feet and head free?
+  // No lava on, under or right beside the straight way to `p`.
+  lavaFree(from, p) {
+    const dx = p.x + 0.5 - from.x
+    const dz = p.z + 0.5 - from.z
+    const n = Math.ceil(Math.hypot(dx, dz) * 2) || 1
+    for (let i = 0; i <= n; i++) {
+      for (const [ox, oz] of [[0.6, 0.6], [0.6, -0.6], [-0.6, 0.6], [-0.6, -0.6]]) {
+        for (const h of [0, -1, -2]) if (this.bot.blockAt(new Vec3(from.x + (dx * i) / n + ox, from.y + h, from.z + (dz * i) / n + oz).floored())?.name === 'lava') return false
+      }
+    }
+    return true
+  }
+
   straightOpen(from, p) {
     const dx = p.x + 0.5 - from.x
     const dz = p.z + 0.5 - from.z
@@ -542,9 +555,10 @@ export class SurvivalReflex {
         return 'fire'
       }
     }
-    // Otherwise walk into water within ~5 blocks, if there is any.
-    const w = bot.findBlock({ matching: (b) => b.name === 'water', maxDistance: 5 })
-    if (w) { this.steerTo(w.position, { jump: false }); return 'fire' }
+    // Otherwise walk into water within ~5 blocks, but not through the lava we
+    // have just climbed out of.
+    const w = bot.findBlocks({ matching: bot.registry.blocksByName.water.id, maxDistance: 5, count: 40 }).find((p) => this.lavaFree(me.position, p))
+    if (w) { this.steerTo(w, { jump: false }); return 'fire' }
     return null // nothing to do; burning out is better than freezing in place
   }
 

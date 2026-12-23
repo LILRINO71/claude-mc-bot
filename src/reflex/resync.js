@@ -40,6 +40,9 @@ export function watchDesync(bot, log) {
     } catch {} finally { bot.handBusy = hand; busy = false }
   }
 
+  // Ask about one block, with a tool in the hand.
+  bot.askBlock = (pos) => { if (/_(pickaxe|sword|axe|shovel)$/.test(bot.heldItem?.name ?? '')) ask(pos, UP) }
+
   bot.on('forcedMove', () => {
     const p = bot.entity.position.clone()
     const now = Date.now()

@@ -2,14 +2,14 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, pickUpPlaced, digAt, collectDrops, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, explore, exposed, isNight, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near } from './tunnel.js'
-import { getObsidian, fillBucket, findWater, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
+import { getObsidian, poolSpots, fillBucket, findWater, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
 
 // Four in each furnace: 40 seconds instead of 80, for a few more cobblestones.
-const FAST = { fuel: 'coal', maxFurnaces: 6, per: 4 }
+const FAST = { fuel: 'coal', maxFurnaces: 9, per: 3 }
 const TEMPLATE = 'netherite_upgrade_smithing_template'
 const ARMOUR = { helmet: 5, chestplate: 8, leggings: 7, boots: 4 }
 const DROP = Object.fromEntries(Object.entries(ORES).filter(([k]) => k !== 'stone').map(([k, v]) => [v.drop, k]))
@@ -54,8 +54,11 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
         const total = () => Object.keys(wants).reduce((n, d) => n + count(bot, d), 0)
         const had = total()
         const ore = bot.blockAt(p)?.name
-        await digAt(S, p)
-        for (let i = 0; i < 16 && total() === had; i++) await sleep(50)
+        for (let k = 0; k < 3; k++) {
+          await digAt(S, p)
+          for (let i = 0; i < 16 && total() === had; i++) await sleep(50)
+          if (total() !== had || !(await refused(S, p))) break
+        }
         if (total() === had) { await collectDrops(S, p, 5, 3000); if (total() === had) { S.bad.add(`${p.x},${p.y},${p.z}`); await dropJunk(bot, 8) } }
         S.log('survival', `${ore}: now ${JSON.stringify(held(bot, wants))}`)
         fails = 0
@@ -132,8 +135,10 @@ async function chain(S, h) {
   const scrap = () => count(bot, 'netherite_scrap') + count(bot, 'ancient_debris')
   // One pickaxe does not last through the diamonds and the whole Nether.
   const wear = () => bot.inventory.items().filter((i) => /^(diamond|netherite)_pickaxe$/.test(i.name)).reduce((n, i) => n + i.maxDurability - (i.durabilityUsed ?? 0), 0)
+  // The search for a bastion can take two thousand blocks of tunnel.
+  const spares = () => Math.max(0, Math.ceil((3600 - wear()) / 1561))
   const copies = () => Math.max(0, todo().length - Math.max(1, templates())) // one has to be found
-  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (wear() > 2000 ? 0 : 3) + copies() * 7
+  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + spares() * 3 + copies() * 7
   const gold = () => Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
   await h.wearArmor()
@@ -142,7 +147,7 @@ async function chain(S, h) {
     // Water is easiest to see from up here; the bucket comes later.
     const spot = () => { try { S.waterSeen = waterNear(S, 112)[0] ?? S.waterSeen } catch {} }
     if (!hasPick(2)) {
-      await h.attempt('wood', () => (plankEquiv(bot) >= 48 ? null : h.ensureWood(56)), 8)
+      await h.attempt('wood', () => (plankEquiv(bot) >= 60 ? null : h.ensureWood(68)), 8)
       mark('wood')
       spot()
       await h.attempt('first tools', async () => {
@@ -238,7 +243,7 @@ async function chain(S, h) {
       await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 10 }, { maxMs: 25 * 60000 })
       if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), FAST); await pickUpPlaced(S, 'furnace') }
       for (const k of pieces()) { await ensureItem(S, `diamond_${k}`, 1); await h.wearArmor() }
-      if (wear() <= 2000) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
+      while (spares()) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
       if (!count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
       await pickUpPlaced(S, 'crafting_table')
       await h.wearArmor()
@@ -291,9 +296,7 @@ async function chain(S, h) {
 // Lava lies in every deep cave below Y -54.
 async function findPool(S) {
   const { bot } = S
-  const lava = bot.registry.blocksByName.lava.id
-  const pool = () => bot.findBlocks({ matching: (b) => b.type === lava && b.metadata === 0, maxDistance: 48, count: 300 })
-    .filter((p) => /^(cave_)?air$/.test(bot.blockAt(p.offset(0, 1, 0))?.name ?? '')).length >= 12
+  const pool = () => poolSpots(S, 5).length > 0
   for (let i = 0; i < 12 && !pool(); i++) {
     const me = bot.entity.position.floored()
     const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][(S.poolDir ??= Math.floor(Math.random() * 4)) % 4]

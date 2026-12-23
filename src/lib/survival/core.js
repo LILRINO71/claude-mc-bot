@@ -531,6 +531,12 @@ export async function digBlock(S, block) {
   const iv = setInterval(() => {
     if (!cut && (danger() || S.task?.aborted || hazard())) { cut = true; bot.stopDigging() }
     else if (swimming) bot.setControlState('jump', true)
+    else if (bot.getControlState('jump') && !bot.hazard) {
+      // Off the ground a dig is five times slower for the server, which then
+      // refuses it.
+      S.log('survival', `jump was held while digging ${block.name} (target ${bot.reflex?.combat?.target?.name ?? 'none'})`)
+      bot.setControlState('jump', false)
+    }
   }, 100)
   try {
     await bot.dig(block, true)
@@ -594,6 +600,18 @@ export async function digAt(S, pos, { reach = false } = {}) {
   const t2 = Date.now()
   if (t2 - t0 > 8000) S.log('survival', `slow dig ${block.name} at ${pos}: path ${((t1 - t0) / 1000).toFixed(1)} s, dig ${((t2 - t1) / 1000).toFixed(1)} s`)
   // Gravel/sand may fall in; caller rechecks.
+  return true
+}
+
+// A dig the server refused looks done to us. True when the block is still there.
+export async function refused(S, pos) {
+  const { bot } = S
+  if (!bot.askBlock) return false
+  bot.askBlock(pos)
+  await sleep(200)
+  const b = bot.blockAt(pos)
+  if (b?.boundingBox !== 'block') return false
+  S.log('survival', `the server refused to break ${b.name} at ${pos}`)
   return true
 }
 
@@ -758,7 +776,8 @@ async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
   await dropJunk(bot, 3)
-  if (!bot.inventory.emptySlotCount()) throw new Error('the bag is full') // the result would fall on the floor
+  const fits = bot.inventory.items().some((i) => i.type === resId && i.count + recipe.result.count <= i.stackSize)
+  if (!fits && !bot.inventory.emptySlotCount()) throw new Error('the bag is full') // the result would fall on the floor
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)
   bot.handBusy = true
   try {

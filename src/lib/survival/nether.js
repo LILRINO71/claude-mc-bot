@@ -1,8 +1,8 @@
 // From diamond gear to netherite: obsidian, a portal, ancient debris, the
 // upgrade template out of a bastion, and the smithing table.
 
-import { Abort, check, sleep, dropJunk, count, has, findItem, bestTool, tierOf, equipFor, digAt, placeAt, placeNear, ensureItem, collectDrops, waitCombat, Vec3 } from './core.js'
-import { tunnel, near } from './tunnel.js'
+import { Abort, check, sleep, dropJunk, count, has, findItem, bestTool, tierOf, equipFor, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, Vec3 } from './core.js'
+import { tunnel, near, ears, heard } from './tunnel.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 export const inNether = (bot) => /nether/.test(bot.game.dimension)
@@ -27,7 +27,9 @@ export async function getObsidian(S, n) {
   for (let round = 0; need() > 0; round++) {
     check(S)
     if (round >= 6) throw new Error(`obsidian: only ${count(bot, 'obsidian') - start} of ${n}`)
-    const spots = poolSpots(S, Math.min(need(), 6))
+    let spots = poolSpots(S, Math.min(need(), 5))
+    const deep = !spots.length // better a pool where half of it burns than none
+    if (deep) spots = poolSpots(S, Math.min(need(), 5), true)
     if (!spots.length) throw new Error('no lava pool in range')
     const goal = () => ({
       end: (x, y, z) => spots.some((s) => s.x === x && s.y === y && s.z === z),
@@ -45,7 +47,7 @@ export async function getObsidian(S, n) {
     try {
       await pour(S, here)
       await sleep(2500) // seven blocks at five ticks each
-      await digObsidian(S, here, need, post)
+      await digObsidian(S, here, need, post, deep)
     } finally { stay() }
     S.log('survival', `obsidian: ${count(bot, 'obsidian') - start} in the bag, of ${n}`)
     // The water carried the drops off, and turned the lava under the holes to
@@ -59,11 +61,15 @@ export async function getObsidian(S, n) {
 
 // Places to stand beside a pool with at least `min` open lava sources within
 // reach of the arm.
-function poolSpots(S, min) {
+// Lava with firm ground under it only: over more lava the obsidian we dig falls
+// in and burns.
+const firm = (bot, x, y, z) => name(bot, x, y - 1, z) !== 'lava'
+export function poolSpots(S, min, deep = false) {
   const { bot } = S
+  const listeners = ears(bot)
   const lava = bot.registry.blocksByName.lava
   const pool = bot.findBlocks({ matching: (b) => b.type === lava.id && b.metadata === 0, maxDistance: 48, count: 4000 })
-    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)) && (deep || firm(bot, p.x, p.y, p.z)) && !heard(listeners, p.x, p.y, p.z))
   const open = new Set(pool.map(String))
   const out = new Map()
   for (const p of pool) {
@@ -166,14 +172,19 @@ export async function findWater(S) {
 // The current carries drops off, onto lava at the edge as often as not. So dig
 // only the eight blocks around our feet, whose drops we pick up on the spot,
 // then move out to the next place in the middle of the obsidian.
-async function digObsidian(S, here, need, post) {
+function lavaBy(bot, c) {
+  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (const y of [-1, 0]) if (name(bot, c.x + x, c.y + y, c.z + z) === 'lava') return true
+  return false
+}
+async function digObsidian(S, here, need, post, deep) {
   const { bot } = S
   const id = bot.registry.blocksByName.obsidian.id
   const tried = new Set()
+  const again = new Set()
   const around = (c) => {
     const out = []
     for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
-      if ((x || z) && bot.blockAt(c.offset(x, -1, z))?.type === id && !tried.has(String(c.offset(x, -1, z)))) out.push(c.offset(x, -1, z))
+      if ((x || z) && bot.blockAt(c.offset(x, -1, z))?.type === id && (deep || firm(bot, c.x + x, c.y - 1, c.z + z)) && !tried.has(String(c.offset(x, -1, z)))) out.push(c.offset(x, -1, z))
     }
     return out
   }
@@ -186,6 +197,7 @@ async function digObsidian(S, here, need, post) {
       const next = bot.findBlocks({ matching: id, maxDistance: 8, count: 120 })
         .filter((q) => q.y === here.y - 1 && !tried.has(`stand ${q}`) && q.distanceTo(here) < 7.5)
         .map((q) => q.offset(0, 1, 0))
+        .filter((c) => !lavaBy(bot, c)) // the water does not reach all of a big pool
         .map((c) => ({ c, k: Math.min(need(), around(c).length) }))
         .filter((o) => o.k >= Math.min(2, need()))
         .sort((x, y) => y.k - x.k || x.c.distanceTo(from) - y.c.distanceTo(from))[0]
@@ -208,6 +220,7 @@ async function digObsidian(S, here, need, post) {
       await bot.dig(bot.blockAt(p), true)
     } catch { if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
     for (let i = 0; i < 24 && count(bot, 'obsidian') === had; i++) await sleep(50)
+    if (count(bot, 'obsidian') === had && !again.has(String(p)) && await refused(S, p)) { again.add(String(p)); tried.delete(String(p)) }
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p} from ${post.cell}: have ${count(bot, 'obsidian')}`)
   }
   post.hold = false
@@ -219,7 +232,7 @@ async function digObsidian(S, here, need, post) {
 function holdStill(bot, post) {
   const keys = ['forward', 'back', 'left', 'right']
   const tick = () => {
-    if (!post.hold) return
+    if (!post.hold || bot.hazard) return
     const { cell } = post
     const p = bot.entity.position
     const dx = cell.x + 0.5 - p.x
@@ -244,6 +257,7 @@ async function walk(S, cell, ms = 4000) {
   try {
     while (Date.now() < end) {
       check(S)
+      if (bot.hazard && bot.hazard !== 'fall') return false // the reflex steers
       const p = bot.entity.position
       const dx = cell.x + 0.5 - p.x
       const dz = cell.z + 0.5 - p.z

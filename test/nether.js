@@ -134,6 +134,46 @@ try {
     return { pass: inv.obsidian >= n && inv.water_bucket === 1, obsidian: inv.obsidian, bucket: inv.water_bucket ?? 0, ...r }
   })
 
+  // A pool so wide that the water leaves open lava at its far end, with one
+  // layer of lava on firm ground.
+  await scenario('wide_pool', async () => {
+    await fresh()
+    await give(['diamond_pickaxe', 'water_bucket', 'cobblestone 32', 'cooked_beef 8'])
+    const y = 30
+    for (const c of [`fill ${X - 6} ${y - 4} ${Z - 6} ${X + 20} ${y + 7} ${Z + 6} stone`, `fill ${X - 3} ${y} ${Z - 3} ${X + 17} ${y + 3} ${Z + 3} air`, `fill ${X + 1} ${y - 1} ${Z - 2} ${X + 15} ${y - 1} ${Z + 1} lava`, `tp ${NAME} ${X - 2} ${y} ${Z}`]) await cmd(`execute in overworld run ${c}`)
+    await sleep(1500)
+    const r = await run('get_obsidian', { count: 10 }, 300000)
+    const inv = await items()
+    return { pass: inv.obsidian >= 10 && inv.water_bucket === 1, obsidian: inv.obsidian, bucket: inv.water_bucket ?? 0, ...r }
+  })
+
+  // Pushed into the open lava while digging obsidian: the escape must win from
+  // the task that wants to stay where it digs.
+  await scenario('pushed_in', async () => {
+    await fresh()
+    await give(['diamond_pickaxe', 'water_bucket', 'cobblestone 32', 'cooked_beef 8'])
+    const y = 30
+    for (const c of [`fill ${X - 6} ${y - 4} ${Z - 6} ${X + 20} ${y + 7} ${Z + 6} stone`, `fill ${X - 3} ${y} ${Z - 3} ${X + 17} ${y + 3} ${Z + 3} air`, `fill ${X + 1} ${y - 1} ${Z - 2} ${X + 15} ${y - 1} ${Z + 1} lava`, `tp ${NAME} ${X - 2} ${y} ${Z}`]) await cmd(`execute in overworld run ${c}`)
+    await sleep(1500)
+    for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+    await bot.act('get_obsidian', { count: 10 })
+    const rows = []
+    for (let i = 0; i < 4; i++) {
+      for (let k = 0; k < 60 && ((await items()).obsidian ?? 0) <= i; k++) await sleep(500)
+      // the far end, where the water does not reach
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      await sleep(300)
+      await cmd(`execute in overworld run tp ${NAME} ${X + 11.5 + i} ${y - 1} ${Z - 0.5}`)
+      const t0 = Date.now()
+      let out = null
+      while (Date.now() - t0 < 14000 && out === null) { await sleep(150); if ((await pos())?.[1] >= y) out = Date.now() - t0 }
+      rows.push({ out, hp: (await bot.state()).health })
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+    }
+    await bot.act('stop')
+    return { pass: rows.every((r) => r.out !== null && r.out < 4000 && r.hp > 0), rows }
+  })
+
   // In the Nether, dropped into solid rock at (NX, NZ).
   const NETHER_KIT = ['diamond_pickaxe', 'stone_pickaxe', 'diamond_sword', 'shield', 'diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'golden_boots', 'cooked_beef 24', 'cobblestone 64', 'crafting_table']
   const [NX, NZ] = (process.env.NSPOT ?? '-531,-404').split(',').map(Number)

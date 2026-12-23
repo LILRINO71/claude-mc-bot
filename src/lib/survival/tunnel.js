@@ -38,7 +38,8 @@ function classes(bot) {
     if (b.name === 'lava') k = LAVA
     else if (/^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name)) k = WATER
     else if (HURT.test(b.name)) k = HURTS
-    else if (KEEP.test(b.name) || k === DIG && !(b.hardness >= 0)) k = WALL
+    else if (KEEP.test(b.name)) k = b.boundingBox === 'block' ? WALL : HURTS // a sculk vein is no floor
+    else if (k === DIG && !(b.hardness >= 0)) k = WALL
     const m = String(b.material)
     const t = /pickaxe|incorrect_for/.test(m) ? 1 : /shovel/.test(m) ? 2 : /mineable\/axe/.test(m) ? 3 : 0
     for (let s = b.minStateId; s <= b.maxStateId; s++) {
@@ -123,6 +124,14 @@ class Heap {
 const SIX = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]
 const FOUR = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 
+// Sculk sensors and shriekers hear steps and digging up to eight blocks away,
+// and call a warden.
+export function ears(bot) {
+  const ids = ['sculk_sensor', 'calibrated_sculk_sensor', 'sculk_shrieker'].map((n) => bot.registry.blocksByName[n]?.id)
+  return bot.findBlocks({ matching: ids.filter((i) => i !== undefined), maxDistance: 64, count: 100 })
+}
+export const heard = (list, x, y, z) => list.some((e) => Math.hypot(e.x - x, e.y - y, e.z - z) < 10)
+
 // goal: { end(x, y, z), h(x, y, z) in ticks }.
 // hide: stay in closed rock. Open rooms, and blocks with a room behind them,
 // cost extra, so nothing sees us and nothing walks in. Always on in the Nether.
@@ -134,6 +143,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /net
   // In the overworld a cave is only a little worse than closed rock.
   const [inRoom, byRoom] = hide ? [150, 40] : [15, 4]
   const ticks = digTicks(bot)
+  const listeners = hide ? [] : ears(bot)
   // Cost to make a cell free, Infinity when it must stay closed.
   const memo = new Map()
   const ours = S.dug ??= new Set() // our own tunnels are no rooms
@@ -162,7 +172,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /net
   const cost = (x, y, z) => {
     const k = key(x, y, z)
     let c = memo.get(k)
-    if (c === undefined) memo.set(k, c = open(x, y, z))
+    if (c === undefined) memo.set(k, c = open(x, y, z) + (listeners.length && heard(listeners, x, y, z) ? 200 : 0))
     return c
   }
   const floor = (x, y, z) => { const s = at(x, y, z); return s >= 0 && (kind[s] === DIG || kind[s] === WALL) }

@@ -25,7 +25,7 @@ export function startBot({ name = 'ClaudeBot', control = Number(process.env.CONT
   const child = spawn(process.execPath, [path.join(dir, 'src/daemon.js'), '--host', SERVER.host, '--port', String(SERVER.port), '--name', name, '--control', String(control)], { stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = []
   // Without its own bot the test would steer whoever else listens on that port.
-  child.on('exit', (code) => { if (code > 0) { console.error(`${name} stopped with code ${code}: the test ends here`); process.exit(2) } })
+  child.on('exit', (code) => { if (code > 0 && !child.killed) { console.error(`${name} stopped with code ${code}: the test ends here`); process.exit(2) } })
   child.stdout.on('data', (d) => { const s = d.toString(); child.output.push(s); if (process.env.VERBOSE) process.stdout.write(`[${name}] ${s}`) })
   child.stderr.on('data', (d) => { const s = d.toString(); child.output.push(s); process.stderr.write(`[${name} ERR] ${s}`) })
   const api = async (p, body) => {
