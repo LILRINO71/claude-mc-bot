@@ -40,13 +40,14 @@ export async function getObsidian(S, n) {
     }
     const here = me(bot)
     S.bad.add(`pool ${here}`)
-    const stay = holdStill(bot, here)
+    const post = { cell: here, hold: true }
+    const stay = holdStill(bot, post)
     try {
       await pour(S, here)
       await sleep(2500) // seven blocks at five ticks each
-      await digObsidian(S, here, need)
+      await digObsidian(S, here, need, post)
     } finally { stay() }
-    S.log('survival', `obsidian: ${count(bot, 'obsidian') - start} in the bag, the rest is in the water`)
+    S.log('survival', `obsidian: ${count(bot, 'obsidian') - start} in the bag, of ${n}`)
     // The water carried the drops off, and turned the lava under the holes to
     // obsidian too. Without it they lie still, on ground we can walk on.
     await scoop(S, here)
@@ -108,12 +109,18 @@ async function scoop(S, cell) {
   }
 }
 
+// Still water with air above it, nearest first.
+export function waterNear(S, range) {
+  const { bot } = S
+  const water = bot.registry.blocksByName.water.id
+  return bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: range, count: 200 })
+    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+}
+
 export async function fillBucket(S, range = 64) {
   const { bot } = S
   if (!has(bot, 'bucket')) throw new Error('no bucket')
-  const water = bot.registry.blocksByName.water.id
-  const src = bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: range, count: 200 })
-    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+  const src = waterNear(S, range)
   if (!src.length) throw new Error('no water in range')
   const eye = bot.entity.position.offset(0, 1.62, 0)
   if (src.some((p) => p.offset(0.5, 0.8, 0.5).distanceTo(eye) < 3.5)) return scoopUp(S, src)
@@ -156,41 +163,64 @@ export async function findWater(S) {
   if (!has(bot, 'water_bucket')) throw new Error('no water found')
 }
 
-async function digObsidian(S, here, need) {
+// The current carries drops off, onto lava at the edge as often as not. So dig
+// only the eight blocks around our feet, whose drops we pick up on the spot,
+// then move out to the next place in the middle of the obsidian.
+async function digObsidian(S, here, need, post) {
   const { bot } = S
   const id = bot.registry.blocksByName.obsidian.id
-  const eye = here.offset(0.5, 1.62, 0.5)
-  const gone = new Set()
+  const tried = new Set()
+  const around = (c) => {
+    const out = []
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+      if ((x || z) && bot.blockAt(c.offset(x, -1, z))?.type === id && !tried.has(String(c.offset(x, -1, z)))) out.push(c.offset(x, -1, z))
+    }
+    return out
+  }
   while (need() > 0) {
     check(S)
     await waitCombat(S)
-    if (bot.entity.position.distanceTo(here.offset(0.5, 0, 0.5)) > 0.8) await walk(S, here)
-    const p = bot.findBlocks({ matching: id, maxDistance: 5, count: 60 })
-      .filter((q) => !gone.has(String(q)) && q.offset(0.5, 0.5, 0.5).distanceTo(eye) < 4.3 && !(q.x === here.x && q.z === here.z))
-      .sort((a, b) => a.distanceTo(here) - b.distanceTo(here))[0]
-    if (!p) break
-    gone.add(String(p))
+    const p = around(post.cell)[0]
+    if (!p) {
+      const from = post.cell
+      const next = bot.findBlocks({ matching: id, maxDistance: 8, count: 120 })
+        .filter((q) => q.y === here.y - 1 && !tried.has(`stand ${q}`) && q.distanceTo(here) < 7.5)
+        .map((q) => q.offset(0, 1, 0))
+        .map((c) => ({ c, k: Math.min(need(), around(c).length) }))
+        .filter((o) => o.k >= Math.min(2, need()))
+        .sort((x, y) => y.k - x.k || x.c.distanceTo(from) - y.c.distanceTo(from))[0]
+      if (!next) break
+      tried.add(`stand ${next.c.offset(0, -1, 0)}`)
+      post.hold = false
+      const there = await walk(S, next.c)
+      post.cell = there ? next.c : from
+      post.hold = true
+      if (!there) await walk(S, from)
+      continue
+    }
+    tried.add(String(p))
     const had = count(bot, 'obsidian')
-    const t0 = Date.now()
-    const ms = () => `${((Date.now() - t0) / 1000).toFixed(1)} s, digTime ${bot.digTime(bot.blockAt(p) ?? {})}, off ${bot.entity.position.distanceTo(here.offset(0.5, 0, 0.5)).toFixed(2)}, ground ${bot.entity.onGround}, ${bot.heldItem?.name}`
+    // a dig that starts in the air is timed for the air: five times as long
+    for (let i = 0, still = 0; i < 40 && still < 3; i++) { still = bot.entity.onGround ? still + 1 : 0; await sleep(50) }
     bot.handBusy = true
     try {
       await equipFor(S, bot.blockAt(p))
-      if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p}: ${ms()}`)
       await bot.dig(bot.blockAt(p), true)
-      if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p}: dug, ${((Date.now() - t0) / 1000).toFixed(1)} s, now ${bot.blockAt(p)?.name}`)
-    } catch (err) {
-      if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p}: ${err.message}`)
- if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
-    for (let i = 0; i < 6 && count(bot, 'obsidian') === had; i++) await sleep(50)
+    } catch { if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
+    for (let i = 0; i < 24 && count(bot, 'obsidian') === had; i++) await sleep(50)
+    if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p} from ${post.cell}: have ${count(bot, 'obsidian')}`)
   }
+  post.hold = false
+  await walk(S, here)
 }
 
-// The water pushes us off the edge, and digging while afloat takes five times
-// as long: step against it every tick.
-function holdStill(bot, cell) {
+// The water pushes us off, and digging while afloat takes five times as long:
+// step against it every tick. post: { cell, hold }.
+function holdStill(bot, post) {
   const keys = ['forward', 'back', 'left', 'right']
   const tick = () => {
+    if (!post.hold) return
+    const { cell } = post
     const p = bot.entity.position
     const dx = cell.x + 0.5 - p.x
     const dz = cell.z + 0.5 - p.z
@@ -208,7 +238,6 @@ function holdStill(bot, cell) {
   return () => { bot.removeListener('physicsTick', tick); for (const k of keys) bot.setControlState(k, false) }
 }
 
-// Walk straight to a cell by hand, and stop before any step that is not safe.
 async function walk(S, cell, ms = 4000) {
   const { bot } = S
   const end = Date.now() + ms
@@ -227,7 +256,7 @@ async function walk(S, cell, ms = 4000) {
       if (!ok) return false
       bot.look(Math.atan2(-dx, -dz), 0, true)
       bot.setControlState('forward', true)
-      bot.setControlState('jump', p.y < cell.y - 0.3)
+      bot.setControlState('jump', p.y < cell.y - 0.05)
       await sleep(25)
     }
     return false

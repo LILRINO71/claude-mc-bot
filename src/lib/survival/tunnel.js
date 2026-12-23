@@ -6,8 +6,9 @@
 //  - never open a block that touches lava or water;
 //  - never dig straight down unless the landing is known to be solid ground.
 
-import { Abort, check, sleep, waitCombat, equipFor, attacker, count, findItem, tierOf, placeAt, dropJunk, Vec3 } from './core.js'
+import { Abort, check, sleep, waitCombat, equipFor, attacker, count, findItem, tierOf, placeAt, dropJunk, bestTool, Vec3 } from './core.js'
 import { toolUpkeep, trail } from './extra.js'
+import { ensurePickaxe } from './gather.js'
 
 const AIR = 0
 const DIG = 1
@@ -126,7 +127,7 @@ const FOUR = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 // hide: stay in closed rock. Open rooms, and blocks with a room behind them,
 // cost extra, so nothing sees us and nothing walks in. Always on in the Nether.
 // Returns { steps: [{ x, y, z, clear: [[x, y, z]...] }], cost } or null.
-export async function plan(S, goal, { maxNodes = 200000, hide = /nether/.test(S.bot.game.dimension) } = {}) {
+export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /nether/.test(S.bot.game.dimension) } = {}) {
   const bot = S.bot
   const { kind, falls } = classes(bot)
   const at = reader(bot)
@@ -165,7 +166,7 @@ export async function plan(S, goal, { maxNodes = 200000, hide = /nether/.test(S.
   const floor = (x, y, z) => { const s = at(x, y, z); return s >= 0 && (kind[s] === DIG || kind[s] === WALL) }
   const me = bot.entity.position
   const start = { x: Math.floor(me.x), y: Math.floor(me.y + 0.1), z: Math.floor(me.z), g: 0, from: null, clear: [] }
-  start.f = goal.h(start.x, start.y, start.z)
+  start.f = weight * goal.h(start.x, start.y, start.z)
   const best = new Map([[key(start.x, start.y, start.z), 0]])
   const heap = new Heap()
   if (S.dug.size === 0) { ours.add(key(start.x, start.y, start.z)); ours.add(key(start.x, start.y + 1, start.z)) }
@@ -188,7 +189,7 @@ export async function plan(S, goal, { maxNodes = 200000, hide = /nether/.test(S.
       const id = key(nx, ny, nz)
       if (g >= (best.get(id) ?? Infinity)) return
       best.set(id, g)
-      heap.push({ x: nx, y: ny, z: nz, g, f: g + goal.h(nx, ny, nz), from: c, clear })
+      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear })
     }
     for (const [dx, dz] of FOUR) {
       const a = x + dx
@@ -394,7 +395,7 @@ async function digOne(S, block) {
   if (attacker(bot)) return false
   bot.handBusy = true
   try {
-    if (!(await equipFor(S, block)) && bot.inventory.items().every((i) => !i.name.endsWith('_pickaxe'))) throw new Error('no pickaxe left')
+    if (!(await equipFor(S, block)) && bot.inventory.items().every((i) => !i.name.endsWith('_pickaxe'))) return false // the tunnel makes a new one
     for (let i = 0; i < 30 && !bot.entity.onGround; i++) await sleep(20)
     let cut = false
     const iv = setInterval(() => { if (!cut && (S.task?.aborted || bot.hazard && bot.hazard !== 'fall' || attacker(bot))) { cut = true; bot.stopDigging() } }, 50)
@@ -414,6 +415,7 @@ export async function tunnel(S, makeGoal, { tries = 12, maxNodes, wide = true } 
     check(S)
     await waitCombat(S)
     await toolUpkeep(S)
+    if (!bestTool(bot, 'pickaxe')) await ensurePickaxe(S)
     await dropJunk(bot)
     // let the reflex eat: it needs the hands
     for (let k = 0; k < 60 && S.bot.reflex?.survival?.eating; k++) await sleep(100)
@@ -421,7 +423,11 @@ export async function tunnel(S, makeGoal, { tries = 12, maxNodes, wide = true } 
     const goal = makeGoal(bot)
     const from = bot.entity.position.clone()
     const t0 = Date.now()
-    const p = await plan(S, goal, { maxNodes })
+    // The best way first. When that takes too long, because of a lake in between
+    // for one, any way will do: pull harder toward the goal.
+    const p = await plan(S, goal, { maxNodes: maxNodes ?? 80000 }) ??
+      await plan(S, goal, { maxNodes, weight: 2.5 }) ??
+      await plan(S, goal, { maxNodes, weight: 8 })
     if (!p) throw new Error('no way to dig there')
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `plan ${p.steps.length} steps, ${p.cost.toFixed(0)} ticks, ${p.nodes} nodes, ${Date.now() - t0} ms`)
     if (!p.steps.length) return { steps: 0 }

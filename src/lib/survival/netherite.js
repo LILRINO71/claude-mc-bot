@@ -3,10 +3,10 @@
 // from where it is.
 
 import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, pickUpPlaced, digAt, collectDrops, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
-import { ORES, ensurePickaxe, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
+import { ORES, ensurePickaxe, explore, exposed, isNight, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near } from './tunnel.js'
-import { getObsidian, fillBucket, findWater, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
+import { getObsidian, fillBucket, findWater, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
 
 // Four in each furnace: 40 seconds instead of 80, for a few more cobblestones.
 const FAST = { fuel: 'coal', maxFurnaces: 6, per: 4 }
@@ -39,9 +39,9 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
     await waitCombat(S)
     await dropJunk(bot)
     await toolUpkeep(S)
-    if (has(bot, 'bucket') && !has(bot, 'water_bucket') && Date.now() - wet > 15000) {
+    if (has(bot, 'bucket') && !has(bot, 'water_bucket') && Date.now() - wet > 20000) {
       wet = Date.now()
-      try { await fillBucket(S, 24); S.log('survival', 'filled the bucket on the way') } catch (err) { if (err instanceof Abort) throw err }
+      try { await fillBucket(S, 48); S.log('survival', 'filled the bucket on the way') } catch (err) { if (err instanceof Abort) throw err }
     }
     const list = seen().slice(0, 32)
     try {
@@ -56,7 +56,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
         const ore = bot.blockAt(p)?.name
         await digAt(S, p)
         for (let i = 0; i < 16 && total() === had; i++) await sleep(50)
-        if (total() === had) { await collectDrops(S, p, 5, 3000); if (total() === had) S.bad.add(`${p.x},${p.y},${p.z}`) }
+        if (total() === had) { await collectDrops(S, p, 5, 3000); if (total() === had) { S.bad.add(`${p.x},${p.y},${p.z}`); await dropJunk(bot, 8) } }
         S.log('survival', `${ore}: now ${JSON.stringify(held(bot, wants))}`)
         fails = 0
         continue
@@ -78,6 +78,10 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000 } = 
       dir = null
       for (const p of list.slice(0, 32)) S.bad.add(`${p.x},${p.y},${p.z}`)
       if (++fails > 12) throw new Error(`gather: ${err.message}`)
+      // boxed in by water or lava: look for a way from somewhere else
+      const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][fails % 4]
+      const q = bot.entity.position.floored()
+      try { await tunnel(S, (b) => near(b, { x: q.x + dx * 28, z: q.z + dz * 28 }, 8)) } catch (e) { if (e instanceof Abort) throw e }
     }
   }
   return held(bot, wants)
@@ -119,15 +123,20 @@ export async function netheriteArmour(S, h) {
   const templates = () => count(bot, TEMPLATE)
   const ingots = () => count(bot, 'netherite_ingot')
   const scrap = () => count(bot, 'netherite_scrap') + count(bot, 'ancient_debris')
+  // One pickaxe does not last through the diamonds and the whole Nether.
+  const wear = () => bot.inventory.items().filter((i) => /^(diamond|netherite)_pickaxe$/.test(i.name)).reduce((n, i) => n + i.maxDurability - (i.durabilityUsed ?? 0), 0)
   const copies = () => Math.max(0, todo().length - Math.max(1, templates())) // one has to be found
-  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (hasPick(3) ? 0 : 3) + copies() * 7
+  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (wear() > 1000 ? 0 : 3) + copies() * 7
   const gold = () => Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
   if (!inNether(bot)) {
     // ---------- on the surface ----------
+    // Water is easiest to see from up here; the bucket comes later.
+    const spot = () => { try { S.waterSeen = waterNear(S, 112)[0] ?? S.waterSeen } catch {} }
     if (!hasPick(2)) {
       await h.attempt('wood', () => (plankEquiv(bot) >= 48 ? null : h.ensureWood(56)), 8)
       mark('wood')
+      spot()
       await h.attempt('stone tools', async () => {
         if (!bestTool(bot, 'pickaxe')) await ensureItem(S, 'wooden_pickaxe', 1)
         if (!hasPick(1)) { await mine(S, 'stone', 3); await ensureItem(S, 'stone_pickaxe', 1) }
@@ -136,10 +145,16 @@ export async function netheriteArmour(S, h) {
       }, 5)
       mark('stone_tools')
     }
-    if (foodCount(bot) < 6) {
-      // what is close by; the trip under ground is long
-      const end = Date.now() + 60000
-      try { while (foodCount(bot) < 6 && Date.now() < end && await hunt(S, undefined, 32)); } catch (err) { if (err instanceof Abort) throw err }
+    // by night only when there is nothing at all: the surface is no place to be
+    if (foodCount(bot) < (isNight(bot) || !exposed(bot) ? 1 : 8)) {
+      // the trip under ground is long, and nobody heals on an empty stomach
+      const end = Date.now() + 150000
+      while (foodCount(bot) < 8 && Date.now() < end) {
+        try {
+          if (!(await hunt(S, undefined, 48))) { if (foodCount(bot) >= 4) break; await explore(S, 64) }
+        } catch (err) { if (err instanceof Abort) throw err; await sleep(200) }
+      }
+      spot()
       mark('food')
     }
     // Iron for two pickaxes, a bucket, flint and steel, a smithing table, a
@@ -168,7 +183,11 @@ export async function netheriteArmour(S, h) {
     }
     if (!has(bot, 'water_bucket') && count(bot, 'obsidian') < 10) {
       // no water about: the caves below have some, see gatherOres
-      try { await fillBucket(S); mark('water') } catch (err) { if (err instanceof Abort) throw err; log('survival', `water: ${err.message}, later`) }
+      try {
+        if (S.waterSeen && !waterNear(S, 64).length && S.waterSeen.distanceTo(bot.entity.position) < 200) await goFar(S, S.waterSeen, () => waterNear(S, 40).length > 0, [-60, 200])
+        await fillBucket(S, 112)
+        mark('water')
+      } catch (err) { if (err instanceof Abort) throw err; log('survival', `water: ${err.message}, later`) }
     }
     // ---------- deep down ----------
     if (!hasPick(3)) {
@@ -184,6 +203,7 @@ export async function netheriteArmour(S, h) {
       await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 10 }, { maxMs: 25 * 60000 })
       if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), FAST); await pickUpPlaced(S, 'furnace') }
       for (const k of pieces()) await ensureItem(S, `diamond_${k}`, 1)
+      if (wear() <= 1000) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
       if (!count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
       await pickUpPlaced(S, 'crafting_table')
       await h.wearArmor()
@@ -282,9 +302,10 @@ async function findTemplate(S) {
 }
 
 // A long way in pieces that lie inside the loaded chunks.
-async function goFar(S, to, stop) {
+async function goFar(S, to, stop, [low, high] = [8, 28]) {
   const { bot } = S
   let side = 0
+  let hold = 0 // keep to a detour for a while, or we walk back into the same wall
   for (let i = 0; i < 60; i++) {
     check(S)
     if (stop()) return
@@ -300,11 +321,13 @@ async function goFar(S, to, stop) {
     try {
       await tunnel(S, (b) => {
         const g = near(b, p, 8)
-        return { end: (x, y, z) => g.end(x, y, z) && y >= 8 && y <= 28, h: (x, y, z) => g.h(x, y, z) + Math.max(0, y - 28) * 6 }
+        return { end: (x, y, z) => g.end(x, y, z) && y >= low && y <= high, h: (x, y, z) => g.h(x, y, z) + Math.max(0, y - high) * 6 }
       })
-      side = 0
+      if (--hold <= 0) side = 0
     } catch (err) {
       if (err instanceof Abort) throw err
+      S.log('survival', `way to ${p.x} ${p.z} from ${me} blocked: ${err.message}`)
+      hold = 3
       side = side > 0 ? -side : -side + 1 // around whatever is there
       if (Math.abs(side) > 4) throw err
     } finally { S.tunnelStop = null }

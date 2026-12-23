@@ -62,8 +62,22 @@ export function bestTool(bot, kind) {
 const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 1, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 16, basalt: 0, smooth_basalt: 0, soul_sand: 0, soul_soil: 0, magma_cream: 0, blackstone: 32, quartz: 0, gold_nugget: 0, redstone: 0, lapis_lazuli: 0, raw_copper: 0, cobweb: 0, string: 8, bone: 0, arrow: 64, spectral_arrow: 0, bone_block: 0, polished_blackstone_bricks: 0, cracked_polished_blackstone_bricks: 0, polished_basalt: 0, snout_armor_trim_smithing_template: 0, amethyst_block: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
 
 // Toss junk so the inventory never fills up while mining.
+const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
+  const better = bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name))
+  for (const it of bot.inventory.items()) {
+    if (!LITTER.test(it.name) || it.name === 'wooden_pickaxe' && !better) continue
+    if (it.name.endsWith('_wool') && it.count >= 3) continue // enough for a bed
+    try { await bot.tossStack(it) } catch {}
+  }
+  // a second helmet or sword is dead weight; a second pickaxe is not
+  const seen = new Set()
+  for (const it of bot.inventory.items()) {
+    if (it.stackSize !== 1 || /_pickaxe$|bucket|potion|totem|enchanted_book|_bed$/.test(it.name)) continue
+    if (seen.has(it.name)) { try { await bot.tossStack(it) } catch {} }
+    seen.add(it.name)
+  }
   for (const [name, keep] of Object.entries(JUNK)) {
     const total = count(bot, name)
     if (total <= keep) continue
@@ -736,6 +750,7 @@ async function resync(bot) { await Promise.race([bot._syncWindow(bot.inventory),
 async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
+  await dropJunk(bot, 3) // with a full bag the result falls on the floor
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)
   bot.handBusy = true
   try {

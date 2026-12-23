@@ -215,6 +215,20 @@ try {
     return { pass: ['head', 'chest', 'legs', 'feet'].every((k) => /netherite/.test(w[k] ?? '')), worn: w, items: await items(), ...r }
   })
 
+  // The whole thing: a new player on a new world, nothing given, nothing set.
+  // One life: it ends with the armour on, a death, or the time limit.
+  await scenario('whole', async () => {
+    const t0 = Date.now()
+    const r = run('progress', { goal: 'netherite_armor' }, 7200000)
+    let over = null
+    r.then((x) => { over = x })
+    let died = 0
+    while (!over && !(died = await deaths())) await sleep(2000)
+    if (!over) await bot.act('stop', {})
+    const w = await worn()
+    return { pass: ['head', 'chest', 'legs', 'feet'].every((k) => /netherite/.test(w[k] ?? '')), minutes: +((Date.now() - t0) / 60000).toFixed(1), worn: w, items: await items(), at: await pos(), ...(over ?? { error: 'died' }) }
+  })
+
   // Dropped 60 blocks beside a bastion that the server points out.
   await scenario('bastion', async () => {
     const m = (await cmd(`execute in the_nether positioned ${NX} 40 ${NZ} run locate structure bastion_remnant`)).match(/\[(-?\d+), ~, (-?\d+)\]/)

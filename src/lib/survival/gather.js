@@ -178,11 +178,12 @@ export async function ensurePickaxe(S, minTier = 0) {
   const bot = S.bot
   const p = bestTool(bot, 'pickaxe')
   if (p && tierOf(p.name) >= minTier) return p
+  // the cheapest that does the job: diamonds are for armor
   const opts = []
-  if (count(bot, 'diamond') >= 3) opts.push('diamond_pickaxe')
-  if (count(bot, 'iron_ingot') >= 3) opts.push('iron_pickaxe')
   if (cobbleCount(bot) >= 3) opts.push('stone_pickaxe')
+  if (count(bot, 'iron_ingot') >= 3) opts.push('iron_pickaxe')
   opts.push('wooden_pickaxe')
+  if (count(bot, 'diamond') >= 3) opts.push('diamond_pickaxe')
   for (const name of opts.filter((n) => tierOf(n) >= minTier)) {
     try {
       await ensureItem(S, name, 1)
