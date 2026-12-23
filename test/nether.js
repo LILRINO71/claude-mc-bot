@@ -21,7 +21,7 @@ const items = async () => {
   for (const m of (await cmd(`data get entity ${NAME} Inventory`)).matchAll(/count: (\d+), Slot: -?\d+b, id: "minecraft:(\w+)"/g)) inv[m[2]] = (inv[m[2]] ?? 0) + Number(m[1])
   return inv
 }
-const worn = async () => Object.fromEntries([...(await cmd(`data get entity ${NAME} equipment`)).matchAll(/(\w+): \{[^{}]*?id: "minecraft:(\w+)"/g)].map((m) => [m[1], m[2]]))
+const worn = async () => Object.fromEntries([...(await cmd(`data get entity ${NAME} equipment`)).matchAll(/(\w+): \{(?:components: \{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}, )?[^{}]*?id: "minecraft:(\w+)"/g)].map((m) => [m[1], m[2]]))
 const give = async (list) => { for (const i of list) await cmd(`give ${NAME} minecraft:${i}`); await sleep(800) }
 
 async function fresh(x = X, z = Z) {
