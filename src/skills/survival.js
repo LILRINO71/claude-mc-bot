@@ -452,7 +452,13 @@ export async function install(bot, log) {
   // Badly hurt with mobs about: wall ourselves in and heal before going on.
   async function recover() {
     if (S.recovering || S.guarding || S.hurry || bot.health > 10 || inWater(bot)) return
-    if (bot.food < 18 && !foodCount(bot) || !hostiles(bot, 32).length) return // would not heal, or no need to hide
+    if (bot.food < 18 && !foodCount(bot)) { // would not heal: no use hiding, find something to eat
+      if (S.foraging || /nether|end/.test(bot.game.dimension) || Date.now() - (S.foraged ?? 0) < 120000) return
+      S.foraging = true
+      try { await stockUp() } finally { S.foraging = false; S.foraged = Date.now() }
+      return
+    }
+    if (!hostiles(bot, 32).length) return // no need to hide
     if (S.recoverFailed && Date.now() - S.recoverFailed < 30000) return
     const up = exposed(bot)
     if (!up && cobbleCount(bot) < 9) return

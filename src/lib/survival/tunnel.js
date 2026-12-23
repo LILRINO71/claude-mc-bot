@@ -355,7 +355,8 @@ async function follow(S, steps) {
       if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name)) return false
       if (dug.length && /nether/.test(bot.game.dimension) && !(await seal(S, dug, way))) return false
       goalStep = i
-      if (i % 6 === 5) { trail(S); if (await S.tunnelStop?.()) return true }
+      if (i % 6 === 5) trail(S)
+      if ((i % 6 === 5 || S.tunnelStop?.everyStep) && await S.tunnelStop?.()) return true
     }
     const t0 = Date.now()
     while (done < steps.length - 1) {

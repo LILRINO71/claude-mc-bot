@@ -145,13 +145,11 @@ async function chain(S, h) {
       await h.attempt('wood', () => (plankEquiv(bot) >= 48 ? null : h.ensureWood(56)), 8)
       mark('wood')
       spot()
-      await h.attempt('stone tools', async () => {
+      await h.attempt('first tools', async () => {
         if (!bestTool(bot, 'pickaxe')) await ensureItem(S, 'wooden_pickaxe', 1)
-        if (!hasPick(1)) { await mine(S, 'stone', 3); await ensureItem(S, 'stone_pickaxe', 1) }
-        if (cobbleCount(bot) < 30) await mine(S, 'stone', 30 - cobbleCount(bot))
-        for (const k of ['sword', 'axe', 'shovel']) await ensureItem(S, `stone_${k}`, 1)
+        if (!bestTool(bot, 'sword')) await ensureItem(S, 'wooden_sword', 1)
+        await pickUpPlaced(S, 'crafting_table')
       }, 5)
-      mark('stone_tools')
     }
     // From the mine or by night only when starving: the surface is no place to be.
     const starving = bot.food <= (isNight(bot) ? 4 : 9) && !foodCount(bot)
@@ -166,10 +164,29 @@ async function chain(S, h) {
       spot()
       mark('food')
     }
+    if (!hasPick(2)) {
+      await h.attempt('stone tools', async () => {
+        // Straight into the ground: the way down gives the stone.
+        const dig = async (n) => {
+          if (cobbleCount(bot) >= n) return
+          S.tunnelStop = Object.assign(() => cobbleCount(bot) >= n, { everyStep: true })
+          try { await tunnel(S, (b) => downTo(b, Math.max(16, Math.floor(b.entity.position.y) - 24))) } catch (err) {
+            if (err instanceof Abort) throw err
+          } finally { S.tunnelStop = null }
+          if (cobbleCount(bot) < n) await mine(S, 'stone', n - cobbleCount(bot))
+        }
+        if (!hasPick(1)) { await dig(3); await ensureItem(S, 'stone_pickaxe', 1) }
+        await dig(30)
+        for (const k of ['sword', 'axe', 'shovel']) await ensureItem(S, `stone_${k}`, 1)
+        await pickUpPlaced(S, 'crafting_table')
+      }, 5)
+      mark('stone_tools')
+    }
     // Iron for two pickaxes, a bucket, flint and steel, a smithing table, a
-    // shield, a sword and a chestplate.
-    const IRON = { iron_pickaxe: 3, bucket: 3, shield: 1, iron_sword: 2, iron_chestplate: 8 }
-    const missing = () => Object.keys(IRON).filter((k) => !has(bot, k) && !(k === 'iron_pickaxe' && hasPick(2)) && !(k === 'bucket' && has(bot, 'water_bucket')) && !(k === 'iron_chestplate' && has(bot, 'diamond_chestplate')))
+    // shield, a sword and armor. The armor costs a minute and a half, and a
+    // creeper takes half the health of a player without it.
+    const IRON = { iron_pickaxe: 3, bucket: 3, shield: 1, iron_sword: 2, iron_chestplate: 8, iron_leggings: 7, iron_helmet: 5, iron_boots: 4 }
+    const missing = () => Object.keys(IRON).filter((k) => !has(bot, k) && !(k === 'iron_pickaxe' && hasPick(2)) && !(k === 'bucket' && has(bot, 'water_bucket')) && !(/^iron_(helmet|chestplate|leggings|boots)$/.test(k) && has(bot, k.replace('iron', 'diamond'))))
     const iron = () => missing().reduce((n, k) => n + IRON[k], 0) + (has(bot, 'smithing_table') ? 0 : 2) + (has(bot, 'flint_and_steel') ? 0 : 1) + (count(bot, 'iron_pickaxe') < 2 && !hasPick(3) ? 3 : 0)
     if (iron()) {
       await h.attempt('iron', async () => {

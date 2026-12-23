@@ -58,7 +58,7 @@ async function main() {
   const NAME = 'CombatBot'
   const ROUNDS = Number(process.env.ROUNDS ?? 10)
   const report = {}
-  const bot = startBot({ name: NAME, control: 3091 })
+  const bot = startBot({ name: NAME, control: Number(process.env.CONTROL ?? 3091) })
   const extra = [] // other processes to clean up
   let a
 
@@ -498,7 +498,7 @@ async function main() {
 
     const mirrorDuel = (label, cfg) => async () => {
       const opp = 'CombatBot2'
-      const b2 = startBot({ name: opp, control: 3093, dir: process.env.OLD_DIR })
+      const b2 = startBot({ name: opp, control: Number(process.env.CONTROL ?? 3091) + 2, dir: process.env.OLD_DIR })
       extra.push(() => b2.kill())
       await b2.waitConnected()
       await sleep(1000)
