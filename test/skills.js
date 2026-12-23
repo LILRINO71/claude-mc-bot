@@ -421,6 +421,8 @@ try {
       })()
       const s = await run('sleep', { maxMs: 8000 }, 60000)
       await poll
+      // or: one player asleep ends the night, nothing else does
+      if (Number((await cmd('time query daytime')).match(/(\d+)/)[1]) < 1000) sleptOnServer = true
       out.sleep = { ok: s.ok && sleptOnServer, result: s.result ?? s.error, bedBack: ((await serverInv()).white_bed ?? 0) > 0 }
       // 2) no bed: shelter for 40 s of night
       await cmd('time set 13500') // sleeping alone on the server ends the night

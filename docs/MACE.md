@@ -55,7 +55,7 @@ Each fact carries a label:
 | The server builds the fall from the y deltas of our movement packets (`fallDistance -= dy` when dy < 0) and resets it on any packet that says `onGround` or puts us in water. A hit therefore has to reach the server before the landing packet. | VERIFIED (code `Entity.checkFallDamage`) |
 | Gliding: a level glide holds the fall at 1.0, a rocket climb resets it to 0, and a steep dive (sinking faster than 0.5 blocks/tick) adds every block. | MEASURED (server `fall_distance` sampled during flights), consistent with `Entity.checkFallDistanceAccumulation` |
 | A second `start_fall_flying` packet while gliding makes the server stop the glide (`tryToStartFallFlying` fails, so `stopFallFlying`). | VERIFIED (code), MEASURED |
-| A wind charge thrown straight down from the ground lifts us about 6.07 blocks, which gives a smash from about 5.4–5.9 blocks. It has a 10-tick cooldown. | MEASURED, WIKI (cooldown) |
+| A wind charge thrown straight down from the ground lifts us about 6.07 blocks, which gives a smash from about 5.4-5.9 blocks. It has a 10-tick cooldown. | MEASURED, WIKI (cooldown) |
 | The wiki's notes "Descending with an elytra counts as blocks fallen" and "elytra must be unequipped" are half right for 1.21.11. A dive counts only when it is steep (see above), and the glide only has to *stop*; the elytra can stay on. | MEASURED |
 
 ### Wind charge launches
@@ -65,12 +65,12 @@ the charge is thrown.
 
 | Launch | Air time (ticks) | Height gained | Distance |
 |---|---|---|---|
-| Standing, straight down | 21–22 | 6.05 | 0 |
-| Sprinting, straight down | 19–21 | not recorded | 4.4–6.1 |
-| Standing jump, 0.5 behind | 22–25 | not recorded | 1.5–2.0 |
-| Sprint-jump, 1.0 behind | 16–20 | not recorded | 8.2–10.8 |
+| Standing, straight down | 21-22 | 6.05 | 0 |
+| Sprinting, straight down | 19-21 | not recorded | 4.4-6.1 |
+| Standing jump, 0.5 behind | 22-25 | not recorded | 1.5-2.0 |
+| Sprint-jump, 1.0 behind | 16-20 | not recorded | 8.2-10.8 |
 | Sprint-jump, 0.5 behind (used for the leap) | 24 | 7.9 | 12.0 |
-| Sprint-jump, straight down | 26–29 | 10.2–11.6 | 7.3–11.5 |
+| Sprint-jump, straight down | 26-29 | 10.2-11.6 | 7.3-11.5 |
 
 ### Mineflayer and elytra
 

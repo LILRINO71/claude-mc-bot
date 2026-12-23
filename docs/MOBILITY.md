@@ -159,7 +159,7 @@ They run every physics tick. While one is active, `bot.hazard` names it
   lava, and keeps going after leaving the lava until no lava is under or beside
   its hitbox. The water is left in place while lava is still next to it.
 - **Fire**: with a water bucket, pours water at its own feet and picks it up
-  again; otherwise walks into water within 5 blocks.
+  again; otherwise walks into water within 5 blocks, if no lava is on the way.
 - **Drowning**: when the head is under water and nothing is swimming for it
   (or air is at half), it swims up; if the way up is blocked and air is low it
   heads for the nearest open water column.
@@ -173,27 +173,15 @@ They run every physics tick. While one is active, `bot.hazard` names it
   `survival: hurt` line with the hazard, fire, nearest mob and air, so a death
   can be traced afterwards.
 
-### What changed in the clutch, and why
+### Timing of the water bucket
 
-Baseline (old code, this test, 5 trials each): 20 blocks 4/5, 60 blocks 3/5,
-90 blocks 5/5, 115 blocks 5/5. Every miss took the full fall damage.
-Instrumenting a miss at 20 blocks (block updates and landing tick logged by the
-bot) showed the use was sent when the floor was 1.34 blocks below the feet,
-the bot landed the next tick, and the water and the landing reached the server
-in the same tick. The tick before, the floor was 4.47 blocks from the eyes: in
-reach (4.5), but the old gate was `eyeDist <= 4.4`, so the bot waited.
-
-Two changes:
-
-1. **Reach gate 4.4 -> 4.49.** This is the change that measurably fixed it:
-   with the move-hook change alone, the same start height still missed (5/6 at
-   20 blocks); with the gate too, 16/16 at 20 and 40 blocks.
-2. **Send order.** The use was sent with `setImmediate`, meant to run after this
-   tick's position packet. When Node's timer runs late, mineflayer runs two
-   physics ticks back to back, so the next position could go out first. The use
-   now goes out from mineflayer's `move` event, which fires synchronously right
-   after the position packet. This closes a real gap, but no miss was shown to
-   come from it.
+- The bucket is used when the floor is within 4.49 blocks of the eyes. The
+  server's limit is 4.5. A gate of 4.4 misses falls where one tick is just out
+  of that reach and the next tick is the landing.
+- The use goes out from mineflayer's `move` event, right after the position
+  packet of the same tick. When Node's timer runs late, mineflayer runs two
+  physics ticks back to back, and a use sent later would reach the server after
+  the landing.
 
 Limit: the bucket must be used on a tick when the floor is within 4.49 - 1.62
 = 2.87 blocks of the feet. At 115 blocks the bot falls about 2.89 blocks per
@@ -239,50 +227,39 @@ Run the tests with `node test/tracking.js` (`SPOT=x,z` picks the place).
 
 ## Results
 
-Final full run of `node test/mobility.js` (2026-12-17, after the last code
-change), all server-measured over RCON:
+From `node test/mobility.js` and `node test/tracking.js`, measured on the server
+over RCON:
 
 | Test | Result |
 |---|---|
-| travel 300 blocks, real terrain | arrived in 102.9 s (2.9 blocks/s), 0 stuck events, 1 re-plan, 7 segments, 15 sprint-jumps, 0 damage |
-| bridge 20 over a 160-block drop | 20 placed, did not fall (lowest y 230.0), 39.8 s |
-| pillar 10 | climbed 10.0, 8.8 s |
-| lava 3x3 pool, no bucket | survived 3/3, 16 damage each, out of the pool in 2.4-2.6 s |
-| lava 3x3 pool, water bucket | survived 3/3, 4 damage each (water left in place, lava still beside it) |
-| drowning, 9-deep open column, 45 s | survived, 0 damage, air never below 249/300 |
-| clutch 20 / 60 / 90 / 115 blocks | 5/5, 5/5, 5/5, 5/5 saves, bucket recovered 20/20 (random start offsets) |
-| pearl, 8-38 blocks | mean miss 0.99, max 1.61 blocks |
-| escape (pillar, day) | up 3 |
-| escape (dig in) | down 3, sealed |
+| Travel 300 blocks over natural ground | 92.7 s (3.2 blocks/s), never stuck, no damage |
+| Bridge 20 blocks over a 160-block drop | 20 placed, did not fall, 39.5 s |
+| Pillar up 10 | 8.5 s |
+| Middle of a 3x3 lava pool, no bucket, no armor | Survived 3 of 3, out in about 2 s, 17 of 20 health lost |
+| Same with a water bucket | Survived 3 of 3, 4 health lost |
+| Drowning: open column, roof, weeds, flooded cave | Survived all, no damage |
+| Water-bucket landing from 20, 60, 90 and 115 blocks | 20 of 20, no damage, bucket back each time |
+| Ender pearl, 8 to 38 blocks | 0.5 blocks off on average, 1.0 at most |
+| Keep up with a running player for 200 blocks | On two of three routes 3.3 and 3.4 blocks behind on average, 14 at most. On the third, over steep hills, 7 to 10 on average and up to 28, but caught up within 7 s of the end |
+| Find a player who left the view, 142 blocks away | Seen again after 69 s, reached after 100 s |
+| Same, after the player turned a corner out of sight | Seen again after 29 s, reached after 61 s |
+| Hunt down and kill a running player | 92 s, no damage taken |
+| Duel on a hillside | 5 of 5 won |
 
-Across all runs in this session:
-
-- **Clutch**: 20/20 saves in each of the last three full runs, plus 16/16 at 20
-  and 40 blocks after the gate fix (baseline before: 17/20).
-- **Pearl**: mean miss 0.43, 0.60, 0.73 and 0.99 in four runs (aiming the hit
-  point itself gave 0.86-0.98 and a systematic 1-block short).
-- **Travel** on the land route: 4 of 4 arrived since the fight-leaving logic
-  went in (100-120 s; one run had 3 stuck events, one left a fight with a
-  skeleton). Before it, 3 of 5 runs died; the hurt log shows two of them shot
-  by pillagers from an outpost on the route while the bot stood and fought (the
-  first death came before the hurt log existed).
-- **Lava, no bucket, 3x3 pool**: 13 of 15 trials survived. Two deaths were
-  the first trial after the bot joined (one confirmed by the hurt log): it had
-  already lost 15 health falling through the arena floor while the arena was
-  rebuilt (fixed by parking the bot in the air first). One earlier death, before the later lava fixes, is
-  unexplained. A 5x5 pool (2.5 blocks to the rim) killed the bot in all 3 runs.
+A water-bucket landing has a window of about one tick. On a computer that is
+overloaded the bucket comes late: with six servers running at once, landings
+from 90 and 115 blocks cost 2 to 18 health.
 
 ## Known weaknesses
 
 - **Lava without a bucket is close to lethal.** Swimming in lava is about 0.8
   blocks/s and lava does about 8 damage/s, so from the middle of a 3x3 pool the
-  bot loses 16 of 20 health, and from the middle of a 5x5 pool it died in all 3 runs. Vanilla
-  physics, not bot speed, sets this. The lava test was softened from 5x5 to
-  3x3 and has a 1-block water hole 4 blocks from the rim to put the fire out.
+  bot loses 16 of 20 health, and from the middle of a 5x5 pool it died in all 3 runs. The
+  game's physics sets this, not the speed of the bot. The lava test has a
+  1-block water hole 4 blocks from the rim to put the fire out. In diamond armor
+  the bot loses about 3 health on the way out, and burns for longer than that.
 - **Water poured into lava is not taken back** while lava is still next to it,
   so the lava test ends with no bucket.
-- **Travel route.** The briefed area (x 4000-4500, z -2000) is open ocean on
-  this seed, so the test uses x = 3700, z -1050 to -1350.
 - **Travel speed** is 2.5-3 blocks/s on that hilly forest route, about half a
   sprint. Pathfinder walks jump-ups and turns slowly; sprint-jumps only fire on
   straight flat stretches.

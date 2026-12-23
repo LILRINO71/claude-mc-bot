@@ -750,10 +750,10 @@ export async function placeNear(S, itemName, { avoid = [] } = {}) {
       if (!findItem(bot, itemName)) break
     }
   }
-  // No free spot (narrow tunnel): dig a niche into a side wall at foot level
-  // and place it there.
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
-    const p = me.offset(dx, 0, dz)
+  // No free spot (narrow tunnel): dig a niche into a side wall, at foot level
+  // first, and place it there.
+  for (const [dx, dz, dy = 0] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+    const p = me.offset(dx, dy, dz)
     const b = bot.blockAt(p)
     if (!b || avoid.some((a) => a.equals(p)) || S.placed.some((a) => a.equals(p)) || !solid(bot.blockAt(p.offset(0, -1, 0)))) continue
     if (!solid(b) || b.name.endsWith('_ore') || liquidNear(bot, p, ['lava', 'water']) || occupiedByMe(bot, p)) continue
@@ -963,7 +963,12 @@ export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, pe
       if (cobbleCount(bot) < 8 && furnaces.length) break
       await ensureItem(S, 'furnace', 1) // throws "need cobblestone" when short
     }
-    const f = await placeNear(S, 'furnace', { avoid: furnaces.map((x) => x.position) })
+    let f = null
+    try { f = await placeNear(S, 'furnace', { avoid: furnaces.map((x) => x.position) }) } catch (err) {
+      if (err instanceof Abort || !furnaces.length) throw err
+      S.log('survival', `room for ${furnaces.length} furnaces only`)
+      break
+    }
     S.placed.push(f.position)
     furnaces.push(f)
   }

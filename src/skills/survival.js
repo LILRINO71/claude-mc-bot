@@ -259,7 +259,7 @@ export async function install(bot, log) {
         if (item === 'cobblestone') { await ensurePickTier(0); return mine(S, 'stone', short) }
         if (item === 'food') {
           await harvestCrops(S)
-          if (have() < n && !(await hunt(S, undefined, 48))) await explore(S, 32)
+          if (have() < n && !(await hunt(S, undefined, 48))) await explore(S, 64)
           return
         }
         if (item === 'iron_ingot' || item === 'gold_ingot') return ingots(item, short)
@@ -268,7 +268,7 @@ export async function install(bot, log) {
         const input = SMELTS[item]?.[0]
         if (input) {
           if (count(bot, input) < short) {
-            if (['beef', 'porkchop', 'mutton', 'chicken', 'rabbit'].includes(input)) { if (!(await hunt(S, undefined, 48))) await explore(S, 32); if (!count(bot, input)) return }
+            if (['beef', 'porkchop', 'mutton', 'chicken', 'rabbit'].includes(input)) { if (!(await hunt(S, undefined, 48))) await explore(S, 64); if (!count(bot, input)) return }
             else await grind(input, short)
           }
           const k = Math.min(short, count(bot, input))

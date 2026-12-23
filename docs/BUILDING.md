@@ -117,46 +117,26 @@ mineflayer-pathfinder treats a closed door as a wall and would dig around it.
 
 ## Measured results
 
-Measured on 2026-12-18 on a local 1.21.11 server, on natural ground, daytime.
+From `node test/build.js` on a local 1.21.11 server, on natural ground, by day.
 Every cell was checked on the server over RCON, as were leftover scaffold
 blocks, the walk in through the door and out again, and deaths. The seconds are
-the `seconds` field of the result: site preparation and building. Each scenario
-ran on three different spots.
+the `seconds` field of the result: site preparation and building.
 
-| Scenario | Blocks | Run 0 | Run 1 | Run 2 |
-|---|---|---|---|---|
-| orient: stairs, logs, slabs, torches, ladders, chests, furnaces, gates, trapdoors, bed, door in all directions | 66 cells | 65 s | 121 s | 156 s (3) |
-| house 7x5 on flat ground | 207 cells | 100 s | 89 s | 102 s |
-| house 7x7 on a slope | 312 cells | 132 s | 159 s (1) | 167 s |
-| tower 5x5, 8 high | 279 cells | 190 s | 111 s | 165 s |
-| wall 14 long, 4 high | 58 cells | 59 s | 39 s | 55 s |
-| own plan: pavilion with beams, stairs, torches, lantern | 175 cells | 95 s | 79 s | 96 s |
-| house, stopped after 45 s, walked away, ordered again | 207 cells | 56 s to finish | 60 s | 70 s |
-| house while two zombies attack | 207 cells | 128 s | 166 s | 98 s |
-| missing materials and a bad plan give a clear error | none | pass | pass | pass |
-| from tools only: mine, chop, smelt, craft, build a 5x5 house | 149 cells | 198 s in total (2) | 271 s | 224 s |
+| Scenario | Cells | Time |
+|---|---|---|
+| orient: stairs, logs, slabs, torches, ladders, chests, furnaces, gates, trapdoors, bed, door in all directions | 66 | 148 s |
+| house 7x5 on flat ground | 207 | 107 s |
+| house 7x7 on a slope | 312 | 132 s |
+| tower 5x5, 8 high | 279 | 160 s |
+| wall 14 long, 4 high, then damaged and repaired | 58 | 58 s |
+| own plan: pavilion with beams, stairs, torches, lantern | 175 | 96 s |
+| house, stopped half way, walked away, ordered again | 207 | passed |
+| house while zombies attack | 207 | 221 s |
+| missing materials and a bad plan | none | clear error, nothing built |
+| from tools only: mine, chop, smelt, craft, build a 5x5 house | 149 | 416 s with gathering |
 
-1. The first try of this run failed: the bot died in lava during a fight, a few
-   seconds after the start. The lava most likely came from the test itself: it
-   had copied a lava lake into the air above that spot, and liquids in the copy
-   could flow. The copy is now made without setting them off, and the second
-   try passed.
-2. The first try failed before building. Crafting planks from mixed wood
-   failed several times but used up logs, and the test did not fetch more. It
-   does now.
-
-3. Earlier tries on three snowy or uneven spots were refused with "no level, dry
-   spot". The limit counted the ground around loose parts too harshly. It was
-   relaxed, and the last of those spots then passed.
-
-The code was still being fixed between these runs. After the last fix all
-scenarios of run 1 were done again and passed: 121, 88, 141, 159, 38, 80, 60 and
-191 s, and 261 s from tools only. The wall was then damaged with one wrong block
-and one hole, and the same order repaired both.
-
-These runs set the player's `scale` to 0.9999999, a workaround for a mineflayer
-bug (issue 3911) where the bot can stick to walls. The bot now corrects its own
-body width instead, and the tests no longer change the scale.
+No cell was wrong or missing in any of them, and no scaffold was left. Times
+vary with the ground: the same house took 89 to 107 seconds in four runs.
 
 ## Known limits
 

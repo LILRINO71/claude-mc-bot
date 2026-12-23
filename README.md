@@ -51,15 +51,20 @@ claude mcp add minecraft-bot -- node src/mcp.js
 
 | Area | Actions | Details |
 |---|---|---|
+| Empty bag to netherite armor | `progress` with `goal: "netherite_armor"` | [docs/SURVIVAL.md](docs/SURVIVAL.md) |
+| Gathering | `mine_for`, `gather_ores`, `grind`, `tunnel`, `smelt`, `craft`, `get_tools`, `get_armor`, `fill_bucket` | [docs/SURVIVAL.md](docs/SURVIVAL.md) |
+| Nether | `get_obsidian`, `nether_portal`, `loot_bastion`, `smith` | [docs/SURVIVAL.md](docs/SURVIVAL.md) |
 | Fighting | `fight`, `duel`, `fight_group`, `defend`, `set_combat` | [docs/COMBAT.md](docs/COMBAT.md) |
 | Mace and elytra | `mace_attack`, `elytra_strike`, `set_mace` | [docs/MACE.md](docs/MACE.md) |
-| Movement | `travel`, `goto`, `follow`, `bridge`, `pillar`, `escape`, `pearl` | [docs/MOBILITY.md](docs/MOBILITY.md) |
-| Survival | `progress`, `get_tools`, `get_armor`, `mine_for`, `grind`, `smelt`, `craft`, `sleep`, `shelter`, `go_back` | `src/skills/survival.js` |
+| Movement and finding players | `travel`, `goto`, `follow`, `track`, `bridge`, `pillar`, `escape`, `pearl` | [docs/MOBILITY.md](docs/MOBILITY.md) |
+| Building | `build`, `build_plan`, `build_materials`, `walk` | [docs/BUILDING.md](docs/BUILDING.md) |
+| Getting through the night | `sleep`, `shelter`, `go_back` | `src/skills/survival.js` |
 
 `mc_actions` lists every action with its arguments.
 
-`mine_for` finds ores through stone within 32 blocks, because the server sends
-the bot those blocks. Pass `range: 5` to make it tunnel without that.
+The bot knows where ores, lava and chests are before it sees them, because the
+server sends every block in range. A human player does not have that. `mine_for`
+with `range: 5` mines without it.
 
 ## Measured results
 
@@ -67,41 +72,45 @@ Read from the test server, not from the bot's own counters.
 
 | Test | Result |
 |---|---|
-| Zombies, skeletons, creepers, spiders, one type at a time (iron gear) | No health lost |
-| Pack of 4 mixed mobs | All killed, 3 to 11 health lost out of 20 |
-| Duels against the mineflayer-pvp bot | 10 wins of 10 |
+| Empty bag on a new world to worn netherite armor | @WHOLE@ |
+| Zombies, skeletons, creepers, spiders, one at a time (sword, shield, no armor) | All killed, 4 health lost over 9 fights |
+| Pack of 4 mixed mobs | All killed in 3 of 3 runs, 6 to 10 health lost out of 20 |
+| Sword duels against the mineflayer-pvp bot | 6 wins of 6, no health lost |
+| The same bot with an axe | 9 wins of 10 |
+| Bow at three still targets, 14 to 28 blocks | 9 hits of 9 |
 | Mace and elytra strikes on moving players | 79 hits of 80, 62 on the first try |
 | Water-bucket landings, falls of 5 to 115 blocks | 98 of 100 saved |
 | 300 blocks over natural ground | About 100 seconds |
-| Iron tools and armor from nothing, 4 new places | 2 of 4 finished (10.0 and 12.4 minutes, one with a death) |
-| 32 iron ingots from stone tools | 16.7 minutes (1 run) |
-| 10 diamonds from iron gear | 11.7 minutes (1 run), finding ore through stone |
-| 3 diamonds without finding ore through stone | 4.6 minutes (1 run, started deep underground) |
+| House of 207 blocks on flat ground | 89 to 102 seconds, no wrong block |
 
 ## Known limits
 
 - It attacks players only when told to (`fight`, `duel`).
+- An opponent with an axe is the hardest one, because the axe disables the
+  shield for 5 seconds.
 - A mace smash does nothing to a raised shield unless the axe stuns it first.
   The bot picks the stun by itself.
-- The mace has not been tested against anyone who dodges or fights back, or
-  around walls and trees.
-- Getting iron gear from nothing can fail at night: with no blocks to build a
-  shelter, the bot gives up.
+- The bow is measured only on targets that stand still.
+- How long netherite armor takes depends on the world: on the walk to the first
+  trees, and on the distance to a bastion in the Nether.
 - Starting in or beside open water is slow.
-- `escape` failed once in 10 runs for a reason we have not found.
-- It can fall behind a player who walks over rough ground. It catches up when
-  they stop.
-- Not tested: the Nether, ancient debris, farming, building houses.
+- It can lose a player who runs over steep hills or near the sea.
+- Not tested: farming, trading, the End, and any server with real network delay.
 
 ## Tests
 
 Each needs a local server on port 25570 with RCON on 25575 (see `test/lib.js`).
 They teleport the bot, change the time and build arenas, so never point them at
-a world you care about.
+a world you care about. Run one test program per server at a time: they share the
+server console. `MC_PORT` and `CONTROL` pick another server and control port.
 
 ```
 node test/combat.js
 node test/mace.js
 node test/mobility.js
+node test/tracking.js
+node test/build.js
 node test/skills.js
+node test/nether.js
+node test/resync.js
 ```

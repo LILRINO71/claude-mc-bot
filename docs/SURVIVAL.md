@@ -1,0 +1,113 @@
+# Survival: from an empty bag to netherite armor
+
+`progress {goal: "netherite_armor"}` takes a new player on a new world to a
+full set of worn netherite armor in one task. Claude is not asked anything on
+the way: the whole chain is plain JavaScript in
+`src/lib/survival/netherite.js`.
+
+RESULTS_PLACEHOLDER
+
+## The stages
+
+Each stage looks at what is in the bag first, so a stage that fails, or a bot
+that starts with part of the kit, goes on from where it is.
+
+| Stage | What it leaves the bot with |
+|---|---|
+| Wood | About 14 logs, a wooden pickaxe and sword |
+| Food | Eight pieces of meat, hunted by day before going under ground |
+| Stone tools | Two pickaxes, sword, axe, shovel, and stone for furnaces, all from the tunnel down |
+| Iron | Two pickaxes, sword, full armor, shield, bucket, flint and steel, smithing table, and the meat cooked |
+| Diamonds and gold | Diamond pickaxe after the first 3 diamonds, then the armor, two spare pickaxes, 21 diamonds for the template copies, 16 gold ingots and a gold helmet |
+| Obsidian | 10 blocks, made from a lava pool with the water bucket. The bot picks pools with firm ground under them and stands two blocks away from open lava |
+| Portal | Built and lit in closed rock |
+| Ancient debris | 16, dug out by tunnel |
+| Template | Taken from a bastion chest |
+| Netherite | 16 scrap, 4 ingots, 3 template copies, 4 upgrades |
+
+The template is the only part that depends on luck: the game puts one in every
+treasure-room chest of a bastion and in about one in ten of the other bastion
+chests.
+
+## Tunnels
+
+`src/lib/survival/tunnel.js` plans a tunnel one block wide and two high, and
+digs it without stopping: the next block is dug while the bot still walks up to
+it. The plan is an A* search over the loaded chunks, with every cost in game
+ticks, so it weighs walking through a cave against digging past it.
+
+Two rules hold for every plan:
+
+- It never opens a block that touches lava or water.
+- It never digs straight down unless the landing is known to be solid ground.
+
+Now and then the server refuses a dig that the bot counted as done. The bot then
+sinks into a block that is still there, and the server puts it back.
+`src/reflex/resync.js` notices this and asks the server for the real blocks.
+`node test/resync.js` causes the fault on purpose: without the fix the bot never
+gets free, with it in half a second.
+
+In the Nether it also stays in closed rock. Open rooms cost extra in the plan,
+and when digging does open a hole into a room, the bot closes it with a block.
+Mobs then neither see it nor get in.
+
+## Staying alive
+
+- Iron armor comes before the deep levels, and every better piece is worn as
+  soon as it is made.
+- At 10 health or less the bot walls itself in and eats. With nothing to eat it
+  goes hunting first, by day only.
+- In the overworld a tunnel through rock counts as slightly cheaper than a walk
+  through a cave, so the bot meets fewer mobs.
+- The bag keeps only what the trip needs. A full bag drops the next crafted item
+  on the floor, so the bot throws the rest away first.
+
+- Under ground it keeps ten blocks away from sculk sensors and shriekers, which
+  would call the warden.
+- When a dig is refused, it asks the server for the real block and digs again.
+
+## Bastions
+
+- The bot wears one piece of gold, so piglins leave it alone.
+- It opens a chest from its own tunnel, from below when there is room. Piglins
+  get angry at a player they see opening a chest.
+- It never digs chests, gold blocks or gilded blackstone, which piglins guard.
+- With no bastion in sight, it tunnels at about Y 14 from the middle of one
+  structure region to the middle of the next. The game places one bastion or
+  fortress in each region of 27 by 27 chunks.
+
+## What the bot can see
+
+The server sends every block in range, and the bot reads them. It knows where
+an ore, a lava lake or a bastion chest is before anything is dug. A player does
+not. A time from this chain is therefore not a fair comparison with a human
+speedrun.
+
+`mine_for` with `range: 5` mines without that knowledge. The netherite chain
+has no such mode.
+
+## Single steps
+
+| Action | What it does |
+|---|---|
+| `tunnel` | Digs to a level (`y`) or a place (`x`, `z`) |
+| `gather_ores` | Mines several ores in one trip, always the quickest to reach |
+| `fill_bucket` | Finds water and fills a bucket |
+| `get_obsidian` | Turns a lava pool into obsidian and mines it |
+| `nether_portal` | Builds a portal, lights it and goes through |
+| `loot_bastion` | Opens the chests of the bastions in range |
+| `smith` | Upgrades one diamond item to netherite |
+
+## Tests
+
+`test/nether.js` runs every step on its own, and the chain as a whole. The
+server confirms each result over RCON: worn items, bag, position and deaths.
+
+```
+ONLY=whole MC_PORT=25581 node test/nether.js
+```
+
+`whole` gives the bot nothing and sets nothing. It ends with the armor worn, a
+death, or a two-hour limit. The other scenarios (`tunnel`, `diamonds`,
+`water`, `obsidian`, `portal`, `debris`, `bastion`, `smith`, `finish`,
+`part_iron`, `part_deep`, `part_nether`) teleport the bot and hand it items.
