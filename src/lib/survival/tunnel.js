@@ -131,6 +131,8 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /net
   const bot = S.bot
   const { kind, falls } = classes(bot)
   const at = reader(bot)
+  // In the overworld a cave is only a little worse than closed rock.
+  const [inRoom, byRoom] = hide ? [150, 40] : [15, 4]
   const ticks = digTicks(bot)
   // Cost to make a cell free, Infinity when it must stay closed.
   const memo = new Map()
@@ -142,7 +144,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /net
     const k = kind[s]
     if (k === AIR) {
       const b = at(x, y - 1, z)
-      return (b >= 0 && kind[b] === LAVA ? 60 : 0) + (hide && !ours.has(key(x, y, z)) ? 150 : 0)
+      return (b >= 0 && kind[b] === LAVA ? 60 : 0) + (!ours.has(key(x, y, z)) ? inRoom : 0)
     }
     if (k !== DIG) return Infinity
     if (S.keep?.(new Vec3(x, y, z))) return Infinity
@@ -152,7 +154,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /net
       if (n < 0) return Infinity
       const nk = kind[n]
       if (nk === LAVA || nk === WATER) return Infinity
-      if (hide && room(x + dx, y + dy, z + dz, n)) c += 40
+      if (room(x + dx, y + dy, z + dz, n)) c += byRoom
     }
     for (let i = 1; i < 12; i++) { const u = at(x, y + i, z); if (u < 0 || !falls[u]) break; c += ticks(u) + 8 }
     return c

@@ -110,7 +110,14 @@ async function getFlint(S) {
   if (!has(bot, 'flint')) throw new Error('no flint')
 }
 
+const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|bow$|^arrow$|potion|totem|_pickaxe$/
+
 export async function netheriteArmour(S, h) {
+  S.bot.bagKeeps = KEEPS
+  try { return await chain(S, h) } finally { S.bot.bagKeeps = null }
+}
+
+async function chain(S, h) {
   const { bot, log } = S
   const t0 = Date.now()
   const marks = {}
@@ -126,9 +133,10 @@ export async function netheriteArmour(S, h) {
   // One pickaxe does not last through the diamonds and the whole Nether.
   const wear = () => bot.inventory.items().filter((i) => /^(diamond|netherite)_pickaxe$/.test(i.name)).reduce((n, i) => n + i.maxDurability - (i.durabilityUsed ?? 0), 0)
   const copies = () => Math.max(0, todo().length - Math.max(1, templates())) // one has to be found
-  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (wear() > 1000 ? 0 : 3) + copies() * 7
+  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (wear() > 2000 ? 0 : 3) + copies() * 7
   const gold = () => Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
+  await h.wearArmor()
   if (!inNether(bot)) {
     // ---------- on the surface ----------
     // Water is easiest to see from up here; the bucket comes later.
@@ -145,8 +153,9 @@ export async function netheriteArmour(S, h) {
       }, 5)
       mark('stone_tools')
     }
-    // by night only when there is nothing at all: the surface is no place to be
-    if (foodCount(bot) < (isNight(bot) || !exposed(bot) ? 1 : 8)) {
+    // From the mine or by night only when starving: the surface is no place to be.
+    const starving = bot.food <= (isNight(bot) ? 4 : 9) && !foodCount(bot)
+    if (starving || foodCount(bot) < 8 && exposed(bot) && !isNight(bot)) {
       // the trip under ground is long, and nobody heals on an empty stomach
       const end = Date.now() + 150000
       while (foodCount(bot) < 8 && Date.now() < end) {
@@ -172,8 +181,14 @@ export async function netheriteArmour(S, h) {
         for (const k of missing()) await ensureItem(S, k, 1)
         if (count(bot, 'iron_pickaxe') < 2 && !hasPick(3)) await ensureItem(S, 'iron_pickaxe', 2)
         await ensureItem(S, 'smithing_table', 1)
-        await pickUpPlaced(S, 'crafting_table')
         await h.wearArmor()
+        // Cooked meat fills twice as much, and the coal is there.
+        for (const raw of ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit']) {
+          if (count(bot, raw) < 2 || count(bot, 'coal') < count(bot, raw)) continue
+          try { await smelt(S, raw, count(bot, raw), { ...FAST, per: 2 }) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
+        }
+        await pickUpPlaced(S, 'furnace')
+        await pickUpPlaced(S, 'crafting_table')
       }, 5)
       mark('iron')
     }
@@ -202,8 +217,8 @@ export async function netheriteArmour(S, h) {
       const g = Math.max(0, gold() - count(bot, 'gold_ingot'))
       await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 10 }, { maxMs: 25 * 60000 })
       if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), FAST); await pickUpPlaced(S, 'furnace') }
-      for (const k of pieces()) await ensureItem(S, `diamond_${k}`, 1)
-      if (wear() <= 1000) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
+      for (const k of pieces()) { await ensureItem(S, `diamond_${k}`, 1); await h.wearArmor() }
+      if (wear() <= 2000) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
       if (!count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
       await pickUpPlaced(S, 'crafting_table')
       await h.wearArmor()

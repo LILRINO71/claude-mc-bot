@@ -90,6 +90,13 @@ export async function dropJunk(bot, minFree = 5) {
     }
     if (bot.inventory.emptySlotCount() >= minFree + 3) return
   }
+  // A long trip with a fixed shopping list keeps what is on it, nothing else.
+  if (!bot.bagKeeps) return
+  for (const it of bot.inventory.items()) {
+    if (bot.inventory.emptySlotCount() >= minFree + 3) return
+    if (bot.bagKeeps.test(it.name) || bot.registry.foodsByName[it.name]) continue
+    try { await bot.tossStack(it) } catch {}
+  }
 }
 
 // ---------- movement ----------
@@ -750,7 +757,8 @@ async function resync(bot) { await Promise.race([bot._syncWindow(bot.inventory),
 async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
-  await dropJunk(bot, 3) // with a full bag the result falls on the floor
+  await dropJunk(bot, 3)
+  if (!bot.inventory.emptySlotCount()) throw new Error('the bag is full') // the result would fall on the floor
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)
   bot.handBusy = true
   try {
