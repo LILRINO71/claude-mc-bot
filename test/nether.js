@@ -174,6 +174,61 @@ try {
     return { pass: rows.every((r) => r.out !== null && r.out < 4000 && r.hp > 0), rows }
   })
 
+  // A closed pocket: three deep lava, one block of air above it, rock around.
+  // Without a water bucket the only way out is through the wall.
+  await scenario('lava_pocket', async () => {
+    const rows = []
+    for (const water of [false, false, false, true, true]) {
+      await fresh()
+      await give(['diamond_pickaxe', 'cobbled_deepslate 32', 'cooked_beef 8', ...(water ? ['water_bucket'] : [])])
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      const y = -40
+      for (const c of [`fill ${X - 6} ${y - 5} ${Z - 6} ${X + 8} ${y + 7} ${Z + 6} deepslate`, `fill ${X - 1} ${y - 3} ${Z} ${X + 3} ${y - 1} ${Z + 1} lava`, `fill ${X} ${y} ${Z} ${X + 1} ${y} ${Z} air`, `tp ${NAME} ${X + 0.5} ${y - 1} ${Z + 0.5}`]) await cmd(`execute in overworld run ${c}`)
+      const t0 = Date.now()
+      let out = null
+      while (Date.now() - t0 < 15000 && out === null) { await sleep(150); const s = await bot.state(); if (!s.health) break; if ((await pos())?.[1] >= y - 0.05) out = Date.now() - t0 }
+      let low = 20
+      for (let k = 0; k < 40; k++) { await sleep(400); low = Math.min(low, (await bot.state()).health) }
+      rows.push({ water, out, low, y: (await pos())?.[1] })
+    }
+    return { pass: rows.every((r) => r.out !== null && r.low > 4), rows }
+  })
+
+  // A lava lake under gravel, copied from a world where the bot fell in and
+  // died. Rows go south, columns east, levels from the bottom up.
+  const LAKE = [
+    '############### ############### #LLLLLLLLLL#### LLLLLLgOLL##### LLLLLLO#O###### #LLLLL######### ############### ###############',
+    '##########LLL## ##########LL### #########LLL### ########LLLL### ###LLLLLLLL#### LLLLLLLLLLL#### LLLLLLLLLL##### ##LLLLLL#######',
+    '##########LLLL# ##########LLL## #########LLLL## #########LLLL## ########LLLL### ######LLLLLL### ##LLLLLLLLL#### ##LLLLLLLgg#### ####ggggggg#### ######gggg#####',
+    '##########LLLL# #########LLLL## #########LLLL## #########LLLL## ########LLLL### #######LLLLL### ##ggggLLLLL#### ##gggggLggg#### ##ggggggggg#### ###ggggggg#####',
+    '##..######LLL## #########LLLL## #########LLLLLL #########LLLLLL ########LLL#LLL ##gggg..L###### #gggggg.gg##### #ggggggggg##### ##.gggggg###### ##.############',
+    '.#######..##... ##.#######..... ##.####.####### ##.####.####### ##.####.####### ##.ggg##....### #g......######t ##.gggggg####tt ##.ggg#######tt ##.#########ttt',
+  ].map((l) => l.split(' '))
+  await scenario('gravel_lake', async () => {
+    const rows = []
+    const kinds = { '#': 'deepslate', t: 'tuff', L: 'lava', g: 'gravel', '.': 'air', O: 'obsidian' }
+    const y = -59
+    for (const water of [false, true, false, true]) {
+      await fresh()
+      await cmd('tick freeze')
+      const at = (c) => cmd(`execute in overworld run ${c}`)
+      await at(`fill ${X - 10} ${y - 2} ${Z - 9} ${X + 9} ${y + 10} ${Z + 9} deepslate`)
+      for (const [h, level] of LAKE.entries()) {
+        for (const [r, line] of level.entries()) {
+          for (const m of line.matchAll(/([^#])\1*/g)) await at(`fill ${X - 7 + m.index} ${y + h} ${Z - 5 + r} ${X - 8 + m.index + m[0].length} ${y + h} ${Z - 5 + r} ${kinds[m[1]]}`)
+        }
+      }
+      await give(['diamond_pickaxe', 'cobbled_deepslate 32', 'cooked_beef 8', ...(water ? ['water_bucket'] : [])])
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      await at(`tp ${NAME} ${X + 0.5} ${y + 3} ${Z + 1.5}`)
+      await cmd('tick unfreeze')
+      let low = 20
+      for (let k = 0; k < 75; k++) { await sleep(400); low = Math.min(low, (await bot.state()).health) }
+      rows.push({ water, low, up: Math.round((await pos())?.[1] - y) })
+    }
+    return { pass: rows.every((r) => r.low > 4), rows }
+  })
+
   // In the Nether, dropped into solid rock at (NX, NZ).
   const NETHER_KIT = ['diamond_pickaxe', 'stone_pickaxe', 'diamond_sword', 'shield', 'diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'golden_boots', 'cooked_beef 24', 'cobblestone 64', 'crafting_table']
   const [NX, NZ] = (process.env.NSPOT ?? '-531,-404').split(',').map(Number)
@@ -182,7 +237,7 @@ try {
     await cmd(`clear ${NAME}`)
     await cmd(`execute in the_nether run tp ${NAME} ${x} ${y} ${z}`)
     await sleep(4000)
-    for (const c of [`fill ${x - 1} ${y - 1} ${z - 1} ${x + 1} ${y + 3} ${z + 1} netherrack`, `fill ${x} ${y} ${z} ${x} ${y + 1} ${z} air`, `tp ${NAME} ${x}.5 ${y} ${z}.5`]) await cmd(`execute in the_nether run ${c}`)
+    for (const c of [`fill ${x - 1} ${y - 1} ${z - 1} ${x + 1} ${y + 3} ${z + 1} netherrack`, `fill ${x} ${y} ${z} ${x} ${y + 1} ${z} air`, `tp ${NAME} ${x + 0.5} ${y} ${z + 0.5}`]) await cmd(`execute in the_nether run ${c}`)
     await cmd(`gamemode survival ${NAME}`)
     await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
     await cmd(`effect give ${NAME} minecraft:saturation 1 20`)

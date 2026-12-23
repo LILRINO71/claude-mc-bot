@@ -48,6 +48,9 @@ export async function getObsidian(S, n) {
       await pour(S, here)
       await sleep(2500) // seven blocks at five ticks each
       await digObsidian(S, here, need, post, deep)
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `obsidian: ${err.message}, going on`)
     } finally { stay() }
     S.log('survival', `obsidian: ${count(bot, 'obsidian') - start} in the bag, of ${n}`)
     // The water carried the drops off, and turned the lava under the holes to
@@ -87,6 +90,7 @@ export function poolSpots(S, min, deep = false) {
 
 async function pour(S, cell) {
   const { bot } = S
+  if (!has(bot, 'water_bucket')) await fillBucket(S) // a reflex may have used it
   bot.handBusy = true
   try {
     await bot.equip(findItem(bot, 'water_bucket'), 'hand')
@@ -104,6 +108,7 @@ async function scoop(S, cell) {
   for (let i = 0; i < 4 && !has(bot, 'water_bucket'); i++) {
     await waitCombat(S)
     if (bot.entity.position.distanceTo(cell.offset(0.5, 0, 0.5)) > 2.5) await walk(S, cell)
+    if (!has(bot, 'bucket')) return
     bot.handBusy = true
     try {
       await bot.equip(findItem(bot, 'bucket'), 'hand')
@@ -149,6 +154,7 @@ export async function dip(S) {
 
 async function scoopUp(S, src) {
   const { bot } = S
+  if (has(bot, 'water_bucket') || !has(bot, 'bucket')) return // a reflex was faster
   const here = bot.entity.position
   const p = src.sort((a, b) => a.distanceTo(here) - b.distanceTo(here))[0]
   bot.handBusy = true

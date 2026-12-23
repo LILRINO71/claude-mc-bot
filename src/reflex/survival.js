@@ -40,6 +40,8 @@ const DEADLY_DROP = 23 // blocks of fall that kill an unarmoured player at full 
 const WATER = /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/
 const isWet = (b) => !!b && (WATER.test(b.name) || b.boundingBox !== 'block' && String(b.getProperties().waterlogged) === 'true')
 
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new Vec3(x, 0, z))
+
 export class SurvivalReflex {
   constructor(bot, combat, log) {
     this.bot = bot
@@ -62,6 +64,13 @@ export class SurvivalReflex {
       lavaEscapes: 0, magmaEscapes: 0, fireOut: 0, drownSaves: 0, digOuts: 0, voidStops: 0,
     }
     bot.hazard = null
+    // In lava or on magma only this reflex steers: a task that lets go of the
+    // keys in its own clean-up would keep us in there.
+    this.setKey = bot.setControlState.bind(bot)
+    const clear = bot.clearControlStates.bind(bot)
+    const ours = () => bot.hazard === 'lava' || bot.hazard === 'magma'
+    bot.setControlState = (key, on) => { if (!ours()) this.setKey(key, on) }
+    bot.clearControlStates = () => { if (!ours()) clear() }
     bot.on('physicsTick', () => {
       this.tickN++
       // Fallback: no position packet went out last tick, so send it now.
@@ -122,7 +131,7 @@ export class SurvivalReflex {
     // Fall tracking.
     const y = me.position.y
     if (this.lastY !== null && !me.onGround && !me.isInWater && y < this.lastY) this.fall += this.lastY - y
-    if (me.onGround || me.isInWater) this.fall = 0
+    if (me.onGround || me.isInWater || me.isInLava) this.fall = 0
     this.lastY = y
 
     this.clutch()
@@ -148,11 +157,11 @@ export class SurvivalReflex {
     // out of the water kept the bot floating under a roof until it drowned.
     if (on) this.controls.add(control)
     else this.controls.delete(control)
-    this.bot.setControlState(control, on)
+    this.setKey(control, on)
   }
 
   releaseControls() {
-    for (const c of this.controls) this.bot.setControlState(c, false)
+    for (const c of this.controls) this.setKey(c, false)
     this.controls.clear()
   }
 
@@ -248,13 +257,16 @@ export class SurvivalReflex {
     const w = this.water
     if (!w || this.clutchState || this.pickingUp) return
     if (this.tickN - w.tick < 6) return
-    if (this.tickN - w.tick > 200) { this.water = null; bot.handBusy = false; return }
+    if (this.tickN - w.tick > 600) { this.water = null; bot.handBusy = false; return }
     const b = bot.blockAt(w.pos)
     const bucket = this.find('bucket')
     const eye = bot.entity.position.offset(0, this.eyeHeight(), 0)
     if (!b || b.name !== 'water' || b.metadata !== 0 || !bucket) { this.water = null; bot.handBusy = false; return }
     if (eye.distanceTo(w.pos.offset(0.5, 0.5, 0.5)) > REACH - 0.3) return // walk back in reach first
-    // Leave it if lava is still next to it: the water is what keeps it out.
+    // The water keeps out lava that stands as high as we do: move on first.
+    const feet = Math.floor(bot.entity.position.y + 0.1)
+    if (bot.findBlock({ point: bot.entity.position, matching: (x) => x.name === 'lava', maxDistance: 5, useExtraInfo: (x) => x.position.y >= feet })) return
+    // Leave it if lava is still next to it.
     if (bot.findBlock({ point: w.pos, matching: (x) => x.name === 'lava', maxDistance: 2 })) { this.water = null; bot.handBusy = false; return }
     this.pickingUp = true
     bot.handBusy = true
@@ -399,6 +411,7 @@ export class SurvivalReflex {
   }
 
   lava() {
+    if (this.climbing) return 'lava'
     const bot = this.bot
     const me = bot.entity
     const feet = bot.blockAt(me.position.floored())
@@ -407,21 +420,152 @@ export class SurvivalReflex {
     // Once out, keep going until no lava is under or beside us: standing on
     // the rim with fire on us is how bots die after "escaping".
     if (!inLava && !(this.lavaSince != null && this.lavaNear(me.position))) { this.lavaSince = null; return null }
-    if (this.lavaSince == null) { this.lavaSince = this.tickN; this.stats.lavaEscapes++; this.pausePath() }
-    // Water on ourselves turns the lava we stand in into water (and the
-    // sources next to it into obsidian). Aim at the floor under the lava.
-    if (inLava && !this.water && this.find('water_bucket')) {
-      const below = this.solidBelow(4)
-      if (below && me.position.y + this.eyeHeight() - (below.position.y + 1) <= REACH - 0.05) {
-        // Keep looking down this tick: the use packet carries our rotation.
-        if (this.bucketOnto(below, 'lava')) { this.hold('forward', false); return 'lava' }
-      }
+    if (this.lavaSince == null) { this.lavaSince = this.tickN; this.stats.lavaEscapes++
+      this.pausePath()
+      if (bot.targetDigBlock) bot.stopDigging()
+      for (const c of ['forward', 'back', 'left', 'right', 'sneak']) this.setKey(c, false)
     }
     const safe = this.nearestSafe(6, true) ?? this.nearestSafe(6)
+    const open = safe && this.straightOpen(me.position, safe)
+    // Water on ourselves turns the lava we stand in into water (and the
+    // sources next to it into obsidian). Aim at the floor under the lava. Two
+    // or more deep it only wets the bottom, so there it is the last resort.
+    const below = inLava && !this.water && this.find('water_bucket') ? this.solidBelow(4) : null
+    const shallow = below && me.position.y - (below.position.y + 1) < 1
+    const splash = () => {
+      if (!below || me.position.y + this.eyeHeight() - (below.position.y + 1) > REACH - 0.05) return false
+      // Keep looking down this tick: the use packet carries our rotation.
+      if (!this.bucketOnto(below, 'lava')) return false
+      this.hold('forward', false)
+      return true
+    }
+    if (shallow && splash()) return 'lava'
+    // Walled in, or swimming against a wall: make a way out.
+    const far = safe ? Math.hypot(safe.x + 0.5 - me.position.x, safe.z + 0.5 - me.position.z) : 99
+    if (this.lavaSince === this.tickN || far < this.lavaFar - 0.15) { this.lavaFar = far; this.closerAt = this.tickN }
+    if (inLava && (!open || this.tickN - this.closerAt > 20) && this.tickN >= (this.climbAfter ?? 0)) {
+      const way = this.lavaStep()
+      if (way) { this.climbOut(way); return 'lava' }
+      if (!shallow && splash()) return 'lava'
+    }
     if (process.env.DEBUG_LAVA && this.tickN % 5 === 0) this.log('debug', `lava: pos ${me.position.x.toFixed(2)} ${me.position.y.toFixed(2)} ${me.position.z.toFixed(2)} in ${inLava} safe ${safe}`)
     if (safe) this.steerTo(safe, { jump: inLava })
     else { this.hold('jump'); this.hold('forward', false) }
     return 'lava'
+  }
+
+  // The cheapest step out of the lava: a block level with the surface, there
+  // already or placed by us, with two free or diggable blocks above it and
+  // above us, and no lava next to what we open.
+  lavaStep() {
+    const bot = this.bot
+    const me = bot.entity.position
+    const base = me.floored()
+    const at = (p) => bot.blockAt(p)
+    const lava = (p) => at(p)?.name === 'lava'
+    const block = (p) => at(p)?.boundingBox === 'block'
+    const loose = (p) => /gravel|sand$|concrete_powder/.test(at(p)?.name ?? '')
+    const canBuild = this.stones().length > 0
+    // Gravel holds only when the pile under it stands on something.
+    const holds = (p) => { while (loose(p)) p = p.offset(0, -1, 0); return block(p) && !this.isLava(at(p)) }
+    const opens = (p, from) => {
+      if (!at(p) || this.isLava(at(p))) return Infinity
+      for (const v of [...SIDES, new Vec3(0, 1, 0)]) if (!p.plus(v).equals(from) && this.isLava(at(p.plus(v)))) return Infinity
+      if (!block(p)) return 0
+      let n = at(p).diggable ? 1 : Infinity
+      for (let q = p.offset(0, 1, 0); loose(q); q = q.offset(0, 1, 0)) n += 0.5
+      return n
+    }
+    // Is there room for our whole width on the straight way to column c?
+    const swim = (c) => [0.3, -0.3].every((ox) => [0.3, -0.3].every((oz) => [0, 1].every((h) => {
+      const dx = c.x + 0.5 - me.x
+      const dz = c.z + 0.5 - me.z
+      for (let i = 0; i <= 6; i++) if (block(new Vec3(me.x + dx * i / 6 + ox, base.y + h, me.z + dz * i / 6 + oz).floored())) return false
+      return true
+    })))
+    let best = null
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+      let c = base.offset(dx, 0, dz)
+      if (!lava(c) && !lava(c = c.offset(0, -1, 0))) continue
+      if ((dx || dz) && !swim(c)) continue
+      while (lava(c.offset(0, 1, 0))) c = c.offset(0, 1, 0)
+      const own = [c.offset(0, 1, 0), c.offset(0, 2, 0)]
+      for (const v of SIDES) {
+        const floor = c.plus(v)
+        const build = lava(floor)
+        if (build ? !canBuild : !holds(floor)) continue
+        const cells = [...own, floor.offset(0, 2, 0), floor.offset(0, 1, 0)]
+        const cost = cells.reduce((n, p) => n + opens(p, c), 0) + Math.hypot(dx, dz) * 1.5 + (build ? 0.7 : 0)
+        if (cost < (best?.cost ?? Infinity)) best = { cost, c, to: floor.offset(0, 1, 0), cells, build }
+      }
+    }
+    return best
+  }
+
+  stones() {
+    return this.bot.inventory.items().filter((i) => /^(cobblestone|cobbled_deepslate|netherrack|blackstone|stone|deepslate|tuff|dirt|basalt)$/.test(i.name))
+  }
+
+  // Put a block into cell p, against anything solid next to it.
+  async fillCell(p) {
+    const bot = this.bot
+    const v = [new Vec3(0, -1, 0), ...SIDES].find((d) => bot.blockAt(p.plus(d))?.boundingBox === 'block')
+    const stone = this.stones()[0]
+    if (!v || !stone) return false
+    if (bot.heldItem?.type !== stone.type) await bot.equip(stone, 'hand')
+    await bot.placeBlock(bot.blockAt(p.plus(v)), v.scaled(-1)).catch(() => {})
+    return bot.blockAt(p)?.boundingBox === 'block'
+  }
+
+  async climbOut({ c, to, cells, build }) {
+    const bot = this.bot
+    const me = bot.entity
+    this.climbing = true
+    bot.handBusy = true
+    this.stats.lavaClimbs = (this.stats.lavaClimbs ?? 0) + 1
+    const wait = async (ms, done) => { for (const t0 = Date.now(); Date.now() - t0 < ms && bot.health > 0;) { if (done()) return true; await new Promise((r) => setTimeout(r, 25)) } return done() }
+    const over = (p) => Math.abs(p.x + 0.5 - me.position.x) < 0.25 && Math.abs(p.z + 0.5 - me.position.z) < 0.25
+    const t0 = Date.now()
+    const note = (s) => { if (process.env.DEBUG_LAVA) this.log('debug', `step out: ${s} after ${Date.now() - t0} ms, y ${me.position.y.toFixed(2)}, held ${bot.heldItem?.name}`) }
+    this.log('survival', `walled in with lava at ${me.position.floored()}: a step ${build ? 'built' : 'cut'} at ${to}`)
+    try {
+      // up to the surface, in the middle of the column
+      const up = () => {
+        const there = over(c)
+        if (there) { this.hold('forward', false); this.hold('jump') } else this.steerTo(c, { sprint: false })
+        return there && me.position.y >= c.y + 0.02
+      }
+      if (!(await wait(1500, up))) return
+      note('at the surface')
+      const todo = () => cells.map((p) => bot.blockAt(p)).filter((b) => b?.boundingBox === 'block')
+      // Something to stand on: digging while afloat takes five times as long.
+      const under = c.offset(0, -1, 0)
+      if (todo().length || build) for (let i = 0; i < 3 && this.isLava(bot.blockAt(under)) && await wait(500, up); i++) if (await this.fillCell(under)) break
+      const floor = to.offset(0, -1, 0)
+      if (build) {
+        for (let i = 0; i < 2 && !(await this.fillCell(floor)); i++) await this.fillCell(floor.offset(0, -1, 0))
+        if (bot.blockAt(floor)?.boundingBox !== 'block') return
+      }
+      if (todo().length) {
+        this.hold('jump', false)
+        await wait(600, () => me.onGround)
+        note(me.onGround ? 'standing' : 'afloat')
+        for (let n = 0, b; n < 12 && (b = todo()[0]); n++) {
+          const tool = bot.pathfinder?.bestHarvestTool?.(b)
+          if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand')
+          await bot.dig(b, true)
+        }
+      }
+      note('open')
+      await wait(2000, () => { this.steerTo(to, { sprint: false }); return me.onGround && me.position.y >= to.y - 0.05 && over(to) })
+    } catch (err) {
+      note(err.message)
+    } finally {
+      this.log('survival', `${me.position.y >= to.y - 0.05 ? 'out of the lava' : 'still in the lava'} after ${Date.now() - t0} ms, health ${bot.health.toFixed(1)}`)
+      this.climbing = false
+      this.climbAfter = this.tickN + 5
+      bot.handBusy = false
+    }
   }
 
   // A magma block burns whoever stands on it, and under water its bubbles pull

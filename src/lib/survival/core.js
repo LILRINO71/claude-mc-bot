@@ -145,6 +145,14 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
   // No diving: a path with our head under water is cancelled by the drowning
   // reflex, again and again. Swimming at the surface is fine.
   m.exclusionAreasStep.push((b) => (b.liquid && b.position && m.getBlock(b.position, 0, 1, 0).liquid ? (wet ? 6 : 100) : 0))
+  // Nor on gravel or sand that hangs over lava.
+  const loose = /^(gravel|sand|red_sand)$/
+  m.exclusionAreasStep.push((b) => {
+    if (!b.position || !loose.test(m.getBlock(b.position, 0, -1, 0).name ?? '')) return 0
+    let d = -2
+    while (d > -12 && loose.test(m.getBlock(b.position, 0, d, 0).name ?? '')) d--
+    return m.getBlock(b.position, 0, d, 0).type === lavaId ? 100 : 0
+  })
   // Never land or stand on pointed dripstone: a fall onto it does more than
   // twice the damage (6 blocks killed the bot in iron armour).
   const spike = reg.blocksByName.pointed_dripstone?.id

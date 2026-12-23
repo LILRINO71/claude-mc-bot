@@ -175,7 +175,13 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /net
     if (c === undefined) memo.set(k, c = open(x, y, z) + (listeners.length && heard(listeners, x, y, z) ? 200 : 0))
     return c
   }
-  const floor = (x, y, z) => { const s = at(x, y, z); return s >= 0 && (kind[s] === DIG || kind[s] === WALL) }
+  // Gravel can hang over lava or a cave until something next to it changes:
+  // it is a floor only when the pile stands on something.
+  const floor = (x, y, z) => {
+    let s = at(x, y, z)
+    while (s >= 0 && falls[s]) s = at(x, --y, z)
+    return s >= 0 && (kind[s] === DIG || kind[s] === WALL)
+  }
   const me = bot.entity.position
   const start = { x: Math.floor(me.x), y: Math.floor(me.y + 0.1), z: Math.floor(me.z), g: 0, from: null, clear: [] }
   start.f = weight * goal.h(start.x, start.y, start.z)
@@ -356,13 +362,19 @@ async function follow(S, steps) {
         check(S)
         const b = bot.blockAt(new Vec3(...c))
         if (wetOrHot(b)) return false
+        const above = bot.blockAt(new Vec3(c[0], c[1] + 1, c[2]))?.name ?? ''
         if (!(await digOne(S, b))) return false
+        // Gravel comes down a moment later: wait for it, or it lands on the way.
+        if (FALLS.test(above)) for (let i = 0; i < 12 && free(bot.blockAt(b.position)); i++) await sleep(50)
         dug.push(c)
       }
       if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return false
       // the ground may have gone since the plan was made
       const ground = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
       if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name)) return false
+      let under = ground
+      while (under && FALLS.test(under.name)) under = bot.blockAt(under.position.offset(0, -1, 0))
+      if (under?.boundingBox !== 'block') return false
       if (dug.length && /nether/.test(bot.game.dimension) && !(await seal(S, dug, way))) return false
       goalStep = i
       if (i % 6 === 5) trail(S)
