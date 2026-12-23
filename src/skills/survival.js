@@ -124,6 +124,8 @@ export async function install(bot, log) {
   R('get_armor', 'Get and wear a full armour set. args: {tier: iron|diamond}',
     ({ tier = 'iron' }) => task(`get_armor ${tier}`, () => getArmor(tier)))
 
+  R('walls', 'Close ourselves in with blocks when piglin brutes or several monsters come at us, and heal behind them. args: {on: true}',
+    ({ on = true }) => { bot.reflex.wall.on = !!on; return `walls ${on ? 'on' : 'off'}` })
   R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"netherite_armor"}',
     ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => (goal === 'netherite_armor' ? netheriteArmour(S, { attempt, ensureWood, wearArmor }) : progress(goal))))
 

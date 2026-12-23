@@ -121,7 +121,7 @@ const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^s
 
 export async function netheriteArmour(S, h) {
   S.bot.bagKeeps = KEEPS
-  try { return await chain(S, h) } finally { S.bot.bagKeeps = null }
+  try { return await chain(S, h) } finally { S.bot.bagKeeps = null; if (S.bot.reflex?.wall) S.bot.reflex.wall.on = false }
 }
 
 async function chain(S, h) {
@@ -280,6 +280,7 @@ async function chain(S, h) {
   }
 
   // ---------- in the Nether ----------
+  if (bot.reflex?.wall) bot.reflex.wall.on = true
   await h.wearArmor()
   // Piglins leave us alone while we wear a piece of gold.
   if (![5, 6, 7, 8].some((s) => bot.inventory.slots[s]?.name.startsWith('golden_'))) {
@@ -290,6 +291,12 @@ async function chain(S, h) {
   const debris = () => Math.max(0, todo().length - ingots()) * 4 - count(bot, 'netherite_scrap')
   await h.attempt('ancient debris', async () => { if (debris() > 0) await gatherOres(S, { ancient_debris: debris() }, { maxMs: 20 * 60000 }) }, 5)
   mark('debris')
+  // Smelt it here, in closed rock, not next to a bastion.
+  await h.attempt('scrap', async () => {
+    const n = count(bot, 'ancient_debris')
+    if (n) { await smelt(S, 'ancient_debris', n, fast(bot)); await pickUpPlaced(S, 'furnace') }
+  }, 3)
+  mark('scrap')
   if (!templates()) {
     await h.attempt('template', () => findTemplate(S), 6)
     mark('template')

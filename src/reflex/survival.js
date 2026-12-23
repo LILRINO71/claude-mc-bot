@@ -136,7 +136,7 @@ export class SurvivalReflex {
 
     this.clutch()
     this.checkWater()
-    const hazard = this.clutchState ? 'fall' : (this.lava() || this.magma() || this.fire() || this.drown() || this.suffocate())
+    const hazard = this.clutchState ? 'fall' : (this.lava() || this.magma() || this.fire() || this.drown() || this.suffocate() || (this.bot.reflex?.wall?.busy ? 'siege' : null))
     if (!hazard) this.releaseControls()
     if (hazard !== bot.hazard) {
       // Log a hazard once, not on every bob at the water surface.
@@ -513,7 +513,8 @@ export class SurvivalReflex {
     const stone = this.stones()[0]
     if (!v || !stone) return false
     if (bot.heldItem?.type !== stone.type) await bot.equip(stone, 'hand')
-    await bot.placeBlock(bot.blockAt(p.plus(v)), v.scaled(-1)).catch(() => {})
+    // The library waits five seconds for a block the server refused.
+    await Promise.race([bot._placeBlockWithOptions(bot.blockAt(p.plus(v)), v.scaled(-1), { forceLook: true, swingArm: 'right' }).catch(() => {}), new Promise((r) => setTimeout(r, 300))])
     return bot.blockAt(p)?.boundingBox === 'block'
   }
 

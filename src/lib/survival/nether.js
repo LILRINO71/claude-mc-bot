@@ -417,13 +417,15 @@ export function bastionChests(S) {
 
 // Open a chest from below, out of our own tunnel. Piglins only mind when they
 // see it, and through the floor nobody does.
-export async function lootChest(S, p) {
+export async function lootChest(S, p, { strict = false } = {}) {
   const { bot } = S
   const below = (x, y, z) => x === p.x && z === p.z && (y === p.y - 2 || y === p.y - 3)
   const beside = (x, y, z) => Math.abs(x - p.x) + Math.abs(z - p.z) === 1 && y <= p.y && y >= p.y - 2
   // staying hidden is part of what a way costs, so it comes from below if it can
-  await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }))
+  await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }), { strict })
   await waitCombat(S)
+  const wall = bot.reflex?.wall
+  if (wall?.on && wall.open().length) await wall.close()
   await dropJunk(bot)
   const got = {}
   bot.handBusy = true
@@ -451,14 +453,18 @@ export async function lootBastion(S, item = SMITHING) {
   for (;;) {
     check(S)
     if (has(bot, item)) return { found: true, opened, got: all }
-    const p = bastionChests(S)[0]
+    // First the chests we can open from below without a hole into any room.
+    const list = bastionChests(S)
+    const p = list.find((c) => !S.bad.has(`hidden ${c}`)) ?? list[0]
     if (!p) return { found: false, opened, got: all }
-    S.bad.add(`chest ${p}`)
+    const strict = !S.bad.has(`hidden ${p}`)
+    S.bad.add(`${strict ? 'hidden' : 'chest'} ${p}`)
     try {
-      const got = await lootChest(S, p)
+      const got = await lootChest(S, p, { strict })
+      S.bad.add(`chest ${p}`)
       opened++
       for (const [k, v] of Object.entries(got)) all[k] = (all[k] ?? 0) + v
-    } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `chest at ${p}: ${err.message}`) }
+    } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `chest at ${p}${strict ? ' from below' : ''}: ${err.message}`) }
   }
 }
 

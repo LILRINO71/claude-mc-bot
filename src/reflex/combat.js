@@ -324,6 +324,8 @@ export class CombatReflex {
         (RANGED.has(e.name) && hd < this.cfg.rangedRadius && this.canSee(e)) ||
         hd < this.cfg.defendRadius
       if (!ok) continue
+      // Behind our own walls: what we cannot see cannot hit us.
+      if (this.bot.reflex?.wall?.on && !this.canSee(e)) continue
       const t = this.threat(e)
       if (!best || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t }
     }
@@ -802,6 +804,7 @@ export class CombatReflex {
     }
 
     if (this.target && (!this.target.isValid || this.target.health === 0)) this.dropTarget()
+    if (this.target && !this.explicit && bot.reflex?.wall?.on && !this.canSee(this.target)) this.dropTarget()
 
     // Target choice. Ordered targets stick; picked ones are re-checked every 5 ticks.
     if (!this.explicit && now % 5 === 0) {

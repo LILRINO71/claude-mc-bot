@@ -136,12 +136,13 @@ export const heard = (list, x, y, z) => list.some((e) => Math.hypot(e.x - x, e.y
 // hide: stay in closed rock. Open rooms, and blocks with a room behind them,
 // cost extra, so nothing sees us and nothing walks in. Always on in the Nether.
 // Returns { steps: [{ x, y, z, clear: [[x, y, z]...] }], cost } or null.
-export async function plan(S, goal, { maxNodes = 200000, weight = 1, hide = /nether/.test(S.bot.game.dimension) } = {}) {
+export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = false, hide = /nether/.test(S.bot.game.dimension) } = {}) {
   const bot = S.bot
   const { kind, falls } = classes(bot)
   const at = reader(bot)
   // In the overworld a cave is only a little worse than closed rock.
-  const [inRoom, byRoom] = hide ? [150, 40] : [15, 4]
+  // Strict: never through a room, never a hole into one.
+  const [inRoom, byRoom] = strict ? [Infinity, Infinity] : hide ? [150, 40] : [15, 4]
   const ticks = digTicks(bot)
   const listeners = hide ? [] : ears(bot)
   // Cost to make a cell free, Infinity when it must stay closed.
@@ -433,15 +434,15 @@ async function digOne(S, block) {
 }
 
 // Dig to a goal. Plans again when something changed on the way.
-export async function tunnel(S, makeGoal, { tries = 12, maxNodes, wide = true } = {}) {
+export async function tunnel(S, makeGoal, { tries = 12, maxNodes, strict = false } = {}) {
   const bot = S.bot
   const cfg = bot.reflex?.combat?.cfg
   // In the Nether a chase leads into lava, or into the arms of the rest.
   if (cfg && /nether/.test(bot.game.dimension)) cfg.holdGround = true
-  try { return await digWay(S, makeGoal, { tries, maxNodes, wide }) } finally { if (cfg) cfg.holdGround = false }
+  try { return await digWay(S, makeGoal, { tries, maxNodes, strict }) } finally { if (cfg) cfg.holdGround = false }
 }
 
-async function digWay(S, makeGoal, { tries, maxNodes }) {
+async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
   const bot = S.bot
   let still = 0
   for (let i = 0; i < tries; i++) {
@@ -458,7 +459,7 @@ async function digWay(S, makeGoal, { tries, maxNodes }) {
     const t0 = Date.now()
     // The best way first. When that takes too long, because of a lake in between
     // for one, any way will do: pull harder toward the goal.
-    const p = await plan(S, goal, { maxNodes: maxNodes ?? 80000 }) ??
+    const p = strict ? await plan(S, goal, { maxNodes: 60000, strict }) : await plan(S, goal, { maxNodes: maxNodes ?? 80000 }) ??
       await plan(S, goal, { maxNodes, weight: 2.5 }) ??
       await plan(S, goal, { maxNodes, weight: 8 })
     if (!p) throw new Error('no way to dig there')

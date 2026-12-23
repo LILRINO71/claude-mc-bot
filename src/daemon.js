@@ -13,6 +13,7 @@ import armorManager from 'mineflayer-armor-manager'
 import { Cooldown } from './cooldown.js'
 import { CombatReflex } from './reflex/combat.js'
 import { SurvivalReflex } from './reflex/survival.js'
+import { WallReflex } from './reflex/wall.js'
 import { watchDesync } from './reflex/resync.js'
 import { Actions } from './actions.js'
 import { startControl } from './control.js'
@@ -94,7 +95,8 @@ function createBot() {
     const combat = new CombatReflex(bot, cooldown, log)
     const survival = new SurvivalReflex(bot, combat, log)
     watchDesync(bot, log)
-    bot.reflex = { cooldown, combat, survival }
+    const wall = new WallReflex(bot, combat, survival, log)
+    bot.reflex = { cooldown, combat, survival, wall }
     bot.actions = new Actions(bot, log)
     loadSkills(bot).then(() => log('status', `spawned as ${bot.username} at ${bot.entity.position.floored()} on ${cfg.host}:${cfg.port}`))
   })

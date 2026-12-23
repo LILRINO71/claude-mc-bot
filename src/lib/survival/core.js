@@ -266,7 +266,7 @@ export async function waitCombat(S, maxMs = 60000) {
   while (c.target && Date.now() < end) {
     check(S)
     if (passBy(S)) break
-    if (outmatched(bot)) { await flee(S); break }
+    if (outmatched(bot) && !bot.reflex?.wall?.on) { await flee(S); break }
     const d = c.target.position.distanceTo(S.bot.entity.position)
     if (d > 10 && !c.explicit) {
       farSince ??= Date.now()
@@ -276,6 +276,12 @@ export async function waitCombat(S, maxMs = 60000) {
   }
   if (c.target && !c.explicit) dropTarget(c)
   await S.recover?.()
+  // Behind our own walls there is time to heal in full.
+  const wall = bot.reflex?.wall
+  if (wall?.on && bot.health < 17) {
+    if (wall.open().length) await wall.close()
+    for (const t0 = Date.now(); bot.health < 18 && Date.now() - t0 < 45000 && !wall.busy && !c.target;) { check(S); await sleep(250) }
+  }
   // Hurt and nothing near: heal before going on (food 18+ heals in seconds).
   const until = Date.now() + 20000
   while (bot.health < 9 && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { check(S); await sleep(250) }

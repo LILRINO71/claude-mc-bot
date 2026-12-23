@@ -245,6 +245,27 @@ try {
     await sleep(1500) // the armour goes on by itself
   }
 
+  // Piglin brutes come at us, in our tunnel and out in the open.
+  await scenario('brutes', async () => {
+    const rows = []
+    for (const [place, n] of [['tunnel', 1], ['tunnel', 2], ['tunnel', 2], ['room', 1], ['room', 2], ['room', 3]]) {
+      await inNether(NX, NZ)
+      const at = (c) => cmd(`execute in the_nether run ${c}`)
+      await at(`fill ${NX - 14} 12 ${NZ - 7} ${NX + 14} 20 ${NZ + 7} netherrack`)
+      await at(place === 'room' ? `fill ${NX - 1} 14 ${NZ - 4} ${NX + 11} 17 ${NZ + 4} air` : `fill ${NX} 14 ${NZ} ${NX + 11} 15 ${NZ} air`)
+      await at(`tp ${NAME} ${NX + 0.5} 14 ${NZ + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      for (let i = 0; i < n; i++) await at(`summon piglin_brute ${NX + 10.5 - i} 14 ${NZ + 0.5} {IsImmuneToZombification:1b,equipment:{mainhand:{id:"minecraft:golden_axe",count:1}}}`)
+      let low = 20
+      for (let k = 0; k < 100; k++) { await sleep(300); low = Math.min(low, (await bot.state()).health) }
+      const alive = (await cmd('execute in the_nether run kill @e[type=piglin_brute]')).slice(0, 40)
+      await bot.act('walls', { on: false })
+      rows.push({ place, n, alive, low, end: (await bot.state()).health })
+    }
+    return { pass: rows.every((r) => r.low > 6), rows }
+  })
+
   await scenario('debris', async () => {
     await inNether(NX, NZ)
     const n = Number(process.env.N ?? 8)
