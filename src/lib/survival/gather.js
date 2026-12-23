@@ -1,6 +1,7 @@
 // Gathering: wood, stone, ores (with a safe staircase down and strip
 // tunnels), food, shelter and sleep. All take the context S from core.js.
 
+import { tunnel, nextTo, downTo, near } from './tunnel.js'
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk,
   goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
@@ -511,6 +512,10 @@ function oreScore(bot, p, me, ids) {
 // staircase down toward the resource's best Y level, then strip-mines.
 // descend: false takes only what is in range and never leaves the place.
 // credit(): items of this kind put away meanwhile (e.g. loaded into a furnace).
+//
+// Ores are reached with tunnel(), which digs about three times as fast as the
+// staircase and the pathfinder; those two stay as the way out when it finds no
+// safe way.
 export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null, credit = () => 0, descend = true, y = undefined } = {}) {
   const bot = S.bot
   const blk = bot.registry.blocksByName[what]
@@ -535,6 +540,16 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
     await relocate(S, 28)
   }
   const plain = !/_ore$|debris/.test(spec.blocks[0]) // plenty of it: never open a hole into water for it
+  const inRange = () => bot.findBlocks({ matching: ids, maxDistance: maxDist, count: 24 }).some((p) => !S.bad.has(key(p)) && !liquidNear(bot, p, ['lava']) && p.y > -63)
+  // Dig on, and look for the ore every few steps. False: no safe way there.
+  const digOn = async (goal) => {
+    S.tunnelStop = inRange
+    try { await tunnel(S, goal); return true } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `mine ${what}: ${err.message}`)
+      return false
+    } finally { S.tunnelStop = null }
+  }
   const vein = [] // connected ore blocks still to dig: finish a vein first
   while (got() < n) {
     check(S)
@@ -563,21 +578,34 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
       const tDig = Date.now()
       let tried = [p]
       try {
+        let there = false
+        if (!plain) {
+          try {
+            await tunnel(S, (b) => nextTo(b, found.slice(0, 16).map((o) => o.p)))
+            const here = bot.entity.position.floored()
+            p = (found.find((o) => new GoalAdjacent(o.p).isEnd(here)) ?? found[0]).p
+            tried = [p]
+            there = true
+          } catch (err) { if (err instanceof Abort) throw err }
+        }
         // Far below: walk our own staircase down to its level (fast, never
         // straight down); the pathfinder then only tunnels sideways.
         const dy = bot.entity.position.y - p.y
-        if (dy > 3) {
+        if (!there && dy > 3) {
           try { await staircase(S, p.y, Math.ceil(dy) + 1, p) } catch (err) { if (err instanceof Abort) throw err }
         }
         // About level with us: let one search pick the cheapest of the best
         // few, the straight-line nearest is often behind a wall or water.
-        if (!next && dy <= 3 && found.length > 1) {
+        if (!there && !next && dy <= 3 && found.length > 1) {
           tried = found.slice(0, 8).filter((o) => o.s < found[0].s + 10).map((o) => o.p)
           p = await gotoAny(S, tried.map((pos) => ({ pos, goal: new GoalAdjacent(pos) })), { timeout: 45000, tries: 1 })
           tried = [p]
         }
+        const had = got()
         if (await digAt(S, p)) dug++
-        await collectDrops(S, p, 5, 3000)
+        // Right next to us it comes by itself after half a second.
+        if (there) for (let i = 0; i < 16 && got() === had; i++) await sleep(50)
+        if (!there || got() === had) await collectDrops(S, p, 5, 3000)
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
           const q = p.offset(dx, dy, dz)
           if ((dx || dy || dz) && ids.includes(bot.blockAt(q)?.type)) vein.push(q)
@@ -604,11 +632,15 @@ export async function mine(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side =
         // An open cave ends the staircase at once. Try another side, and walk
         // away when every side is open: calling it again changes nothing.
         const from = bot.entity.position.clone()
+        if (!plain && await digOn((b) => downTo(b, spec.y))) continue
         try { if (await staircase(S, spec.y, 8) === 'cave') S.stairDir = null } catch (err) { if (err instanceof Abort) throw err; S.stairDir = null; await strip(S, 4) }
         if (bot.entity.position.distanceTo(from) > 1) idle = 0
         else if (++idle >= 6) { idle = 0; await moveOn('a cave below on every side') }
       } else if (spec.y !== null) {
         S.log('survival', `no ${what} in range at y=${Math.floor(me.y)}, strip-mining`)
+        const d = S.stripDir ??= DIRS[Math.floor(Math.random() * 4)]
+        if (!plain && await digOn((b) => near(b, { x: Math.floor(me.x) + d.x * 24, y: Math.floor(me.y), z: Math.floor(me.z) + d.z * 24 }, 4))) continue
+        S.stripDir = null
         await strip(S, 10)
       } else {
         throw new Error(`no ${what} within ${maxDist} blocks`)

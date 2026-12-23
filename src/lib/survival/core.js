@@ -59,7 +59,7 @@ export function bestTool(bot, kind) {
   return best
 }
 
-const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 0, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 0, cobweb: 0, string: 8, bone: 0, arrow: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
+const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel: 0, flint: 1, dirt: 32, cobblestone: 96, cobbled_deepslate: 64, rotten_flesh: 0, wheat_seeds: 0, sand: 16, netherrack: 16, basalt: 0, smooth_basalt: 0, soul_sand: 0, soul_soil: 0, magma_cream: 0, blackstone: 32, quartz: 0, gold_nugget: 0, redstone: 0, lapis_lazuli: 0, raw_copper: 0, cobweb: 0, string: 8, bone: 0, arrow: 0, spider_eye: 0, pointed_dripstone: 0, dripstone_block: 0, moss_block: 0, clay_ball: 0, amethyst_shard: 0, glow_berries: 8, sweet_berries: 8 }
 
 // Toss junk so the inventory never fills up while mining.
 export async function dropJunk(bot, minFree = 5) {
@@ -462,6 +462,10 @@ function eyeDist(bot, pos) {
 // pickaxe's durability for ores that need it.
 export function plainStoneTool(bot, block, tool) {
   if (!tool || !tool.name.endsWith('_pickaxe') || tierOf(tool.name) <= 1 || /_ore$|ancient_debris|obsidian/.test(block.name)) return tool
+  // A better pickaxe digs up to twice as fast: use it as long as enough is left
+  // for the ore that needs it.
+  const left = bot.inventory.items().filter((it) => it.name.endsWith('_pickaxe') && tierOf(it.name) >= 2).reduce((n, it) => n + (it.maxDurability ?? 0) - (it.durabilityUsed ?? 0), 0)
+  if (left > 90) return tool
   return bot.inventory.items().find((it) => it.name === 'stone_pickaxe' && (!block.harvestTools || block.harvestTools[it.type])) ?? tool
 }
 
@@ -884,6 +888,7 @@ export const SMELTS = {
   iron_ingot: ['raw_iron', 'iron_ore', 'deepslate_iron_ore'],
   gold_ingot: ['raw_gold', 'gold_ore', 'deepslate_gold_ore'],
   copper_ingot: ['raw_copper'],
+  netherite_scrap: ['ancient_debris'],
   charcoal: ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log', 'pale_oak_log'],
   stone: ['cobblestone'],
   smooth_stone: ['stone'],

@@ -1,0 +1,435 @@
+// Fast digging. Plans a 1x2 tunnel over the loaded chunks and digs it without
+// stopping: the next block is dug while the bot still walks up to it.
+//
+// The server sends every block in range, so the plan knows what is behind the
+// stone. Two rules follow from that:
+//  - never open a block that touches lava or water;
+//  - never dig straight down unless the landing is known to be solid ground.
+
+import { Abort, check, sleep, waitCombat, equipFor, attacker, count, findItem, tierOf, placeAt, Vec3 } from './core.js'
+import { toolUpkeep, trail } from './extra.js'
+
+const AIR = 0
+const DIG = 1
+const LAVA = 2
+const WATER = 3
+const WALL = 4 // cannot be dug, or must not be
+const HURTS = 5 // stand on it or in it and it hurts
+
+const FALLS = /^(gravel|sand|red_sand|suspicious_.*|.*concrete_powder|pointed_dripstone)$/
+const HURT = /^(magma_block|fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb)$/
+// Angers piglins, spawns mobs, or explodes.
+const KEEP = /^(spawner|trial_spawner|vault|chest|trapped_chest|barrel|gilded_blackstone|gold_block|infested_.*|sculk.*|tnt|crafting_table|furnace|nether_portal|obsidian|crying_obsidian|budding_amethyst|.*_bed|.*shulker_box)$/
+const SPEED = [2, 4, 6, 8, 9] // by tier, wooden to netherite
+
+let table = null
+function classes(bot) {
+  if (table) return table
+  const reg = bot.registry
+  let max = 0
+  for (const b of reg.blocksArray) max = Math.max(max, b.maxStateId)
+  const kind = new Uint8Array(max + 1)
+  const falls = new Uint8Array(max + 1)
+  const hard = new Float32Array(max + 1)
+  const tool = new Uint8Array(max + 1) // 1 pickaxe, 2 shovel, 3 axe
+  for (const b of reg.blocksArray) {
+    let k = b.boundingBox === 'block' ? DIG : AIR
+    if (b.name === 'lava') k = LAVA
+    else if (/^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name)) k = WATER
+    else if (HURT.test(b.name)) k = HURTS
+    else if (KEEP.test(b.name) || k === DIG && !(b.hardness >= 0)) k = WALL
+    const m = String(b.material)
+    const t = /pickaxe|incorrect_for/.test(m) ? 1 : /shovel/.test(m) ? 2 : /mineable\/axe/.test(m) ? 3 : 0
+    for (let s = b.minStateId; s <= b.maxStateId; s++) {
+      kind[s] = k
+      falls[s] = FALLS.test(b.name) ? 1 : 0
+      hard[s] = b.hardness ?? 0
+      tool[s] = t
+    }
+  }
+  table = { kind, falls, hard, tool }
+  return table
+}
+
+// Reads block states fast; unloaded or outside the world is null.
+function reader(bot) {
+  const cols = new Map()
+  const p = { x: 0, y: 0, z: 0 }
+  const minY = bot.game.minY ?? -64
+  const maxY = minY + (bot.game.height ?? 384)
+  return (x, y, z) => {
+    if (y < minY || y >= maxY) return -1
+    const k = (x >> 4) * 65536 + (z >> 4)
+    let c = cols.get(k)
+    if (c === undefined) cols.set(k, c = bot.world.getColumn(x >> 4, z >> 4) ?? null)
+    if (!c) return -1
+    p.x = x & 15
+    p.y = y
+    p.z = z & 15
+    return c.getBlockStateId(p)
+  }
+}
+
+// Ticks to dig one block with what we carry.
+function digTicks(bot) {
+  const { hard, tool } = classes(bot)
+  const best = { 1: 0, 2: 0, 3: 0 }
+  for (const it of bot.inventory.items()) {
+    const k = it.name.endsWith('_pickaxe') ? 1 : it.name.endsWith('_shovel') ? 2 : it.name.endsWith('_axe') ? 3 : 0
+    if (k) best[k] = Math.max(best[k], SPEED[tierOf(it.name)] ?? 2)
+  }
+  return (s) => {
+    const h = hard[s]
+    if (h === 0) return 1
+    const v = best[tool[s]] || 1
+    const slow = tool[s] === 1 && !best[1] ? 100 : 30
+    return Math.max(1, Math.ceil(h * slow / v))
+  }
+}
+
+// One number per block, unique within two million blocks of the middle.
+const key = (x, y, z) => (x + 2097152) * 4194304 + (z + 2097152) + (y + 64) * 17592186044416
+
+class Heap {
+  constructor() { this.a = [] }
+  get size() { return this.a.length }
+  push(n) {
+    const a = this.a
+    let i = a.push(n) - 1
+    while (i > 0) { const p = (i - 1) >> 1; if (a[p].f <= n.f) break; a[i] = a[p]; i = p }
+    a[i] = n
+  }
+  pop() {
+    const a = this.a
+    const top = a[0]
+    const n = a.pop()
+    if (a.length) {
+      let i = 0
+      for (;;) {
+        let c = 2 * i + 1
+        if (c >= a.length) break
+        if (c + 1 < a.length && a[c + 1].f < a[c].f) c++
+        if (a[c].f >= n.f) break
+        a[i] = a[c]
+        i = c
+      }
+      a[i] = n
+    }
+    return top
+  }
+}
+
+const SIX = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]
+const FOUR = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+
+// goal: { end(x, y, z), h(x, y, z) in ticks }.
+// hide: stay in closed rock. Open rooms, and blocks with a room behind them,
+// cost extra, so nothing sees us and nothing walks in. Always on in the Nether.
+// Returns { steps: [{ x, y, z, clear: [[x, y, z]...] }], cost } or null.
+export async function plan(S, goal, { maxNodes = 200000, hide = /nether/.test(S.bot.game.dimension) } = {}) {
+  const bot = S.bot
+  const { kind, falls } = classes(bot)
+  const at = reader(bot)
+  const ticks = digTicks(bot)
+  // Cost to make a cell free, Infinity when it must stay closed.
+  const memo = new Map()
+  const ours = S.dug ??= new Set() // our own tunnels are no rooms
+  const room = (x, y, z, s) => kind[s] === AIR && !ours.has(key(x, y, z))
+  const open = (x, y, z) => {
+    const s = at(x, y, z)
+    if (s < 0) return Infinity
+    const k = kind[s]
+    if (k === AIR) {
+      const b = at(x, y - 1, z)
+      return (b >= 0 && kind[b] === LAVA ? 60 : 0) + (hide && !ours.has(key(x, y, z)) ? 150 : 0)
+    }
+    if (k !== DIG) return Infinity
+    if (S.keep?.(new Vec3(x, y, z))) return Infinity
+    let c = ticks(s) + 1.5
+    for (const [dx, dy, dz] of SIX) {
+      const n = at(x + dx, y + dy, z + dz)
+      if (n < 0) return Infinity
+      const nk = kind[n]
+      if (nk === LAVA || nk === WATER) return Infinity
+      if (hide && room(x + dx, y + dy, z + dz, n)) c += 40
+    }
+    for (let i = 1; i < 12; i++) { const u = at(x, y + i, z); if (u < 0 || !falls[u]) break; c += ticks(u) + 8 }
+    return c
+  }
+  const cost = (x, y, z) => {
+    const k = key(x, y, z)
+    let c = memo.get(k)
+    if (c === undefined) memo.set(k, c = open(x, y, z))
+    return c
+  }
+  const floor = (x, y, z) => { const s = at(x, y, z); return s >= 0 && (kind[s] === DIG || kind[s] === WALL) }
+  const me = bot.entity.position
+  const start = { x: Math.floor(me.x), y: Math.floor(me.y + 0.1), z: Math.floor(me.z), g: 0, from: null, clear: [] }
+  start.f = goal.h(start.x, start.y, start.z)
+  const best = new Map([[key(start.x, start.y, start.z), 0]])
+  const heap = new Heap()
+  if (S.dug.size === 0) { ours.add(key(start.x, start.y, start.z)); ours.add(key(start.x, start.y + 1, start.z)) }
+  heap.push(start)
+  let n = 0
+  while (heap.size) {
+    const c = heap.pop()
+    if (c.g > best.get(key(c.x, c.y, c.z))) continue
+    if (goal.end(c.x, c.y, c.z)) {
+      const steps = []
+      for (let k = c; k.from; k = k.from) steps.push({ x: k.x, y: k.y, z: k.z, clear: k.clear })
+      return { steps: steps.reverse(), cost: c.g, nodes: n }
+    }
+    if (++n > maxNodes) break
+    if (n % 3000 === 0) { await sleep(0); check(S) } // keep the reflexes ticking
+    const { x, y, z } = c
+    const add = (nx, ny, nz, k, clear) => {
+      if (!(k < Infinity)) return
+      const g = c.g + k
+      const id = key(nx, ny, nz)
+      if (g >= (best.get(id) ?? Infinity)) return
+      best.set(id, g)
+      heap.push({ x: nx, y: ny, z: nz, g, f: g + goal.h(nx, ny, nz), from: c, clear })
+    }
+    for (const [dx, dz] of FOUR) {
+      const a = x + dx
+      const b = z + dz
+      const head = cost(a, y + 1, b)
+      if (head === Infinity) continue
+      const feet = cost(a, y, b)
+      if (feet < Infinity) {
+        if (floor(a, y - 1, b)) add(a, y, b, 4 + head + feet, [[a, y + 1, b], [a, y, b]])
+        else {
+          // a step or a drop of up to three blocks
+          const low = cost(a, y - 1, b)
+          if (low < Infinity && floor(a, y - 2, b)) add(a, y - 1, b, 6 + head + feet + low, [[a, y + 1, b], [a, y, b], [a, y - 1, b]])
+          else for (let d = 2; d <= 3; d++) {
+            const s = at(a, y - d, b)
+            if (s < 0 || kind[s] !== AIR) break
+            if (low < Infinity && kind[at(a, y - 1, b)] === AIR && floor(a, y - d - 1, b)) { add(a, y - d, b, 6 + 2 * d + head + feet, [[a, y + 1, b], [a, y, b]]); break }
+          }
+        }
+        if (floor(a, y - 1, b)) {
+          const low = cost(a, y - 1, b)
+          if (low < Infinity && floor(a, y - 2, b)) add(a, y - 1, b, 6 + head + feet + low, [[a, y + 1, b], [a, y, b], [a, y - 1, b]])
+        }
+      }
+      if (floor(a, y, b)) {
+        const roof = cost(x, y + 2, z)
+        const over = cost(a, y + 2, b)
+        if (roof < Infinity && over < Infinity) add(a, y + 1, b, 8 + roof + over + head, [[x, y + 2, z], [a, y + 2, b], [a, y + 1, b]])
+      }
+    }
+    // straight down, only onto ground we know
+    const down = cost(x, y - 1, z)
+    if (down < Infinity) {
+      for (let d = 1; d <= 3; d++) {
+        if (floor(x, y - d - 1, z)) { add(x, y - d, z, 4 + down + d, [[x, y - 1, z]]); break }
+        const s = at(x, y - d - 1, z)
+        if (s < 0 || kind[s] !== AIR) break
+      }
+    }
+  }
+  if (process.env.DEBUG_TUNNEL) S.log('tunnel', `no plan after ${n} nodes from ${start.x} ${start.y} ${start.z}, below: ${[0, 1, 2, 3].map((d) => at(start.x, start.y - d, start.z) + ':' + kind[at(start.x, start.y - d, start.z)])}`)
+  return null
+}
+
+// ---------- goals ----------
+
+// About what one block of way costs through the common stone here.
+function pace(bot) {
+  const t = digTicks(bot)
+  const name = /nether/.test(bot.game.dimension) ? 'netherrack' : bot.entity.position.y < 0 ? 'deepslate' : 'stone'
+  const one = t(bot.registry.blocksByName[name].defaultState) + 1.5
+  return { side: 4 + one * 1.6, down: 5 + one, up: 6 + one * 2 }
+}
+
+// Next to any of the blocks, so that it can be dug from there.
+export function nextTo(bot, blocks) {
+  const p = pace(bot)
+  return {
+    end: (x, y, z) => blocks.some((b) => {
+      const h = Math.abs(b.x - x) + Math.abs(b.z - z)
+      const dy = b.y - y
+      return h === 1 && (dy === 0 || dy === 1) || h === 0 && dy === 2
+    }),
+    h: (x, y, z) => {
+      let m = Infinity
+      for (const b of blocks) {
+        const h = Math.max(0, Math.abs(b.x - x) + Math.abs(b.z - z) - 1)
+        const dy = b.y - y
+        // a stair step goes one down and one sideways at once
+        m = Math.min(m, h * p.side + (dy < 0 ? Math.max(0, -dy) * p.down : Math.max(0, dy - 1) * p.up * 0.6))
+      }
+      return m
+    },
+  }
+}
+export function downTo(bot, y1) {
+  const p = pace(bot)
+  return { end: (x, y) => y <= y1, h: (x, y) => Math.max(0, y - y1) * p.down }
+}
+export function near(bot, b, r = 2) {
+  const p = pace(bot)
+  return {
+    end: (x, y, z) => Math.abs(b.x - x) + Math.abs(b.z - z) <= r && (b.y === undefined || Math.abs(b.y - y) <= r),
+    h: (x, y, z) => Math.max(0, Math.abs(b.x - x) + Math.abs(b.z - z) - r) * p.side + (b.y === undefined ? 0 : Math.max(0, Math.abs(b.y - y) - r) * p.down),
+  }
+}
+
+// ---------- digging it ----------
+
+const free = (b) => !!b && b.boundingBox === 'empty' && b.name !== 'lava' && b.name !== 'water'
+const wetOrHot = (b) => !b || b.name === 'lava' || b.name === 'water'
+
+// Dig and walk the steps. Returns true at the end, false when the plan no
+// longer fits (blocks fell, a fight moved us): plan again then.
+async function follow(S, steps) {
+  const bot = S.bot
+  const me = () => bot.entity.position
+  let goalStep = -1 // walk towards this one
+  let done = -1 // reached
+  const reached = (s) => {
+    const p = me()
+    return Math.abs(p.x - s.x - 0.5) < 0.35 && Math.abs(p.z - s.z - 0.5) < 0.35 && Math.abs(p.y - s.y) < 0.2 && bot.entity.onGround
+  }
+  const stop = () => { for (const c of ['forward', 'jump', 'sprint']) bot.setControlState(c, false) }
+  const drive = () => {
+    if (bot.hazard || bot.reflex?.combat?.target) return
+    while (done < goalStep && reached(steps[done + 1])) done++
+    // passing through: the next cell counts as soon as we are in it
+    while (done + 1 < goalStep && steps[done + 1].y === steps[done + 2].y) {
+      const p = me()
+      const s = steps[done + 1]
+      if (Math.floor(p.x) !== s.x || Math.floor(p.z) !== s.z || Math.abs(p.y - s.y) > 0.2) break
+      const t = steps[done + 2]
+      const off = t.x === s.x ? Math.abs(p.x - s.x - 0.5) : Math.abs(p.z - s.z - 0.5)
+      if (off > 0.2) break // centre first, or we scrape along the corner
+      done++
+    }
+    const t = steps[Math.min(done + 1, goalStep)]
+    if (!t || done >= goalStep && reached(t)) { stop(); return }
+    const p = me()
+    const dx = t.x + 0.5 - p.x
+    const dz = t.z + 0.5 - p.z
+    const d = Math.hypot(dx, dz)
+    if (d < 0.12) { bot.setControlState('forward', false); bot.setControlState('sprint', false); return }
+    bot.look(Math.atan2(-dx, -dz), t.y < p.y - 0.5 ? -0.6 : 0, true)
+    bot.setControlState('forward', true)
+    bot.setControlState('sprint', d > 1.2 && t.y === Math.floor(p.y + 0.1))
+    bot.setControlState('jump', t.y > p.y + 0.5 && d < 1.3)
+  }
+  const way = new Set(steps.flatMap((s) => [...s.clear, [s.x, s.y, s.z], [s.x, s.y + 1, s.z]].map((c) => key(...c))))
+  bot.on('physicsTick', drive)
+  try {
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i]
+      const prev = steps[i - 1]
+      const flat = !prev || s.y === prev.y
+      // Digging is five times slower in the air, so stand still for a step up
+      // or down; on the level the walking goes on.
+      const eye = () => me().offset(0, 1.62, 0)
+      const inReach = () => s.clear.every(([x, y, z]) => eye().distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5)) < 4.4)
+      let t0 = Date.now()
+      while (flat ? !inReach() || !bot.entity.onGround : done < i - 1) {
+        check(S)
+        if (bot.hazard || bot.reflex?.combat?.target) return false
+        if (Date.now() - t0 > 2500) return false
+        await sleep(20)
+      }
+      const dug = []
+      for (let k = 0; k < 24; k++) {
+        const c = s.clear.find(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))
+        if (!c) break
+        check(S)
+        const b = bot.blockAt(new Vec3(...c))
+        if (wetOrHot(b)) return false
+        if (!(await digOne(S, b))) return false
+        dug.push(c)
+      }
+      if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return false
+      // the ground may have gone since the plan was made
+      const ground = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
+      if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name)) return false
+      if (dug.length && /nether/.test(bot.game.dimension) && !(await seal(S, dug, way))) return false
+      goalStep = i
+      if (i % 6 === 5) { trail(S); if (await S.tunnelStop?.()) return true }
+    }
+    const t0 = Date.now()
+    while (done < steps.length - 1) {
+      check(S)
+      if (bot.hazard || bot.reflex?.combat?.target || Date.now() - t0 > 3000) return false
+      await sleep(20)
+    }
+    return true
+  } finally {
+    bot.removeListener('physicsTick', drive)
+    stop()
+  }
+}
+
+// Close every hole our digging made into a room, so that nothing sees us and
+// nothing walks in. False when a fight or a hazard cut in.
+const FILL = ['netherrack', 'cobblestone', 'cobbled_deepslate', 'blackstone', 'basalt', 'dirt']
+async function seal(S, dug, way) {
+  const { bot } = S
+  for (const [x, y, z] of dug) {
+    for (const [dx, dy, dz] of SIX) {
+      const p = new Vec3(x + dx, y + dy, z + dz)
+      const id = key(p.x, p.y, p.z)
+      if (way.has(id) || S.dug.has(id) || !/^(cave_)?air$/.test(bot.blockAt(p)?.name ?? '')) continue
+      const item = FILL.find((n) => count(bot, n))
+      if (!item) return true
+      if (attacker(bot) || bot.hazard) return false
+      try { await placeAt(S, item, p) } catch (err) {
+        if (err instanceof Abort) throw err
+        if (process.env.DEBUG_TUNNEL) S.log('tunnel', `hole at ${p} stays open: ${err.message}`)
+      }
+    }
+  }
+  return true
+}
+
+async function digOne(S, block) {
+  const bot = S.bot
+  if (attacker(bot)) return false
+  bot.handBusy = true
+  try {
+    if (!(await equipFor(S, block)) && bot.inventory.items().every((i) => !i.name.endsWith('_pickaxe'))) throw new Error('no pickaxe left')
+    for (let i = 0; i < 30 && !bot.entity.onGround; i++) await sleep(20)
+    let cut = false
+    const iv = setInterval(() => { if (!cut && (S.task?.aborted || bot.hazard && bot.hazard !== 'fall' || attacker(bot))) { cut = true; bot.stopDigging() } }, 50)
+    const p = block.position
+    if (S.dug.size > 20000) S.dug.clear()
+    S.dug.add(key(p.x, p.y, p.z))
+    try { await bot.dig(block, 'ignore') } catch (err) { if (!cut) throw err } finally { clearInterval(iv) }
+    return !cut
+  } finally { bot.handBusy = false }
+}
+
+// Dig to a goal. Plans again when something changed on the way.
+export async function tunnel(S, makeGoal, { tries = 12, maxNodes, wide = true } = {}) {
+  const bot = S.bot
+  let still = 0
+  for (let i = 0; i < tries; i++) {
+    check(S)
+    await waitCombat(S)
+    await toolUpkeep(S)
+    // let the reflex eat: it needs the hands
+    for (let k = 0; k < 60 && S.bot.reflex?.survival?.eating; k++) await sleep(100)
+    for (let k = 0; k < 20 && !bot.entity.onGround; k++) await sleep(50)
+    const goal = makeGoal(bot)
+    const from = bot.entity.position.clone()
+    const t0 = Date.now()
+    const p = await plan(S, goal, { maxNodes })
+    if (!p) throw new Error('no way to dig there')
+    if (process.env.DEBUG_TUNNEL) S.log('tunnel', `plan ${p.steps.length} steps, ${p.cost.toFixed(0)} ticks, ${p.nodes} nodes, ${Date.now() - t0} ms`)
+    if (!p.steps.length) return { steps: 0 }
+    const t1 = Date.now()
+    const ok = await follow(S, p.steps)
+    if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${ok ? 'done' : 'cut'} after ${((Date.now() - t1) / 1000).toFixed(1)} s`)
+    if (ok) return { steps: p.steps.length }
+    if (bot.entity.position.distanceTo(from) < 1 && ++still >= 4) throw new Error('the tunnel got stuck')
+    await sleep(100)
+  }
+  throw new Error('the tunnel was cut off too often')
+}

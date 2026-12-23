@@ -11,6 +11,9 @@ import {
 } from '../lib/survival/core.js'
 import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { patchPathfinder } from '../lib/survival/path.js'
+import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
+import { getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
+import { netheriteArmour, gatherOres } from '../lib/survival/netherite.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
@@ -121,8 +124,11 @@ export async function install(bot, log) {
   R('get_armor', 'Get and wear a full armour set. args: {tier: iron|diamond}',
     ({ tier = 'iron' }) => task(`get_armor ${tier}`, () => getArmor(tier)))
 
-  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"}',
-    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => progress(goal)))
+  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"netherite_armor"}',
+    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => (goal === 'netherite_armor' ? netheriteArmour(S, { attempt, ensureWood, wearArmor }) : progress(goal))))
+
+  R('gather_ores', 'Mine several ores in one trip, always the quickest to reach, until we hold the numbers given. args: {wants: {diamond?, raw_gold?, raw_iron?, coal?, redstone?, lapis_lazuli?, ancient_debris?}, range?=48}',
+    ({ wants, range = 48 }) => task('gather_ores', () => gatherOres(S, wants, { range: Number(range) })))
 
   R('sleep', 'If it is night: find, place or craft a bed and sleep. args: {force?, maxMs?}',
     ({ force = false, maxMs }) => task('sleep', () => sleepInBed(S, { force, maxMs: maxMs ? Number(maxMs) : undefined })))
@@ -141,6 +147,26 @@ export async function install(bot, log) {
 
   R('grind', 'Repeat a gather loop until we hold `count` of an item; plans the chain (mine ore, get fuel, smelt in batches). item: iron_ingot, gold_ingot, log/planks, cobblestone/stone, coal, diamond, redstone, lapis_lazuli, food, cooked meat, or anything craftable. args: {item, count}',
     ({ item, count: n = 16 }) => task(`grind ${n} ${item}`, () => grind(item, Number(n))))
+
+  R('tunnel', 'Dig the fastest safe way to a level or a place. Never opens a block next to lava or water. args: {y} or {x, y?, z}',
+    ({ x, y, z }) => task(`tunnel to ${x ?? ''} ${y ?? ''} ${z ?? ''}`, async () => {
+      const t0 = Date.now()
+      const from = bot.entity.position.floored()
+      const r = await tunnel(S, x === undefined ? (b) => downTo(b, Number(y)) : (b) => near(b, { x: Number(x), y: y === undefined ? undefined : Number(y), z: Number(z) }, 1))
+      return { ...r, from, at: bot.entity.position.floored(), ms: Date.now() - t0 }
+    }))
+
+  R('get_obsidian', 'Turn a lava pool in range into obsidian with a water bucket and mine it. Needs a diamond pickaxe and a bucket. args: {count?=10}',
+    ({ count: n = 10 }) => task(`get_obsidian ${n}`, async () => ({ got: await getObsidian(S, Number(n)) })))
+
+  R('nether_portal', 'Build a closed-in nether portal in the rock near by, light it and go through. Needs 10 obsidian and flint and steel.',
+    () => task('nether_portal', async () => { await buildPortal(S); return { dimension: bot.game.dimension, at: bot.entity.position.floored() } }))
+
+  R('loot_bastion', 'Open the chests of every bastion in sight from below until we hold the item. args: {item?=netherite_upgrade_smithing_template}',
+    ({ item }) => task('loot_bastion', () => lootBastion(S, item)))
+
+  R('smith', 'Upgrade a diamond item to netherite. Needs the upgrade template, a netherite ingot and a smithing table (or iron and planks for one). args: {item}',
+    ({ item }) => task(`smith ${item}`, async () => { await upgrade(S, item); await wearArmor(); return { item } }))
 
   R('go_back', 'Walk back along the trail recorded while mining (to where mine_for started).',
     () => task('go_back', () => goBack(S)))

@@ -15,6 +15,7 @@
 //  - reach 3.0 from the eyes, sprint only while moving forward
 //  - no sprint and 1/5 movement while the shield is raised, no swing with it raised
 
+import { Bow } from './bow.js'
 import { Vec3 } from 'vec3'
 import { smashSlotForHit } from './mace.js'
 
@@ -55,8 +56,18 @@ export function makeRng(seed) {
   }
 }
 
+// These leave us alone until something angers them, and hitting one angers all
+// of its kind near by. The server tells us when one is after somebody: bit 2 of
+// the mob flags, and for an enderman its open mouth.
+const NEUTRAL = new Set(['zombified_piglin', 'piglin', 'enderman'])
+const META_MOB_FLAGS = 15
+const META_ENDERMAN_SCREAMING = 17
+const isAngry = (e) => (Number(e.metadata?.[META_MOB_FLAGS] ?? 0) & 4) !== 0 || e.name === 'enderman' && !!e.metadata?.[META_ENDERMAN_SCREAMING]
+
 export function isHostile(e) {
-  return !!e && (e.type === 'hostile' || HOSTILE.has(e.name))
+  if (!e) return false
+  if (NEUTRAL.has(e.name)) return isAngry(e)
+  return e.type === 'hostile' || HOSTILE.has(e.name)
 }
 
 // Distance from our eyes to the closest point of the target's hitbox.
@@ -87,7 +98,7 @@ export class CombatReflex {
     this.group = null // { radius } while clearing an area
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
-    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.lastSwing = new Map() // entity id -> tick it last swung its arm
@@ -113,6 +124,7 @@ export class CombatReflex {
     // this tick's movement packet, so an attack sent now is judged on these.
     this.sent = { y: null, prevY: null, onGround: true, falling: false }
     this.swapping = false
+    this.bow = new Bow(this)
     this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0, stuns: 0, blastHits: 0, blastDamage: 0 }
     this.targetY = new Map() // entity id -> [y last tick, ticks it has not moved vertically]
     this.owned = false // true while we drive the movement controls
@@ -771,7 +783,7 @@ export class CombatReflex {
 
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.
-    if (bot.handBusy && !this.eatingGapple) {
+    if (bot.handBusy && !this.eatingGapple && !this.bow.drawn) {
       if (this.shieldUp) this.shieldUp = false
       this.releaseControls()
       return
@@ -792,20 +804,22 @@ export class CombatReflex {
     }
 
     const t = this.target
-    if (!t) { this.lowerShield(); if (this.owned) this.releaseControls(); return }
+    if (!t) { this.bow.stop(); this.lowerShield(); if (this.owned) this.releaseControls(); return }
 
     const me = bot.entity
     const hd = hdist(t.position, me.position)
     const dist = hitboxDistance(bot, t)
     if (hd > 32 || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
-    if (this.maybeGapple(t, hd)) return
+    if (this.bow.heal()) return
+    if (!this.bow.drawn && this.maybeGapple(t, hd)) return
     if (this.eatingGapple) {
       bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.7, 0), true)
       this.drive({ back: true, ...this.strafe() })
       return
     }
 
+    if (this.bow.tick(t, hd)) return
     this.ensureWeapon()
     this.ensureShield()
 

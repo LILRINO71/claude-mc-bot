@@ -1,0 +1,214 @@
+// The way from iron tools to netherite armour, one stage at a time, against
+// the local test server. Ground truth comes from the server over RCON.
+//
+//   MC_PORT=25573 ONLY=tunnel node test/nether.js
+//   NAME, CONTROL: a second bot next to the first; SPOT=x,z: another place
+
+import { cmd, closeRcon, startBot, sleep, health } from './lib.js'
+
+const NAME = process.env.NAME ?? 'NetherBot'
+const CONTROL = Number(process.env.CONTROL ?? 3281)
+const [X, Z] = (process.env.SPOT ?? '-4224,-3204').split(',').map(Number)
+const only = process.env.ONLY?.split(',') ?? null
+const report = {}
+
+const num = (s, re) => Number(s.match(re)?.[1] ?? NaN)
+const DEATHS = `d_${NAME}`.slice(0, 16)
+const deaths = async () => { await cmd(`scoreboard objectives add ${DEATHS} deathCount`); return num(await cmd(`scoreboard players get ${NAME} ${DEATHS}`), /has (-?\d+)/) || 0 }
+const pos = async () => (await cmd(`data get entity ${NAME} Pos`)).match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/)?.slice(1).map((v) => Math.floor(Number(v))) ?? null
+const items = async () => {
+  const inv = {}
+  for (const m of (await cmd(`data get entity ${NAME} Inventory`)).matchAll(/count: (\d+), Slot: -?\d+b, id: "minecraft:(\w+)"/g)) inv[m[2]] = (inv[m[2]] ?? 0) + Number(m[1])
+  return inv
+}
+const worn = async () => Object.fromEntries([...(await cmd(`data get entity ${NAME} equipment`)).matchAll(/(\w+): \{[^{}]*?id: "minecraft:(\w+)"/g)].map((m) => [m[1], m[2]]))
+const give = async (list) => { for (const i of list) await cmd(`give ${NAME} minecraft:${i}`); await sleep(800) }
+
+async function fresh(x = X, z = Z) {
+  for (const c of [`gamemode spectator ${NAME}`, `execute in overworld run tp ${NAME} ${x} 200 ${z}`, `clear ${NAME}`, `effect clear ${NAME}`, 'time set day']) await cmd(c)
+  await cmd(`execute in overworld run forceload add ${x} ${z}`)
+  await sleep(3000)
+  await cmd(`execute in overworld positioned ${x} 0 ${z} positioned over motion_blocking_no_leaves run tp ${NAME} ~ ~ ~`)
+  await cmd(`execute in overworld run forceload remove ${x} ${z}`)
+  await sleep(1500)
+  await cmd(`gamemode survival ${NAME}`)
+  await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+  await cmd(`effect give ${NAME} minecraft:saturation 1 20`)
+  await sleep(2500)
+}
+
+const bot = startBot({ name: NAME, control: CONTROL })
+let seq = 0
+async function events() {
+  const ev = await bot.api(`/events?since=${seq}`)
+  if (ev.length) seq = ev[ev.length - 1].seq
+  return ev
+}
+async function run(action, args = {}, ms = 600000) {
+  await events()
+  const r = await bot.act(action, args)
+  if (!r.ok) return { ok: false, error: r.error }
+  const name = String(r.result).replace(/^started /, '')
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    await sleep(500)
+    for (const e of await events()) {
+      if (e.kind !== 'task') continue
+      if (e.text.startsWith(`done: ${name}`)) return { ok: true, result: e.text.slice(`done: ${name}`.length).trim().replace(/^\((.*)\)$/s, '$1') }
+      if (e.text.startsWith(`failed: ${name}`)) return { ok: false, error: e.text }
+    }
+  }
+  await bot.act('stop', {})
+  return { ok: false, error: `timeout after ${ms} ms` }
+}
+
+async function scenario(name, fn) {
+  if (only && !only.some((o) => name.startsWith(o))) return
+  const d0 = await deaths()
+  const t0 = Date.now()
+  let r
+  try { r = await fn() } catch (err) { r = { pass: false, error: err.message } }
+  r = { pass: false, ...r, deaths: (await deaths()) - d0, hp: await health(NAME), seconds: Math.round((Date.now() - t0) / 1000) }
+  if (r.deaths) r.pass = false
+  report[name] = r
+  console.log(name, JSON.stringify(r))
+}
+
+try {
+  if ((await cmd('list')).includes(NAME)) { await cmd(`kick ${NAME}`); await sleep(2000) }
+  await bot.waitConnected(60000)
+  await sleep(1500)
+
+  // From the surface to diamond level, then 60 blocks sideways.
+  await scenario('tunnel', async () => {
+    await fresh()
+    await give(['iron_pickaxe', 'iron_shovel', 'cobblestone 16'])
+    const a = await pos()
+    const down = await run('tunnel', { y: -54 }, 300000)
+    const b = await pos()
+    const side = await run('tunnel', { x: b[0] + 60, y: -54, z: b[2] }, 300000)
+    const c = await pos()
+    return { pass: down.ok && side.ok && b[1] <= -54 && Math.abs(c[0] - b[0] - 60) <= 1, from: a, deep: b, end: c, down, side }
+  })
+
+  // Diamonds from the surface with iron tools.
+  await scenario('diamonds', async () => {
+    await fresh()
+    await give(['iron_pickaxe 2', 'iron_shovel', 'iron_sword', 'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots', 'shield', 'cobblestone 32', 'oak_log 8', 'crafting_table', 'cooked_beef 16'])
+    const n = Number(process.env.N ?? 10)
+    const t0 = Date.now()
+    const r = await run('mine', { block: 'diamond', count: n }, 900000)
+    const inv = await items()
+    return { pass: inv.diamond >= n, diamonds: inv.diamond, minutes: +((Date.now() - t0) / 60000).toFixed(1), at: await pos(), ...r }
+  })
+
+  // Smithing, with everything given.
+  await scenario('smith', async () => {
+    await fresh()
+    await give(['diamond_helmet', 'diamond_boots', 'netherite_ingot 2', 'netherite_upgrade_smithing_template 2', 'smithing_table', 'iron_pickaxe', 'cobblestone 8'])
+    const a = await run('smith', { item: 'diamond_helmet' }, 60000)
+    const b = await run('smith', { item: 'diamond_boots' }, 60000)
+    const w = await worn()
+    return { pass: w.head === 'netherite_helmet' && w.feet === 'netherite_boots', worn: w, a, b, items: await items() }
+  })
+
+  // A portal in the rock, with the obsidian given.
+  await scenario('portal', async () => {
+    await fresh()
+    await give(['diamond_pickaxe', 'obsidian 10', 'flint_and_steel', 'cobblestone 32', 'cooked_beef 8'])
+    await run('tunnel', { y: 45 }, 90000)
+    const r = await run('nether_portal', {}, 120000)
+    return { pass: r.ok && /nether/.test(await cmd(`data get entity ${NAME} Dimension`)), ...r }
+  })
+
+  // Obsidian out of a lava pool that we make: 5x4 lava in a closed room.
+  await scenario('obsidian', async () => {
+    await fresh()
+    await give(['diamond_pickaxe', 'water_bucket', 'cobblestone 32', 'cooked_beef 8'])
+    const y = 30
+    for (const c of [`fill ${X - 6} ${y - 4} ${Z - 6} ${X + 9} ${y + 7} ${Z + 6} stone`, `fill ${X - 3} ${y} ${Z - 3} ${X + 6} ${y + 3} ${Z + 3} air`, `fill ${X + 1} ${y - 2} ${Z - 2} ${X + 5} ${y - 1} ${Z + 1} lava`, `tp ${NAME} ${X - 2} ${y} ${Z}`]) await cmd(`execute in overworld run ${c}`)
+    await sleep(1500)
+    const n = Number(process.env.N ?? 10)
+    const r = await run('get_obsidian', { count: n }, 240000)
+    const inv = await items()
+    return { pass: inv.obsidian >= n && inv.water_bucket === 1, obsidian: inv.obsidian, bucket: inv.water_bucket ?? 0, ...r }
+  })
+
+  // In the Nether, dropped into solid rock at (NX, NZ).
+  const NETHER_KIT = ['diamond_pickaxe', 'stone_pickaxe', 'diamond_sword', 'shield', 'diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'golden_boots', 'cooked_beef 24', 'cobblestone 64', 'crafting_table']
+  const [NX, NZ] = (process.env.NSPOT ?? '-531,-404').split(',').map(Number)
+  async function inNether(x, z, y = 14) {
+    await cmd(`gamemode spectator ${NAME}`)
+    await cmd(`clear ${NAME}`)
+    await cmd(`execute in the_nether run tp ${NAME} ${x} ${y} ${z}`)
+    await sleep(4000)
+    for (const c of [`fill ${x - 1} ${y - 1} ${z - 1} ${x + 1} ${y + 3} ${z + 1} netherrack`, `fill ${x} ${y} ${z} ${x} ${y + 1} ${z} air`, `tp ${NAME} ${x}.5 ${y} ${z}.5`]) await cmd(`execute in the_nether run ${c}`)
+    await cmd(`gamemode survival ${NAME}`)
+    await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+    await cmd(`effect give ${NAME} minecraft:saturation 1 20`)
+    await give(NETHER_KIT)
+    await sleep(1500) // the armour goes on by itself
+  }
+
+  await scenario('debris', async () => {
+    await inNether(NX, NZ)
+    const n = Number(process.env.N ?? 8)
+    const t0 = Date.now()
+    const r = await run('mine', { block: 'ancient_debris', count: n }, 300000)
+    const inv = await items()
+    return { pass: inv.ancient_debris >= n, debris: inv.ancient_debris ?? 0, minutes: +((Date.now() - t0) / 60000).toFixed(1), at: await pos(), ...r }
+  })
+
+  // ---------- the three parts of the whole run ----------
+
+  const chain = async (until, ms) => {
+    const t0 = Date.now()
+    const r = run('progress', { goal: 'netherite_armor' }, ms)
+    let over = false
+    r.then(() => { over = true })
+    while (!over && !(await until())) await sleep(1500)
+    if (!over) await bot.act('stop', {})
+    return { minutes: +((Date.now() - t0) / 60000).toFixed(1), ...(over ? await r : {}) }
+  }
+
+  // Nothing in the bag, to a filled bucket and flint and steel.
+  await scenario('part_iron', async () => {
+    await fresh()
+    const r = await chain(async () => { const i = await items(); return i.flint_and_steel && i.water_bucket && i.smithing_table }, 900000)
+    const inv = await items()
+    return { pass: !!(inv.flint_and_steel && inv.water_bucket && inv.iron_pickaxe), items: inv, worn: await worn(), at: await pos(), ...r }
+  })
+
+  // Iron tools, to standing in the Nether in diamond armour.
+  await scenario('part_deep', async () => {
+    await fresh()
+    await give(['iron_pickaxe 2', 'iron_sword', 'iron_shovel', 'iron_chestplate', 'shield', 'water_bucket', 'flint_and_steel', 'smithing_table', 'crafting_table', 'furnace 3', 'cobblestone 32', 'oak_log 10', 'coal 6', 'cooked_beef 12'])
+    const inside = async () => /nether/.test(await cmd(`data get entity ${NAME} Dimension`))
+    const r = await chain(inside, 1500000)
+    return { pass: await inside(), items: await items(), worn: await worn(), ...r }
+  })
+
+  // Diamond armour in the Nether, to netherite.
+  await scenario('part_nether', async () => {
+    await inNether(NX, NZ)
+    await give(['diamond_boots', 'golden_helmet', 'gold_ingot 16', 'diamond 21', 'coal 8', 'furnace 3', 'smithing_table'])
+    const r = await chain(async () => false, 2400000)
+    const w = await worn()
+    return { pass: ['head', 'chest', 'legs', 'feet'].every((k) => /netherite/.test(w[k] ?? '')), worn: w, items: await items(), at: await pos(), ...r }
+  })
+
+  // Dropped 60 blocks beside a bastion that the server points out.
+  await scenario('bastion', async () => {
+    const m = (await cmd(`execute in the_nether positioned ${NX} 40 ${NZ} run locate structure bastion_remnant`)).match(/\[(-?\d+), ~, (-?\d+)\]/)
+    await inNether(Number(m[1]) + 50, Number(m[2]) + 10)
+    const t0 = Date.now()
+    const r = await run('loot_bastion', {}, 400000)
+    return { pass: r.ok && JSON.parse(r.result).opened > 0, bastion: m.slice(1).map(Number), minutes: +((Date.now() - t0) / 60000).toFixed(1), at: await pos(), worn: await worn(), items: await items(), ...r }
+  })
+} finally {
+  const all = Object.values(report)
+  console.log('REPORT', JSON.stringify({ pass: all.filter((r) => r.pass).length, of: all.length, deaths: all.reduce((s, r) => s + r.deaths, 0) }))
+  bot.kill()
+  await closeRcon()
+  process.exit(0)
+}

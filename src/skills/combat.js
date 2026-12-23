@@ -51,9 +51,9 @@ export function install(bot, log) {
     })
   })
 
-  actions.register('set_combat', 'Tune combat. args: {autoDefend?, useShield?, crits?, gapple?, combo?, fastStun?, defendRadius?, rangedRadius?, creeperRadius?, seed?}', (a = {}) => {
+  actions.register('set_combat', 'Tune combat. args: {autoDefend?, useShield?, crits?, gapple?, combo?, fastStun?, bow?, defendRadius?, rangedRadius?, creeperRadius?, seed?}', (a = {}) => {
     if (a.autoDefend !== undefined) combat.autoDefend = !!a.autoDefend
-    for (const k of ['useShield', 'crits', 'gapple', 'combo', 'fastStun']) if (a[k] !== undefined) combat.cfg[k] = !!a[k]
+    for (const k of ['useShield', 'crits', 'gapple', 'combo', 'fastStun', 'bow']) if (a[k] !== undefined) combat.cfg[k] = !!a[k]
     if (a.seed !== undefined) combat.rng = makeRng(Number(a.seed))
     for (const k of ['defendRadius', 'rangedRadius', 'creeperRadius']) if (a[k] !== undefined) combat.cfg[k] = Number(a[k])
     log('combat', `settings ${JSON.stringify({ autoDefend: combat.autoDefend, ...combat.cfg })}`)

@@ -1,0 +1,444 @@
+// From diamond gear to netherite: obsidian, a portal, ancient debris, the
+// upgrade template out of a bastion, and the smithing table.
+
+import { Abort, check, sleep, dropJunk, count, has, findItem, bestTool, tierOf, equipFor, digAt, placeAt, placeNear, ensureItem, collectDrops, waitCombat, Vec3 } from './core.js'
+import { tunnel, near } from './tunnel.js'
+
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+export const inNether = (bot) => /nether/.test(bot.game.dimension)
+const at = (bot, x, y, z) => bot.blockAt(new Vec3(x, y, z))
+const name = (bot, x, y, z) => at(bot, x, y, z)?.name ?? 'unloaded'
+const isAir = (n) => /^(cave_|void_)?air$/.test(n)
+const solid = (b) => !!b && b.boundingBox === 'block'
+const SMITHING = 'netherite_upgrade_smithing_template'
+const me = (bot) => bot.entity.position.floored()
+
+// ---------- obsidian ----------
+
+// Pour water beside a lava pool: the lava under it turns to obsidian, and the
+// water covers what is left, so nothing we stand next to can burn us. Then dig
+// from the spot the water comes from.
+export async function getObsidian(S, n) {
+  const { bot } = S
+  const start = count(bot, 'obsidian')
+  const need = () => n - count(bot, 'obsidian')
+  if (tierOf(bestTool(bot, 'pickaxe')?.name ?? '') < 3) throw new Error('obsidian needs a diamond pickaxe')
+  if (!has(bot, 'water_bucket')) await fillBucket(S)
+  for (let round = 0; need() > 0; round++) {
+    check(S)
+    if (round >= 6) throw new Error(`obsidian: only ${count(bot, 'obsidian') - start} of ${n}`)
+    const spots = poolSpots(S, Math.min(need(), 6))
+    if (!spots.length) throw new Error('no lava pool in range')
+    const goal = () => ({
+      end: (x, y, z) => spots.some((s) => s.x === x && s.y === y && s.z === z),
+      h: (x, y, z) => Math.min(...spots.map((s) => (Math.abs(s.x - x) + Math.abs(s.z - z)) * 12 + Math.abs(s.y - y) * 12)),
+    })
+    try { await tunnel(S, goal) } catch (err) {
+      if (err instanceof Abort) throw err
+      for (const s of spots) S.bad.add(`pool ${s}`)
+      continue
+    }
+    const here = me(bot)
+    S.bad.add(`pool ${here}`)
+    const stay = holdStill(bot, here)
+    try {
+      await pour(S, here)
+      await sleep(2500) // seven blocks at five ticks each
+      await digObsidian(S, here, need)
+    } finally { stay() }
+    S.log('survival', `obsidian: ${count(bot, 'obsidian') - start} in the bag, the rest is in the water`)
+    // The water carried the drops off, and turned the lava under the holes to
+    // obsidian too. Without it they lie still, on ground we can walk on.
+    await scoop(S, here)
+    await sleep(2000)
+    await collectDrops(S, here, 9, 15000)
+  }
+  return count(bot, 'obsidian') - start
+}
+
+// Places to stand beside a pool with at least `min` open lava sources within
+// reach of the arm.
+function poolSpots(S, min) {
+  const { bot } = S
+  const lava = bot.registry.blocksByName.lava
+  const pool = bot.findBlocks({ matching: (b) => b.type === lava.id && b.metadata === 0, maxDistance: 48, count: 4000 })
+    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+  const open = new Set(pool.map(String))
+  const out = new Map()
+  for (const p of pool) {
+    for (const [dx, dz] of SIDES) {
+      const s = new Vec3(p.x + dx, p.y + 1, p.z + dz)
+      if (out.has(String(s)) || S.bad.has(`pool ${s}`)) continue
+      if (!solid(bot.blockAt(s.offset(0, -1, 0))) || !isAir(bot.blockAt(s)?.name ?? '') || !isAir(name(bot, s.x, s.y + 1, s.z))) continue
+      let k = 0
+      for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) if (Math.hypot(x, z) <= 3.2 && open.has(String(s.offset(x, -1, z)))) k++
+      if (k >= min) out.set(String(s), s)
+    }
+  }
+  return [...out.values()].slice(0, 200)
+}
+
+async function pour(S, cell) {
+  const { bot } = S
+  bot.handBusy = true
+  try {
+    await bot.equip(findItem(bot, 'water_bucket'), 'hand')
+    await bot.lookAt(cell.offset(0.5, 0, 0.5), true)
+    await sleep(100)
+    bot.activateItem()
+    for (let i = 0; i < 20 && has(bot, 'water_bucket'); i++) await sleep(50)
+  } finally { bot.handBusy = false }
+  if (has(bot, 'water_bucket')) throw new Error('could not pour the water')
+}
+
+// Take the water at `cell` back.
+async function scoop(S, cell) {
+  const { bot } = S
+  for (let i = 0; i < 4 && !has(bot, 'water_bucket'); i++) {
+    await waitCombat(S)
+    if (bot.entity.position.distanceTo(cell.offset(0.5, 0, 0.5)) > 2.5) await walk(S, cell)
+    bot.handBusy = true
+    try {
+      await bot.equip(findItem(bot, 'bucket'), 'hand')
+      await bot.lookAt(cell.offset(0.5, 0.4, 0.5), true)
+      await sleep(100)
+      bot.activateItem()
+      for (let k = 0; k < 20 && !has(bot, 'water_bucket'); k++) await sleep(50)
+    } finally { bot.handBusy = false }
+  }
+}
+
+export async function fillBucket(S) {
+  const { bot } = S
+  if (!has(bot, 'bucket')) throw new Error('no bucket')
+  const water = bot.registry.blocksByName.water.id
+  const src = bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: 64, count: 200 })
+    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+  if (!src.length) throw new Error('no water in range')
+  await tunnel(S, (b) => {
+    const g = near(b, src[0], 1)
+    return { h: (x, y, z) => Math.min(...src.slice(0, 40).map((p) => (Math.abs(p.x - x) + Math.abs(p.z - z)) * 8 + Math.abs(p.y + 1 - y) * 8)), end: (x, y, z) => src.some((p) => Math.abs(p.x - x) + Math.abs(p.z - z) === 1 && (y === p.y + 1 || y === p.y)), g }
+  })
+  const here = bot.entity.position
+  const p = src.sort((a, b) => a.distanceTo(here) - b.distanceTo(here))[0]
+  bot.handBusy = true
+  try {
+    await bot.equip(findItem(bot, 'bucket'), 'hand')
+    await bot.lookAt(p.offset(0.5, 0.8, 0.5), true)
+    await sleep(100)
+    bot.activateItem()
+    for (let i = 0; i < 20 && !has(bot, 'water_bucket'); i++) await sleep(50)
+  } finally { bot.handBusy = false }
+  if (!has(bot, 'water_bucket')) throw new Error('the bucket stayed empty')
+}
+
+async function digObsidian(S, here, need) {
+  const { bot } = S
+  const id = bot.registry.blocksByName.obsidian.id
+  const eye = here.offset(0.5, 1.62, 0.5)
+  const gone = new Set()
+  while (need() > 0) {
+    check(S)
+    await waitCombat(S)
+    if (bot.entity.position.distanceTo(here.offset(0.5, 0, 0.5)) > 0.8) await walk(S, here)
+    const p = bot.findBlocks({ matching: id, maxDistance: 5, count: 60 })
+      .filter((q) => !gone.has(String(q)) && q.offset(0.5, 0.5, 0.5).distanceTo(eye) < 4.3 && !(q.x === here.x && q.z === here.z))
+      .sort((a, b) => a.distanceTo(here) - b.distanceTo(here))[0]
+    if (!p) break
+    gone.add(String(p))
+    const had = count(bot, 'obsidian')
+    const t0 = Date.now()
+    const ms = () => `${((Date.now() - t0) / 1000).toFixed(1)} s, digTime ${bot.digTime(bot.blockAt(p) ?? {})}, off ${bot.entity.position.distanceTo(here.offset(0.5, 0, 0.5)).toFixed(2)}, ground ${bot.entity.onGround}, ${bot.heldItem?.name}`
+    bot.handBusy = true
+    try {
+      await equipFor(S, bot.blockAt(p))
+      if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p}: ${ms()}`)
+      await bot.dig(bot.blockAt(p), true)
+      if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p}: dug, ${((Date.now() - t0) / 1000).toFixed(1)} s, now ${bot.blockAt(p)?.name}`)
+    } catch (err) {
+      if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p}: ${err.message}`)
+ if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
+    for (let i = 0; i < 6 && count(bot, 'obsidian') === had; i++) await sleep(50)
+  }
+}
+
+// The water pushes us off the edge, and digging while afloat takes five times
+// as long: step against it every tick.
+function holdStill(bot, cell) {
+  const keys = ['forward', 'back', 'left', 'right']
+  const tick = () => {
+    const p = bot.entity.position
+    const dx = cell.x + 0.5 - p.x
+    const dz = cell.z + 0.5 - p.z
+    const far = Math.hypot(dx, dz)
+    const yaw = bot.entity.yaw
+    const ahead = -Math.sin(yaw) * dx - Math.cos(yaw) * dz
+    const left = -Math.cos(yaw) * dx + Math.sin(yaw) * dz
+    const on = (v) => far > 0.1 && far < 2 && v > 0.07
+    bot.setControlState('forward', on(ahead))
+    bot.setControlState('back', on(-ahead))
+    bot.setControlState('left', on(left))
+    bot.setControlState('right', on(-left))
+  }
+  bot.on('physicsTick', tick)
+  return () => { bot.removeListener('physicsTick', tick); for (const k of keys) bot.setControlState(k, false) }
+}
+
+// Walk straight to a cell by hand, and stop before any step that is not safe.
+async function walk(S, cell, ms = 4000) {
+  const { bot } = S
+  const end = Date.now() + ms
+  try {
+    while (Date.now() < end) {
+      check(S)
+      const p = bot.entity.position
+      const dx = cell.x + 0.5 - p.x
+      const dz = cell.z + 0.5 - p.z
+      const d = Math.hypot(dx, dz)
+      if (d < 0.3) return true
+      const n = new Vec3(p.x + dx / d * Math.min(0.9, d), p.y + 0.2, p.z + dz / d * Math.min(0.9, d)).floored()
+      const feet = name(bot, n.x, n.y, n.z)
+      const under = name(bot, n.x, n.y - 1, n.z)
+      const ok = !/lava|fire|magma/.test(feet + under) && (feet === 'water' || under === 'water' || solid(at(bot, n.x, n.y - 1, n.z)))
+      if (!ok) return false
+      bot.look(Math.atan2(-dx, -dz), 0, true)
+      bot.setControlState('forward', true)
+      bot.setControlState('jump', p.y < cell.y - 0.3)
+      await sleep(25)
+    }
+    return false
+  } finally { bot.setControlState('forward', false); bot.setControlState('jump', false) }
+}
+
+// ---------- portal ----------
+
+// Carve the frame out of solid rock around us: closed on all sides, so nothing
+// can walk up while we build. Returns once we are on the other side.
+export async function buildPortal(S) {
+  const { bot } = S
+  if (count(bot, 'obsidian') < 10) throw new Error(`a portal needs 10 obsidian, have ${count(bot, 'obsidian')}`)
+  if (!has(bot, 'flint_and_steel')) throw new Error('no flint and steel')
+  const site = portalSite(S)
+  if (!site) throw new Error('no solid rock for a portal near by')
+  const { o, d } = site // o: left inner cell at the bottom, d: direction to the right one
+  const cell = (i, j) => o.offset(d.x * i, j, d.z * i)
+  await tunnel(S, () => ({ end: (x, y, z) => x === o.x && y === o.y && z === o.z, h: (x, y, z) => (Math.abs(o.x - x) + Math.abs(o.z - z)) * 10 + Math.abs(o.y - y) * 10 }))
+  for (const [i, j] of [[0, 2], [1, 1], [1, 0], [1, 2]]) await clear(S, cell(i, j))
+  const put = async (i, j) => { const p = cell(i, j); if (name(bot, p.x, p.y, p.z) === 'obsidian') return; await clear(S, p); await placeAt(S, 'obsidian', p) }
+  await stand(S, o)
+  for (let j = 0; j < 3; j++) await put(-1, j)
+  await put(0, 3)
+  await put(1, -1)
+  await stand(S, cell(1, 0))
+  for (let j = 0; j < 3; j++) await put(2, j)
+  await put(1, 3)
+  await put(0, -1)
+  await stand(S, cell(1, 0))
+  await light(S, cell(0, -1), cell(0, 0))
+  await enterPortal(S, cell(0, 0))
+}
+
+async function clear(S, p) {
+  const { bot } = S
+  for (let i = 0; i < 8; i++) {
+    const b = bot.blockAt(p)
+    if (!b || b.boundingBox === 'empty') return
+    await waitCombat(S)
+    bot.handBusy = true
+    try { await equipFor(S, b); await bot.dig(b, true) } finally { bot.handBusy = false }
+  }
+}
+
+async function stand(S, c) {
+  if (!(await walk(S, c))) throw new Error(`cannot stand at ${c}`)
+  await sleep(100)
+}
+
+// Around the frame (4 wide, 5 high) and one block further everything has to be
+// rock, or closed-off air of our own tunnel; no liquid anywhere near.
+function portalSite(S) {
+  const { bot } = S
+  const m = me(bot)
+  let best = null
+  for (let r = 0; r <= 10; r++) {
+    for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) for (let y = -4; y <= 6; y++) {
+      if (Math.max(Math.abs(x), Math.abs(z)) !== r) continue
+      for (const d of [new Vec3(1, 0, 0), new Vec3(0, 0, 1)]) {
+        const o = m.offset(x, y, z)
+        const k = siteCost(bot, o, d)
+        if (k === null) continue
+        const c = k + (Math.abs(x) + Math.abs(z) + Math.abs(y)) * 2
+        if (!best || c < best.c) best = { c, o, d }
+      }
+    }
+    if (best && r >= 3) return best
+  }
+  return best
+}
+function siteCost(bot, o, d) {
+  const w = new Vec3(d.z, 0, d.x) // across the frame
+  let air = 0
+  for (let i = -2; i <= 3; i++) for (let j = -2; j <= 4; j++) for (let k = -1; k <= 1; k++) {
+    const b = bot.blockAt(o.offset(d.x * i + w.x * k, j, d.z * i + w.z * k))
+    if (!b || /lava|water|bedrock|gravel|sand$|obsidian|spawner|chest|magma|fire|portal/.test(b.name)) return null
+    if (b.boundingBox !== 'block') { air++; if (k === 0 && (i === -2 || i === 3 || j === -2)) return null }
+  }
+  return air > 8 ? null : air * 3
+}
+
+async function light(S, floor, inside) {
+  const { bot } = S
+  for (let i = 0; i < 4; i++) {
+    await waitCombat(S)
+    bot.handBusy = true
+    try {
+      await bot.equip(findItem(bot, 'flint_and_steel'), 'hand')
+      await bot.activateBlock(bot.blockAt(floor), new Vec3(0, 1, 0))
+    } finally { bot.handBusy = false }
+    for (let k = 0; k < 10; k++) { await sleep(100); if (bot.blockAt(inside)?.name === 'nether_portal') return }
+  }
+  throw new Error('the portal does not light')
+}
+
+export async function enterPortal(S, cell) {
+  const { bot } = S
+  const from = bot.game.dimension
+  for (let i = 0; i < 4 && bot.game.dimension === from; i++) {
+    await walk(S, cell, 3000)
+    for (let k = 0; k < 100 && bot.game.dimension === from; k++) { check(S); await sleep(100) }
+    if (bot.game.dimension === from) { const c = cell.offset(1, 0, 0); await walk(S, c, 1000); await sleep(1000) }
+  }
+  if (bot.game.dimension === from) throw new Error('the portal did not take us')
+  for (let k = 0; k < 100 && !(bot.blockAt(bot.entity.position) && bot.entity.onGround); k++) await sleep(100)
+  await sleep(1000)
+  S.dug?.clear() // coordinates of the other side
+  S.portals ??= {}
+  S.portals[bot.game.dimension] = me(bot)
+  S.trail = [me(bot)]
+  S.log('survival', `through the portal: ${bot.game.dimension} at ${me(bot)}`)
+}
+
+// ---------- bastion ----------
+
+const LOOT = /template|netherite|ancient_debris|diamond|gold_ingot|iron_ingot|golden_apple|golden_carrot|cooked_|^arrow$|crossbow|_block$/
+
+// Chests of a bastion in the loaded chunks, nearest first.
+export function bastionChests(S) {
+  const { bot } = S
+  const id = bot.registry.blocksByName.chest.id
+  const wall = bot.registry.blocksArray.filter((b) => /^(chiseled_|cracked_)?polished_blackstone/.test(b.name)).map((b) => b.id)
+  return bot.findBlocks({ matching: id, maxDistance: 180, count: 60 })
+    .filter((p) => !S.bad.has(`chest ${p}`) && bot.findBlock({ point: p, matching: wall, maxDistance: 7 }))
+}
+
+// Open a chest from below, out of our own tunnel. Piglins only mind when they
+// see it, and through the floor nobody does.
+export async function lootChest(S, p) {
+  const { bot } = S
+  const below = (x, y, z) => x === p.x && z === p.z && (y === p.y - 2 || y === p.y - 3)
+  const beside = (x, y, z) => Math.abs(x - p.x) + Math.abs(z - p.z) === 1 && y <= p.y && y >= p.y - 2
+  // staying hidden is part of what a way costs, so it comes from below if it can
+  await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }))
+  await waitCombat(S)
+  await dropJunk(bot)
+  const got = {}
+  bot.handBusy = true
+  let w = null
+  try {
+    w = await Promise.race([bot.openContainer(bot.blockAt(p)), sleep(5000).then(() => { throw new Error('the chest does not open') })])
+    for (const it of w.containerItems()) {
+      if (!LOOT.test(it.name)) continue
+      try { await w.withdraw(it.type, null, it.count); got[it.name] = (got[it.name] ?? 0) + it.count } catch (err) { S.log('survival', `loot ${it.name}: ${err.message}`); break }
+    }
+  } finally {
+    if (w) bot.closeWindow(w)
+    await sleep(200)
+    bot.handBusy = false
+  }
+  S.log('survival', `chest at ${p}: ${JSON.stringify(got)}`)
+  return got
+}
+
+// Loot the bastions in sight until we hold `item`.
+export async function lootBastion(S, item = SMITHING) {
+  const { bot } = S
+  const all = {}
+  let opened = 0
+  for (;;) {
+    check(S)
+    if (has(bot, item)) return { found: true, opened, got: all }
+    const p = bastionChests(S)[0]
+    if (!p) return { found: false, opened, got: all }
+    S.bad.add(`chest ${p}`)
+    try {
+      const got = await lootChest(S, p)
+      opened++
+      for (const [k, v] of Object.entries(got)) all[k] = (all[k] ?? 0) + v
+    } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `chest at ${p}: ${err.message}`) }
+  }
+}
+
+// ---------- smithing ----------
+
+// prismarine-windows still thinks a smithing table has three slots; it has had
+// four since 1.20: template, item, ingot, result.
+export function patchSmithing(bot) {
+  if (bot._smithingPatch) return
+  bot._smithingPatch = true
+  bot._client.on('open_window', () => {
+    const w = bot.currentWindow
+    if (w?.type !== 'minecraft:smithing' || w.inventoryStart !== 3) return
+    w.inventoryStart = 4
+    w.inventoryEnd = 40
+    w.hotbarStart = 31
+    w.craftingResultSlot = 3
+    if (w.slots.length < 40) w.slots.push(null)
+  })
+}
+
+// Upgrade one diamond item.
+export async function upgrade(S, item) {
+  const { bot } = S
+  const to = item.replace('diamond_', 'netherite_')
+  for (const n of [SMITHING, 'netherite_ingot']) if (!has(bot, n)) throw new Error(`no ${n}`)
+  let t = bot.findBlock({ matching: bot.registry.blocksByName.smithing_table.id, maxDistance: 4 })
+  if (!t) {
+    if (!has(bot, 'smithing_table')) await ensureItem(S, 'smithing_table', 1)
+    t = await placeNear(S, 'smithing_table')
+    S.placed.push(t.position)
+  }
+  patchSmithing(bot)
+  // worn pieces have to come off first
+  const slot = [5, 6, 7, 8].find((s) => bot.inventory.slots[s]?.name === item)
+  if (slot) await bot.unequip({ 5: 'head', 6: 'torso', 7: 'legs', 8: 'feet' }[slot])
+  bot.handBusy = true
+  let w = null
+  try {
+    w = await bot.openBlock(t)
+    const find = (n) => { for (let i = w.inventoryStart; i < w.inventoryEnd; i++) if (w.slots[i]?.name === n) return i; return -1 }
+    const put = async (n, dest) => {
+      const from = find(n)
+      if (from < 0) throw new Error(`no ${n} in the bag`)
+      const many = w.slots[from].count > 1
+      await bot.clickWindow(from, 0, 0)
+      await bot.clickWindow(dest, 1, 0)
+      if (many) await bot.clickWindow(from, 0, 0)
+    }
+    await put(SMITHING, 0)
+    await put(item, 1)
+    await put('netherite_ingot', 2)
+    for (let i = 0; i < 40 && w.slots[3]?.name !== to; i++) await sleep(50)
+    if (w.slots[3]?.name !== to) throw new Error(`the smithing table shows ${w.slots[3]?.name ?? 'nothing'}`)
+    await bot.clickWindow(3, 0, 0)
+    let empty = -1
+    for (let i = w.inventoryStart; i < w.inventoryEnd && empty < 0; i++) if (!w.slots[i]) empty = i
+    await bot.clickWindow(empty, 0, 0)
+    await sleep(150)
+  } finally {
+    if (w) bot.closeWindow(w)
+    await sleep(200)
+    bot.handBusy = false
+  }
+  if (!has(bot, to)) throw new Error(`no ${to} after smithing`)
+  S.log('survival', `smithed ${to}`)
+}

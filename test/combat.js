@@ -436,6 +436,51 @@ async function main() {
       return { pass: r.applesEaten >= 1 && r.zombieKilled && !r.died, ...r }
     })
 
+    // Three targets that hang in the air, so only arrows can reach them.
+    await scenario('bow_still', async () => {
+      await prepMobFight()
+      const o = await buildArena(3400, 3000) // an open platform: the arena has a roof
+      await cmd(`fill ${o.x - 13} ${o.y} ${o.z - 13} ${o.x + 13} ${o.y + 3} ${o.z + 13} air`)
+      await cmd(`tp ${NAME} ${o.x} ${o.y} ${o.z}`)
+      await cmd(`give ${NAME} minecraft:bow`)
+      await cmd(`give ${NAME} minecraft:arrow 64`)
+      for (const [dx, dy, dz] of [[14, 4, 0], [0, 6, 22], [-28, 8, 0]]) {
+        await cmd(`summon minecraft:zombie ${o.x + dx} ${o.y + dy} ${o.z + dz} {NoAI:1b,PersistenceRequired:1b,Tags:["cb"],equipment:{head:{id:"minecraft:stone_button",count:1}}}`)
+      }
+      await sleep(800)
+      const t0 = Date.now()
+      let left
+      while (Date.now() - t0 < 55000 && (left = await count('@e[tag=cb]')) > 0) {
+        if (!(await bot.state()).task) await bot.act('fight', { target: 'zombie' })
+        await sleep(300)
+      }
+      await bot.act('stop', {})
+      const arrows = 64 - Number((await cmd(`clear ${NAME} minecraft:arrow 0`)).match(/(\d+)/)?.[1] ?? 0)
+      const r = { killed: 3 - left, arrows, secs: +((Date.now() - t0) / 1000).toFixed(1) }
+      await clearMobs()
+      return { pass: r.killed === 3, ...r }
+    })
+
+    // Low on health with splash healing: throw it at our feet and win.
+    await scenario('heal_potion', async () => {
+      await prepMobFight()
+      for (let i = 0; i < 2; i++) await cmd(`give ${NAME} minecraft:splash_potion[potion_contents={potion:"minecraft:strong_healing"}]`)
+      await sleep(800)
+      await cmd(`damage ${NAME} 12 minecraft:generic`)
+      const hp0 = await health(NAME)
+      await summon('zombie', 6, 0)
+      driving = true
+      driver()
+      const t0 = Date.now()
+      let hpMax = 0
+      while (Date.now() - t0 < 20000 && (await count('@e[tag=cb]')) > 0) { hpMax = Math.max(hpMax, await health(NAME)); await sleep(200) }
+      driving = false
+      const left = Number((await cmd(`clear ${NAME} minecraft:splash_potion 0`)).match(/(\d+)/)?.[1] ?? 0)
+      const r = { hpStart: hp0, hpMax, potionsUsed: 2 - left, zombieKilled: (await count('@e[tag=cb]')) === 0, died: (await score('cb_death')) > 0 }
+      await clearMobs()
+      return { pass: r.potionsUsed >= 1 && r.hpMax >= hp0 + 6 && r.zombieKilled && !r.died, ...r }
+    })
+
     const baselineDuel = (label, cfg, oppWeapon) => async () => {
       const opp = 'Sparring1'
       const child = await spar(opp)
