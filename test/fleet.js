@@ -171,7 +171,7 @@ async function runOne(t, server, id) {
     await sleep(1500)
     const from = await bot.pos()
     row.place = from?.map(Math.round)
-    const cmds = async (c) => { const r = await bot.at(c.replaceAll('TAG', tag).replaceAll('@p', name)); if (/unknown|incorrect|expected|invalid|cannot|error|<--/i.test(r)) row.setup = `${c.slice(0, 120)} => ${r.slice(0, 160)}` }
+    const cmds = async (c) => { const r = await bot.at(c.replaceAll('TAG', tag).replaceAll('@p', name).replaceAll('FOE', foe?.name ?? '')); if (/unknown|incorrect|expected|invalid|cannot|error|<--/i.test(r)) row.setup = `${c.slice(0, 120)} => ${r.slice(0, 160)}` }
     if (t.duel) {
       foe = new Bot(server, `E${id}`, BASE + 1000 + id, path.join(logs, `${t.name}_${id}_foe.log`))
       await foe.up()
@@ -183,14 +183,15 @@ async function runOne(t, server, id) {
     if (t.setup) await sleep(500) // the bot sees what was built a tick or two later
     bot.deaths = 0
     const start = Date.now()
-    if (foe) foe.api('/act', { action: 'fight', args: { target: name } }).catch(() => {})
+    // "~12" is 12 from where we start, also in at and origin.
+    const here = (args) => { for (const [i, k] of ['x', 'y', 'z'].entries()) if (/^~/.test(args[k])) args[k] = Math.floor(from[i]) + Number(args[k].slice(1) || 0); for (const v of [args.at, args.origin]) if (v) here(v); return args }
+    // The other player fights us, unless the test gives him something else to do.
+    if (foe) foe.api('/act', t.duel.act ? { action: t.duel.act.action, args: here({ ...t.duel.act.args }) } : { action: 'fight', args: { target: name } }).catch(() => {})
     if (t.act) {
       bot.ended = null
       const args = JSON.parse(JSON.stringify(t.act.args ?? {}).replaceAll('FOE', foe?.name ?? ''))
-      // "~12" is 12 from where we start.
-      for (const [i, k] of ['x', 'y', 'z'].entries()) if (/^~/.test(args[k])) args[k] = Math.floor(from[i]) + Number(args[k].slice(1) || 0)
       await sleep(250) // let the bot see the setup first
-      const r = await bot.api('/act', { action: t.act.action, args })
+      const r = await bot.api('/act', { action: t.act.action, args: here(args) })
       if (!r.ok && !t.pass.mayRefuse) throw new Error(`action refused: ${r.error}`)
       row.act = String(r.result ?? r.error ?? '').slice(0, 80)
     }
@@ -218,7 +219,7 @@ async function runOne(t, server, id) {
     if (p.has) { const bag = await bot.bag(); for (const [k, v] of Object.entries(p.has)) if ((bag[k] ?? 0) < v) fails.push(`${bag[k] ?? 0} of ${v} ${k}`) }
     if (p.moved) { const q = await bot.pos(); const d = q ? Math.hypot(q[0] - from[0], q[1] - from[1], q[2] - from[2]) : 0; if (d < p.moved) fails.push(`moved ${Math.round(d)} of ${p.moved}`) }
     if (p.dimension && !(await server.cmd(`data get entity ${name} Dimension`)).includes(p.dimension)) fails.push(`not in ${p.dimension}`)
-    if (p.ifServer && !/passed/.test(await server.cmd(`execute at ${name} ${p.ifServer.replaceAll('TAG', tag).replace(/^execute /, '')}`))) fails.push(`not true: ${p.ifServer}`)
+    if (p.ifServer && !/passed/.test(await server.cmd(`execute at ${name} ${p.ifServer.replaceAll('TAG', tag).replaceAll('FOE', foe?.name ?? '').replace(/^execute /, '')}`))) fails.push(`not true: ${p.ifServer}`)
     row.fails = fails
     row.pass = !fails.length
   } catch (err) {

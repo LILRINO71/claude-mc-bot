@@ -54,14 +54,26 @@ export async function travel(bot, task, args, stats, log) {
   let plannedAt = Date.now()
   const onPath = (r) => {
     if (process.env.DEBUG_TRAVEL) log('debug', `path ${r.status} len ${r.path.length} nodes ${r.visitedNodes} ${r.time?.toFixed?.(0)}ms, ${Date.now() - plannedAt}ms after plan`)
+    const work = r.path.findIndex((n) => n.toPlace.length || n.toBreak.length)
+    // While it is thinking we only walk: a dig it begins now goes on to the end,
+    // also when the way turns out to be another one.
+    if (r.status === 'partial' && work >= 0) r.path.length = work
+    // We walked on in the meantime, and this path starts with a block to place or
+    // dig back there: search again from here.
+    else if (work === 0 && Math.hypot(Math.floor(r.path[0].x) + 0.5 - bot.entity.position.x, Math.floor(r.path[0].z) + 0.5 - bot.entity.position.z) > 2.2) {
+      r.path.length = 0
+      strayed = true
+    }
     livePath = r.path
     if (r.status === 'partial') lastBusyAt = Date.now() // still thinking, and a new plan would start that over
     if (r.status === 'noPath' && r.path.length === 0) noPath = true
   }
   let livePath = null
+  let strayed = false
   const onReset = (reason) => { if (reason === 'stuck') stats.pathfinderStuck++ }
   bot.on('path_update', onPath)
   bot.on('path_reset', onReset)
+  bot.mobility.travelling = (bot.mobility.travelling ?? 0) + 1
   const sprintJump = () => sprintJumpTick(bot, livePath, stats)
   bot.on('physicsTick', sprintJump)
 
@@ -138,6 +150,7 @@ export async function travel(bot, task, args, stats, log) {
       }
       const now = Date.now()
       const p = bot.entity.position
+      if (strayed) { strayed = false; if (goal) pf.setGoal(goal) }
       if (!goal) plan('segment')
       else if (noPath) { sideTurn = (stats.replans % 2 ? 1 : -1) * Math.PI / 4; plan('no path') }
       else if (!pf.goal && !isFinal) plan('segment') // waypoint reached
@@ -177,6 +190,7 @@ export async function travel(bot, task, args, stats, log) {
     return 'aborted'
   } finally {
     if (fleeUntil && bot.reflex?.combat) bot.reflex.combat.autoDefend = savedAutoDefend
+    bot.mobility.travelling--
     bot.removeListener('death', onDeath)
     bot.removeListener('path_update', onPath)
     bot.removeListener('path_reset', onReset)
@@ -261,7 +275,8 @@ export function nextToLiquid(bot, pos) {
 
 // Jump while sprinting when the next 4 path nodes are on our level, straight
 // ahead, need no digging or placing, and have headroom: sprint-jumping covers
-// ~7 m/s against ~5.6 m/s for a plain sprint. Runs after pathfinder's own
+// ~7 m/s against ~5.6 m/s for a plain sprint. Not when a gap comes in the next
+// 6: we would come down on its edge, too fast and without a run-up. Runs after pathfinder's own
 // physicsTick handler, which set jump=false for this tick.
 export function sprintJumpTick(bot, path, stats) {
   const me = bot.entity
@@ -278,11 +293,15 @@ export function sprintJumpTick(bot, path, stats) {
   const fz = -Math.cos(me.yaw)
   const head = bot.blockAt(new Vec3(Math.floor(p.x), fy + 2, Math.floor(p.z)))
   if (!head || head.boundingBox !== 'empty') return
-  for (let i = 0; i < 4; i++) {
+  let last = p
+  for (let i = 0; i < 6 && i < path.length; i++) {
     const n = path[i]
+    if (n.parkour || i && Math.hypot(n.x - last.x, n.z - last.z) > 1.6) return
+    last = n
+    if (i >= 4) continue
     if (n.y !== fy || n.toBreak?.length || n.toPlace?.length) return
-    const vx = n.x + 0.5 - p.x
-    const vz = n.z + 0.5 - p.z
+    const vx = n.x - p.x // these nodes lie on the middle of their blocks
+    const vz = n.z - p.z
     const len = Math.hypot(vx, vz)
     if (len > 0.5 && (vx * fx + vz * fz) / len < 0.9) return // more than ~25 degrees off
     const above = bot.blockAt(new Vec3(n.x, fy + 2, n.z))

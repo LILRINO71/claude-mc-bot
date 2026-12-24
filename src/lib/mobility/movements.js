@@ -14,7 +14,7 @@
 //    them); we also add a big cost for standing *next to* lava, so a misstep or
 //    a mob hit can't knock the bot in.
 //  - water is slow (Baritone: 9.1 ticks per block in water vs 4.6 walking).
-//  - maxFallHeightNoWater = 3; with a water bucket Baritone allows 20.
+//  - maxFallHeightNoWater = 3 (maxDropNoWater 4 here); with a water bucket Baritone allows 20.
 //  - avoidance: a cost near hostile mobs (Baritone's mobAvoidanceRadius = 8).
 //  - pathfinder already has Baritone's avoidBreaking rules: dontCreateFlow
 //    (no breaking next to liquids) and dontMineUnderFallingBlock.
@@ -22,6 +22,7 @@
 import pathfinderPkg from 'mineflayer-pathfinder'
 import Move from 'mineflayer-pathfinder/lib/move.js'
 import { isHostile } from '../../reflex/combat.js'
+import { wholeBlocks } from '../survival/path.js'
 
 const { Movements } = pathfinderPkg
 
@@ -39,7 +40,7 @@ export const COSTS = {
   waterEdge: 0.15, // beside water (wet feet slow you, a shove puts you in)
   mobRadius: 8,
   mobCost: 1.5, // within mobRadius of a hostile mob (Baritone: x1.5 within 8)
-  maxDropNoWater: 3,
+  maxDropNoWater: 4, // counted down to the block we land on: a fall of three costs nothing
   maxDropBucket: 20,
 }
 
@@ -140,5 +141,6 @@ export function makeMovements(bot) {
     return node.y - b.position.y > 3 && floor.getProperties?.().waterlogged !== undefined ? null : b
   }
 
+  wholeBlocks(m)
   return m
 }

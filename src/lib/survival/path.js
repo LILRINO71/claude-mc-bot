@@ -1,5 +1,5 @@
 // Fixes for mineflayer-pathfinder 2.4.5 that only act while a survival task
-// runs (S.busy). Measured on the test server: before them most failed walks
+// (S.busy) or travel() runs. Measured on the test server: before them most failed walks
 // were not blocked at all, the bot stood still until the 30-60 s timeout.
 //
 //  1. It drops its path on every block change next to it, also for blocks it
@@ -31,10 +31,11 @@ export function patchPathfinder(S) {
   const orig = bot.listeners('blockUpdate').find((f) => f.toString().includes('isPositionNearPath'))
   if (!orig) { S.log('survival', 'pathfinder patch: listener not found, tunnelling will be slow'); return }
   bot._survivalPathPatch = true
+  const busy = () => S.busy || bot.mobility?.travelling > 0
 
   bot.removeListener('blockUpdate', orig)
   bot.on('blockUpdate', (oldBlock, newBlock) => {
-    if (S.busy && oldBlock && newBlock) {
+    if (busy() && oldBlock && newBlock) {
       const pos = newBlock.position
       if (S.digging?.equals(pos) && AIR.test(newBlock.name)) return
       if (bot.pathfinder.isBuilding() && oldBlock.boundingBox === 'empty' && newBlock.boundingBox === 'block' && pos.distanceTo(bot.entity.position) < 3) return
@@ -46,7 +47,7 @@ export function patchPathfinder(S) {
   bot.dig = (block, ...rest) => {
     // Two steps of one path can list the same block. Digging air never
     // finishes, so the bot would stand there until the timeout.
-    if (S.busy && AIR.test(block?.name ?? '')) return Promise.resolve()
+    if (busy() && AIR.test(block?.name ?? '')) return Promise.resolve()
     S.digging = block?.position ?? null
     return dig(block, ...rest)
   }
@@ -77,7 +78,7 @@ export function patchPathfinder(S) {
   // Runs before the follower takes over the same array.
   bot.prependListener('path_update', (r) => {
     for (const n of r.path) for (const p of n.toPlace) if (p.returnPos) p.returnPos.clone = () => stepBack(bot, p.returnPos)
-    if (!S.busy) return
+    if (!busy()) return
     for (let i = 0; i < r.path.length; i++) {
       const n = r.path[i]
       if (!Number.isInteger(n.x) || !Number.isInteger(n.z)) continue
