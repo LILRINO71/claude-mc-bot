@@ -6,7 +6,8 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { makeRng } from '../reflex/combat.js'
-import { hunt, playerRef } from '../lib/mobility/track.js'
+import { canFight, hunt, playerRef } from '../lib/mobility/track.js'
+import { makeMovements } from '../lib/mobility/movements.js'
 
 const { goals } = pathfinderPkg
 
@@ -14,17 +15,26 @@ export function install(bot, log) {
   const combat = bot.reflex.combat
   const actions = bot.actions
 
-  // Walk toward a far target with the pathfinder; the reflex takes over close in.
-  function approach(task, isDone) {
-    return (async () => {
-      while (!task.aborted && !isDone()) {
-        const t = combat.target
-        if (t && t.position.distanceTo(bot.entity.position) > 8) bot.pathfinder.setGoal(new goals.GoalFollow(t, 3), true)
-        else bot.pathfinder.setGoal(null)
-        await new Promise((r) => setTimeout(r, 250))
+  // Walk with the pathfinder to a target that is far away, up on a ledge or
+  // behind something; the reflex takes over where it can run straight at it.
+  async function approach(task, isDone) {
+    let goalOf = null
+    let blockedAt = null
+    while (!task.aborted && !isDone()) {
+      const t = combat.target
+      if (!t || canFight(bot, t, true)) blockedAt = null
+      else blockedAt ??= Date.now()
+      combat.walk = !!blockedAt && Date.now() - blockedAt > 300
+      if ((combat.walk ? t : null) !== goalOf) {
+        goalOf = combat.walk ? t : null
+        if (goalOf) bot.pathfinder.setMovements(makeMovements(bot))
+        bot.pathfinder.setGoal(goalOf && new goals.GoalFollow(goalOf, 2), !!goalOf)
       }
-      bot.pathfinder.setGoal(null)
-    })()
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    if (task.aborted) return // the task that stopped us has the pathfinder now
+    combat.walk = false
+    bot.pathfinder.setGoal(null)
   }
 
   // Players are known by name, so we can search for one that got away. A mob

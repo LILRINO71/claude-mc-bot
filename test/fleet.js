@@ -89,7 +89,7 @@ class Bot {
     for (let i = 0; i < 90; i++) { if (/passed/.test(await cmd(`execute in ${dim} if loaded ${x} ${y} ${z} if loaded ${x + 24} ${y} ${z + 24} if loaded ${x - 24} ${y} ${z - 24}`))) break; await sleep(1000) }
     await sleep(2000)
     const in_ = (c) => cmd(`execute in ${dim} run ${c}`)
-    await in_(`kill @e[type=!player,x=${x - 40},z=${z - 40},y=${y - 60},dx=80,dy=120,dz=80]`) // from an earlier test
+    await in_(`kill @e[type=!player,x=${x - 40},z=${z - 40},y=${where === 'surface' ? 40 : y - 60},dx=80,dy=120,dz=80]`) // from an earlier test
     if (where === 'surface') {
       // dry land near by
       for (let i = 0; i < 12; i++) {
@@ -187,7 +187,7 @@ async function runOne(t, server, id) {
       const s = await bot.api('/state').catch(() => null)
       if (s?.health !== undefined) row.low = Math.min(row.low, s.health)
       if (later.length || Date.now() - start < 4000) continue
-      if (t.pass.mobsDead ? await dead() : t.act && bot.ended) break
+      if (t.pass.mobsDead ? await dead() && (!t.pass.taskDone || bot.ended) : t.act && bot.ended) break // the task notices the last kill a moment later
     }
     row.seconds = Math.round((Date.now() - start) / 1000)
     if (!t.pass.mobsDead) await sleep(1500) // a last burn or fall

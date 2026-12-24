@@ -26,7 +26,7 @@
 // so the water and the landing reached the server in the same tick.
 
 import { Vec3 } from 'vec3'
-import { isHostile } from './combat.js'
+import { isHostile, shoots } from './combat.js'
 
 const FOOD_PRIORITY = [
   'enchanted_golden_apple', 'golden_apple', 'golden_carrot', 'cooked_beef', 'cooked_porkchop',
@@ -217,7 +217,7 @@ export class SurvivalReflex {
   enemyClose() {
     const { bot, combat } = this
     return Object.values(bot.entities).some((e) => e !== bot.entity && e.isValid && (e === combat.target || isHostile(e)) &&
-      e.position.distanceTo(bot.entity.position) < 6 && combat.canSee(e))
+      e.position.distanceTo(bot.entity.position) < (shoots(e) ? 16 : 6) && combat.canSee(e))
   }
 
   async eat() {
@@ -230,10 +230,12 @@ export class SurvivalReflex {
     // Do not start a 32-tick meal in a fight unless we are low, and then only
     // in a gap: we stand still for all of it. An enemy we cannot see does not
     // count, so we can eat behind our own walls. At food 0 waiting kills too.
-    if (this.combat.target && (!urgent || bot.food > 0 && this.enemyClose())) return
+    if ((this.combat.target || this.combat.group) && (!urgent || bot.food > 0 && this.enemyClose())) return
     // While an apple still works the next one would be wasted.
     const apples = this.combat.cd.tick >= this.combat.gappleAfter
-    const food = FOOD_PRIORITY.filter((n) => apples || !/golden_apple/.test(n)).map((n) => this.find(n)).find(Boolean)
+    const foods = FOOD_PRIORITY.filter((n) => apples || !/golden_apple/.test(n)).map((n) => this.find(n)).filter(Boolean)
+    // Golden apples are for a fight that goes badly, not for a small hunger.
+    const food = (bot.health > 10 ? foods.find((i) => !/golden_apple/.test(i.name)) : null) ?? foods[0]
     if (!food) return
     this.eating = true
     bot.handBusy = true
