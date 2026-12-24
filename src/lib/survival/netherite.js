@@ -259,7 +259,7 @@ async function chain(S, h) {
       await h.attempt('iron', async () => {
         const need = iron() - count(bot, 'iron_ingot')
         if (need > 0) {
-          await gatherOres(S, { raw_iron: need, coal: 16 }, { maxMs: 8 * 60000 })
+          await gatherOres(S, { raw_iron: need, coal: 22 }, { maxMs: 8 * 60000 })
           // The meat cooks beside the iron: it fills twice as much. The furnaces
           // stay, new ones cost less time than digging these up.
           const jobs = []

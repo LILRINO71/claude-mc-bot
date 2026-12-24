@@ -138,6 +138,7 @@ export class CombatReflex {
     this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
+    this.shutOut = new Map() // creeper id -> how often we shut it out
     // The server throws out a player who hits an arrow, an item or an orb.
     const attack = bot.attack.bind(bot)
     bot.attack = (e, swing) => { if (e && e !== bot.entity && e.type !== 'projectile' && !/^(item|experience_orb)$/.test(e.name ?? '')) attack(e, swing) }
@@ -1059,15 +1060,23 @@ export class CombatReflex {
     const taken = (p) => [bot.entity, ...Object.values(bot.entities)].some((e) => e.type !== 'object' && e.type !== 'orb' &&
       Math.abs(e.position.x - p.x - 0.5) < 0.5 + (e.width ?? 0.6) / 2 && Math.abs(e.position.z - p.z - 0.5) < 0.5 + (e.width ?? 0.6) / 2 &&
       p.y < e.position.y + (e.height ?? 1.8) && p.y + 1 > e.position.y)
+    const NEXT = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]
+    const held = (p) => NEXT.some(([x, y, z]) => bot.blockAt(p.offset(x, y, z))?.boundingBox === 'block')
     let spot = null
-    for (let s = 0.4; s < len && !spot; s += 0.2) {
+    let base = null
+    for (let s = 0.4; s < len; s += 0.2) {
       const p = eye.plus(to.scaled(s / len)).floored()
       const b = bot.blockAt(p)
       if (b?.boundingBox === 'block') return true // it cannot see us any more
-      if (b && !taken(p)) spot = p
+      if (!b || taken(p)) continue
+      // Nothing to put it against in an open cave: first the block below it.
+      const q = p.offset(0, -1, 0)
+      if (held(p)) spot ??= p
+      else if (bot.blockAt(q)?.boundingBox === 'empty' && !taken(q) && held(q)) base ??= q
     }
+    spot ??= base
     if (!spot) return false
-    for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+    for (const [x, y, z] of NEXT) {
       const against = bot.blockAt(spot.offset(x, y, z))
       if (against?.boundingBox !== 'block') continue
       this.walling = true
@@ -1151,6 +1160,17 @@ export class CombatReflex {
     }
     this.fleeing = false
     this.boomId = null
+
+    // In our own tunnel or shaft there is nowhere to run, and no room to knock it
+    // back: shut a creeper out before its fuse burns. Six blocks each, then fight.
+    if (!this.explicit && !this.group && !bot.handBusy && bot.entity.onGround) {
+      const c = Object.values(bot.entities).find((e) => e.name === 'creeper' && e.isValid && e.position.distanceTo(bot.entity.position) < 5 && (this.shutOut.get(e.id) ?? 0) < 6)
+      if (c && this.canSee(c) && this.cornered(c) && !this.walling && this.wallOff(c)) {
+        if (this.walling) this.shutOut.set(c.id, (this.shutOut.get(c.id) ?? 0) + 1) // a block went down
+        this.drive({})
+        return
+      }
+    }
 
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.

@@ -452,6 +452,7 @@ async function follow(S, steps) {
         if (Date.now() - t0 > 2500) return false
         await sleep(20)
       }
+      if (s.y < me().y - 0.5) await lid(S, s)
       const dug = []
       for (let k = 0; k < 24; k++) {
         const c = s.clear.find(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))
@@ -527,6 +528,21 @@ async function unguarded(S, b) {
   S.guarded = String(b.position)
   if (again) throw new Error(`${e.name} on guard there`)
   return false
+}
+
+// A creeper that follows us drops down the shaft onto our head, where no block
+// fits between us and no hit pushes it away. Close the shaft above while it is
+// still up there.
+async function lid(S, s) {
+  const { bot } = S
+  const me = bot.entity.position
+  if (Math.floor(me.x) !== s.x || Math.floor(me.z) !== s.z || attacker(bot) || bot.hazard) return
+  if (!Object.values(bot.entities).some((e) => e.name === 'creeper' && e.isValid && e.position.distanceTo(me) < 9 && e.position.y > me.y + 0.5)) return
+  const top = me.offset(0, 2, 0).floored()
+  for (let i = 0; i < 6; i++) if (!free(bot.blockAt(top.offset(0, i, 0)))) return // closed already
+  const item = FILL.find((n) => count(bot, n))
+  if (!item) return
+  try { await placeAt(S, item, top) } catch (err) { if (err instanceof Abort) throw err }
 }
 
 // Close every hole our digging made into a room, so that nothing sees us and
