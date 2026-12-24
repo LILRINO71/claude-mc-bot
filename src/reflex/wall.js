@@ -93,6 +93,20 @@ export class WallReflex {
     })
   }
 
+  // One block down they still come after us and drop into the hole. A block over
+  // our head leaves them no room to get in. In the open it needs something to
+  // hold on to: put that up while we fall.
+  async cap(f) {
+    const { bot, survival } = this
+    const top = f.offset(0, 1, 0)
+    const solid = (p) => bot.blockAt(p)?.boundingBox === 'block'
+    const v = SIDES.find((d) => solid(top.plus(d))) ?? SIDES.find((d) => !this.inWay(f.plus(d)) && !this.inWay(top.plus(d)))
+    if (!v) return
+    for (const p of [f.plus(v), top.plus(v)]) if (!solid(p) && !solid(top.plus(v))) await survival.fillCell(p)
+    // A hit on the way down lifts us again, and then we are in the way.
+    for (let i = 0; i < 25 && !solid(top); i++) await (bot.entity.position.y > top.y - 1.9 ? sleep(10) : survival.fillCell(top))
+  }
+
   // Two or three blocks down and a lid on top. Only through rock with rock
   // round it and a floor below.
   async burrow() {
@@ -115,6 +129,7 @@ export class WallReflex {
     await this.centre()
     await bot.equip(tool, 'hand')
     for (let d = 1; d <= deep; d++) {
+      if (d === 2) { await this.cap(f); await bot.equip(tool, 'hand') }
       for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(25)
       await bot.dig(at(f.offset(0, -d, 0)), true)
     }
@@ -145,6 +160,8 @@ export class WallReflex {
         if (bot.hazard === 'lava' || bot.hazard === 'fall') break
         let p = next()
         if (!left.length || !survival.stones().length) break
+        // Someone stands in a gap: away, straight down, before the others come.
+        if (left.some((q) => this.inWay(q)) && await this.burrow()) break
         if (p) {
           bot.handBusy = true
           // A hit or a fight moves us off the middle, or into another cell.
@@ -155,8 +172,6 @@ export class WallReflex {
           if (process.env.DEBUG_WALL) this.log('debug', `wall ${p}: ${ok ? 'closed' : 'refused'} at ${Date.now() - t0} ms, us at ${bot.entity.position.x.toFixed(2)} ${bot.entity.position.y.toFixed(2)} ${bot.entity.position.z.toFixed(2)}, holding ${bot.heldItem?.name}`)
           if (!ok) failed.set(String(p), (failed.get(String(p)) ?? 0) + 1)
         } else {
-          // Someone stands in the gap: away, straight down.
-          if (await this.burrow()) break
           bot.handBusy = false // no way down: the sword
           await sleep(200)
         }
