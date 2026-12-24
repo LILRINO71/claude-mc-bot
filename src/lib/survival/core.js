@@ -421,6 +421,8 @@ export function hostiles(bot, range) {
   return Object.values(bot.entities).filter((e) => e !== bot.entity && e.isValid && (isHostile(e) || bot.reflex?.combat?.attackedBy(e)) && e.position.distanceTo(bot.entity.position) <= range)
 }
 
+export const archers = (bot, range) => hostiles(bot, range).filter((e) => RANGED.test(e.name))
+
 async function flee(S) {
   const bot = S.bot
   const c = bot.reflex?.combat

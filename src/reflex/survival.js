@@ -405,6 +405,7 @@ export class SurvivalReflex {
         bot.equip(bucket, 'hand').catch(() => {}).finally(() => { this.equippingBucket = false })
       }
     }
+    if (swallows(ground) && ticksToImpact < 8) this.hold('sneak') // the server has to know before the bucket
     const eyeDist = dy + this.eyeHeight()
     const target = ground.position.offset(0.5, 1, 0.5)
     bot.lookAt(target, true)
@@ -974,12 +975,20 @@ export class SurvivalReflex {
     if (!eye) { this.inWall = 0; return null }
     // A teleport or a chunk arriving late can put us in a block for a tick.
     if (++this.inWall < 5) return null
+    this.takeHand() // a fight on top of it would stop the digging, and the steps
+    // A step to the side is quicker than digging: blocks we are in do not hold us.
+    const cell = me.position.floored()
+    const out = this.inWall < 40 && SIDES.map((s) => cell.plus(s)).filter((p) => this.standable(p))
+      .sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(me.position) - b.offset(0.5, 0, 0.5).distanceTo(me.position))[0]
+    if (out && !this.digging) { this.pausePath(); this.steerTo(out, { sprint: false, jump: false }); return 'suffocation' }
+    this.hold('forward', false)
     if (this.digging) return 'suffocation'
     if (!bot.canDigBlock?.(eye) && eye.hardness < 0) return null // bedrock: nothing to do
     this.digging = true
     this.stats.digOuts++
     this.pausePath()
-    bot.dig(eye, true).catch(() => {}).finally(() => { this.digging = false })
+    const tool = bot.pathfinder?.bestHarvestTool?.(eye)
+    Promise.resolve(tool && bot.equip(tool, 'hand')).then(() => bot.dig(eye, true)).catch(() => {}).finally(() => { this.digging = false })
     return 'suffocation'
   }
 

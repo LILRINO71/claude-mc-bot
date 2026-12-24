@@ -501,6 +501,19 @@ export class CombatReflex {
     return true
   }
 
+  // How far each fuse has burnt, of 30 ticks. It burns back as slowly as it
+  // burnt down, so a creeper that lit up a moment ago goes off much sooner.
+  trackFuses() {
+    this.fuses ??= new Map()
+    for (const e of Object.values(this.bot.entities)) {
+      if (e.name !== 'creeper') continue
+      const f = (this.fuses.get(e.id) ?? 0) + (this.fusing(e) ? 1 : -1)
+      if (f > 0) this.fuses.set(e.id, Math.min(f, 30))
+      else this.fuses.delete(e.id)
+    }
+    for (const id of this.fuses.keys()) if (!this.bot.entities[id]) this.fuses.delete(id)
+  }
+
   // A fusing creeper near us overrides any target: we run first.
   creeperEmergency() {
     const me = this.bot.entity.position
@@ -1083,19 +1096,19 @@ export class CombatReflex {
     // A fusing creeper beats everything else, eating included: run first.
     // Let go of a drawn bow or a meal, both make us walk. Only a water clutch in
     // the air keeps the hand and the camera.
+    this.trackFuses()
     const boom = this.creeperEmergency()
     if (boom && (!bot.handBusy || bot.entity.onGround)) {
       if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
       if (this.bow.drawn) this.bow.stop()
       else if ((this.eatingGapple || bot.reflex?.survival?.eating) && bot.usingHeldItem) this.bow.letGo()
-      if (this.boomId !== boom.id) { this.boomId = boom.id; this.boomSince = now; this.boomFrom = hdist(boom.position, bot.entity.position) }
+      if (this.boomId !== boom.id) { this.boomId = boom.id; this.boomFrom = hdist(boom.position, bot.entity.position) }
       this.ensureShield()
       // The fuse burns for 30 ticks, and a shield needs five before it holds. Half
       // way through we know whether running works: a wall, a doorway or a zombie
       // in the way and we are still there when it goes off.
       const gap = hdist(boom.position, bot.entity.position)
-      const burnt = now - this.boomSince
-      const late = burnt >= 14 && burnt < 45 && gap + Math.max(0, gap - this.boomFrom) * 0.8 < 5.5
+      const late = this.fuses.get(boom.id) >= 14 && gap + Math.max(0, gap - this.boomFrom) * 0.8 < 5.5
       const stuck = this.cornered(boom) && !this.wallOff(boom)
       if ((late || stuck) && this.hasShield() && !bot.handBusy) {
         // Nowhere to run and no block: a shield that faces the blast takes it.

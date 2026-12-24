@@ -4,7 +4,7 @@
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk, makeRoom,
-  goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
+  goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
@@ -729,8 +729,12 @@ export const foodCount = (bot) => count(bot, (n) => FOODS.includes(n))
 
 // Kill one animal of `kinds` within `range` and pick up the drops.
 const MEAT = { cow: 2, mooshroom: 2, pig: 2, sheep: 1.5, rabbit: 0.5 } // else 1
-export const game = (S, kinds = ANIMALS, range = 32) => Object.values(S.bot.entities)
-  .filter((x) => x.isValid && kinds.includes(x.name) && x.position.distanceTo(S.bot.entity.position) < range && !S.badMobs?.has(x.id))
+export const game = (S, kinds = ANIMALS, range = 32) => {
+  const shooters = archers(S.bot, 64) // no meat is worth a walk into a patrol
+  return Object.values(S.bot.entities)
+    .filter((x) => x.isValid && kinds.includes(x.name) && x.position.distanceTo(S.bot.entity.position) < range && !S.badMobs?.has(x.id) &&
+      !shooters.some((e) => e.position.distanceTo(x.position) < 20 && Math.abs(e.position.y - x.position.y) < 8))
+}
 
 // Walk on until there is an animal, not past it.
 export async function seekGame(S, dist = 64) {
@@ -892,6 +896,9 @@ async function digIn(S, { force = false, maxWaitMs = 12 * 60000, leave = true, u
   throw new Error(`burrow: ${why}`)
 }
 
+// Who would shoot at us as soon as we come up. Those in caves do not count.
+const snipers = (bot) => archers(bot, 28).filter((e) => e.position.y > bot.entity.position.y - 2)
+
 // Returns whether the way out is clear.
 async function waitMorning(S, { force = false, maxWaitMs, until = null, leave = true }) {
   const bot = S.bot
@@ -908,7 +915,7 @@ async function waitMorning(S, { force = false, maxWaitMs, until = null, leave = 
   const about = (r) => hostiles(bot, r).some((e) => e.position.y > bot.entity.position.y - 4)
   const day = Date.now()
   while ((!force || leave) && Date.now() - day < (force ? 30000 : 60000) && about(force ? 8 : 20)) { check(S); await sleep(500) }
-  return !about(6)
+  return !about(6) && !snipers(bot).length
 }
 
 // A mob still waits outside, and a creeper does not burn: go ten blocks through
@@ -916,8 +923,10 @@ async function waitMorning(S, { force = false, maxWaitMs, until = null, leave = 
 async function slipOut(S) {
   const bot = S.bot
   const me = bot.entity.position.floored()
-  const mob = hostiles(bot, 6).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0]
+  const mob = [...hostiles(bot, 6), ...snipers(bot)].sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0]
   if (!mob) return false
+  // Out of sight of a shooter takes more; without a pickaxe rock is too slow for that.
+  const far = snipers(bot).length && bestTool(bot, 'pickaxe') ? 26 : 10
   const away = me.minus(mob.position)
   S.log('survival', `${mob.name} outside: leaving under ground`)
   const stop = S.tunnelStop
@@ -927,7 +936,7 @@ async function slipOut(S) {
   try {
     for (const d of [...DIRS].sort((a, b) => b.dot(away) - a.dot(away)).slice(0, 2)) {
       try {
-        await tunnel(S, (b) => near(b, { x: me.x + d.x * 10, z: me.z + d.z * 10 }, 2), { tries: 3, strict: true })
+        await tunnel(S, (b) => near(b, { x: me.x + d.x * far, z: me.z + d.z * far }, 2), { tries: 3, strict: true })
         return true
       } catch (err) { if (err instanceof Abort) throw err }
     }

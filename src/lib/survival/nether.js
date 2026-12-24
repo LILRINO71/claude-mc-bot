@@ -351,9 +351,15 @@ async function frame(S, cell, c) {
   const put = async (i, j) => {
     const p = cell(i, j)
     for (let k = 0; k < 4 && bot.blockAt(p)?.name !== 'obsidian'; k++) {
-      await clear(S, p)
-      if (attacker(bot) || !me(bot).equals(post)) await stand(S, post)
-      await placeAt(S, 'obsidian', p)
+      try {
+        // The way back to our post may have closed this very cell against lava.
+        if (attacker(bot) || !me(bot).equals(post)) await stand(S, post)
+        await clear(S, p)
+        await placeAt(S, 'obsidian', p)
+      } catch (err) {
+        if (err instanceof Abort || k === 3) throw err
+        await sleep(250)
+      }
     }
   }
   if (!c.equals(o)) await put(0, -1)
