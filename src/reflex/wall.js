@@ -345,9 +345,12 @@ export class WallReflex {
         // Someone stands in a gap. The heavy ones: away, straight down, before the
         // others come. A lesser one: a hit, with whatever is in the hand, knocks it
         // out of the gap for long enough to close it.
-        const foe = left.map((q) => this.blocker(q)).find((e) => e && isHostile(e) && e.name !== 'creeper')
+        // A piglin that has nothing against us does not step aside either, and the
+        // brutes come in past it: angry company outside a closed wall costs nothing.
+        const inGap = left.map((q) => this.blocker(q)).filter((e) => e && e.type !== 'player' && e.name !== 'creeper')
+        const foe = inGap.find((e) => isHostile(e)) ?? (p ? undefined : inGap[0])
         const heavy = foe && HEAVY.test(foe.name)
-        if (heavy && await this.burrow()) break
+        if ((heavy || foe && !isHostile(foe)) && await this.burrow()) break
         if (foe && !p && shoves++ < 10) {
           const stone = survival.stones()[0] // in the hand now: the gap is open for a few ticks only
           if (stone && bot.heldItem?.type !== stone.type) await bot.equip(stone, 'hand')
