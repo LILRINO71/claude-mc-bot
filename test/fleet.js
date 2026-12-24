@@ -33,7 +33,7 @@ const servers = await Promise.all(PORTS.map(async (port) => {
   const rcon = await Rcon.connect({ host: '127.0.0.1', port: port + 5, password: 'localtest', timeout: 60000 })
   let tail = Promise.resolve()
   const cmd = (c) => { const p = tail.then(() => rcon.send(c)); tail = p.catch(() => {}); return p }
-  return { port, cmd, rcon, lane: 0, busy: 0, wild: WILD.includes(port), free: [] }
+  return { port, cmd, rcon, lane: Number(process.env.LANE ?? 0), busy: 0, wild: WILD.includes(port), free: [] }
 }))
 for (const s of servers) for (const c of [`gamerule spawn_mobs ${s.wild}`, 'time set noon', 'gamerule advance_time false', 'gamerule advance_weather false', 'weather clear', 'gamerule spawn_radius 0']) await s.cmd(c).catch(() => {})
 
