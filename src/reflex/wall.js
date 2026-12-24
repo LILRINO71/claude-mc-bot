@@ -259,14 +259,14 @@ export class WallReflex {
     if (ours()) survival.hold('forward', false)
   }
 
-  inWay(p) { return !!this.blocker(p) }
+  inWay(p, room) { return !!this.blocker(p, room) }
 
-  blocker(p) {
+  blocker(p, room = 0.2) {
     return Object.values(this.bot.entities).find((e) => {
       if (e === this.bot.entity || !e.isValid || e.type === 'object' || e.type === 'orb' || e.name === 'item' || e.name === 'experience_orb') return false
       const w = (e.width ?? 0.6) / 2
       const q = e.position
-      return q.x + w > p.x - 0.2 && q.x - w < p.x + 1.2 && q.z + w > p.z - 0.2 && q.z - w < p.z + 1.2 && q.y + (e.height ?? 1.9) > p.y && q.y < p.y + 1
+      return q.x + w > p.x - room && q.x - w < p.x + 1 + room && q.z + w > p.z - room && q.z - w < p.z + 1 + room && q.y + (e.height ?? 1.9) > p.y && q.y < p.y + 1
     })
   }
 
@@ -330,10 +330,13 @@ export class WallReflex {
       for (let i = 0; i < 8 && bot.handBusy; i++) await sleep(50)
       if (bot.targetDigBlock) bot.stopDigging()
       bot.handBusy = true
-      // The next cell to close, or none while someone stands in every gap.
+      // The next cell to close, or none while someone stands in every gap. One
+      // knocked back is barely out of it and returns within half a second, so
+      // that cell is tried too; the server's no costs a single tick.
       const next = () => {
         left = this.open(from).filter((p) => (failed.get(String(p)) ?? 0) < 4)
-        return left.find((q) => !this.inWay(q) && this.blockFor(q, left.length === 1))
+        const free = (room) => left.find((q) => !this.inWay(q, room) && this.blockFor(q, left.length === 1))
+        return free(0.2) ?? free(0)
       }
       while (Date.now() - t0 < 8000 && bot.health > 0) {
         if (bot.hazard === 'lava' || bot.hazard === 'fall') break
@@ -346,9 +349,11 @@ export class WallReflex {
         const heavy = foe && HEAVY.test(foe.name)
         if (heavy && await this.burrow()) break
         if (foe && !p && shoves++ < 10) {
+          const stone = survival.stones()[0] // in the hand now: the gap is open for a few ticks only
+          if (stone && bot.heldItem?.type !== stone.type) await bot.equip(stone, 'hand')
           bot.lookAt(foe.position.offset(0, foe.height * 0.7, 0), true)
           bot.attack(foe)
-          for (let i = 0; i < 10 && !next(); i++) await sleep(25)
+          for (let i = 0; i < 20 && !next(); i++) await sleep(15)
           continue
         }
         if (foe && !p && !heavy && await this.burrow()) break
@@ -360,7 +365,7 @@ export class WallReflex {
           if (!p) continue
           const ok = await survival.fillCell(this.blockFor(p, left.length === 1))
           if (process.env.DEBUG_WALL) this.log('debug', `wall ${p}: ${ok ? 'closed' : 'refused'} at ${Date.now() - t0} ms, us at ${bot.entity.position.x.toFixed(2)} ${bot.entity.position.y.toFixed(2)} ${bot.entity.position.z.toFixed(2)}, holding ${bot.heldItem?.name}`)
-          if (!ok) failed.set(String(p), (failed.get(String(p)) ?? 0) + 1)
+          if (!ok && !this.inWay(p, 0.7)) failed.set(String(p), (failed.get(String(p)) ?? 0) + 1)
         } else {
           pause = 1500 // no way out: time for the sword, or a golden apple
           break
