@@ -88,8 +88,10 @@ class Bot {
   at(c) { return this.server.cmd(`execute at ${this.name} run ${c}`) }
   async pos() { const m = (await this.server.cmd(`data get entity ${this.name} Pos`)).match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/); return m ? m.slice(1).map(Number) : null }
 
-  async place(where, x, z) {
+  // at: [x, z] on the surface, to play a place from an earlier run again
+  async place(where, x, z, at) {
     const { cmd } = this.server
+    if (at) [x, z] = at
     let far = 0
     if (where === 'bastion') { // in closed rock beside the nearest one
       const m = (await cmd(`execute in the_nether positioned ${x} 40 ${z} run locate structure bastion_remnant`)).match(/\[(-?\d+), ~, (-?\d+)\]/)
@@ -118,8 +120,9 @@ class Bot {
       const ring = []
       for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) ring.push([i * 20, j * 20])
       ring.sort((p, q) => Math.hypot(...p) - Math.hypot(...q))
-      let found = false
-      for (const [ox, oz] of [[0, 0], [220, 0], [-220, 0], [0, 220], [0, -220]]) {
+      let found = !!at
+      if (at) this.spot = at
+      else for (const [ox, oz] of [[0, 0], [220, 0], [-220, 0], [0, 220], [0, -220]]) {
         await in_(`tp ${this.name} ${x + ox} 200 ${z + oz}`)
         const there = (a, b) => cmd(`execute in overworld if loaded ${a} 0 ${b}`).then((m) => /passed/.test(m))
         for (let i = 0; i < 40 && !(await Promise.all([there(x + ox, z + oz), there(x + ox + 48, z + oz + 48), there(x + ox - 48, z + oz - 48)])).every(Boolean); i++) await sleep(500)
@@ -195,7 +198,7 @@ async function runOne(t, server, id) {
     const bad = [...(t.setup ?? []), ...(t.during ?? []).map((d) => d.cmd)].find((c) => BANNED.test(c))
     if (bad) throw new Error(`command not allowed: ${bad}`)
     await bot.up()
-    await bot.place(t.where, x, z)
+    await bot.place(t.where, x, z, t.at)
     await bot.equip(t.kit ?? [], t.gear)
     await sleep(1500)
     const from = await bot.pos()

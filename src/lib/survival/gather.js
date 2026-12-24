@@ -25,8 +25,7 @@ export function isNight(bot) {
 }
 
 // Is the sky open above our head (nothing solid for 40 blocks)?
-export function exposed(bot) {
-  const p = bot.entity.position.floored()
+export function exposed(bot, p = bot.entity.position.floored()) {
   for (let dy = 2; dy < 40; dy++) {
     const b = bot.blockAt(p.offset(0, dy, 0))
     if (!b) return true
@@ -37,7 +36,30 @@ export function exposed(bot) {
 
 // ---------- exploring ----------
 
-// From a cave or mine back to open sky: the way we came, else stairs up.
+// The nearest cell under open sky that needs no digging: out from under an
+// overhang, or through the mouth of a cave. Null when there is none near.
+function wayOut(bot, max = 6000) {
+  const at = (p) => bot.blockAt(p)
+  const stand = (p) => isFree(at(p)) && isFree(at(p.offset(0, 1, 0))) && isSolid(at(p.offset(0, -1, 0)))
+  const from = feet(bot)
+  const seen = new Set([key(from)])
+  const queue = [from]
+  for (let i = 0; i < queue.length && i < max; i++) {
+    const p = queue[i]
+    if (i && exposed(bot, p)) return p
+    for (const d of DIRS) {
+      const q = p.plus(d)
+      const up = q.offset(0, 1, 0)
+      let to = null
+      if (isFree(at(q)) && isFree(at(up))) { for (let y = 0; y <= 3 && !to && isFree(at(q.offset(0, -y, 0))); y++) if (stand(q.offset(0, -y, 0))) to = q.offset(0, -y, 0) } else if (stand(up) && isFree(at(p.offset(0, 2, 0)))) to = up
+      if (to && !seen.has(key(to))) { seen.add(key(to)); queue.push(to) }
+    }
+  }
+  return null
+}
+
+// From a cave or mine back to open sky: the way we came, a way to walk, else
+// stairs up.
 // Searching for trees down there finds nothing.
 async function climb(S) {
   const bot = S.bot
@@ -48,6 +70,12 @@ async function climb(S) {
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
   if (S.trail?.length > 1) {
     try { await goBack(S, () => exposed(bot)) } catch (err) { if (err instanceof Abort) throw err }
+    if (exposed(bot)) return true
+  }
+  const out = wayOut(bot)
+  if (out) {
+    S.log('survival', `walking out at ${out}`)
+    try { await goto(S, new goals.GoalBlock(out.x, out.y, out.z), { timeout: 40000, dig: false }) } catch (err) { if (err instanceof Abort) throw err }
     if (exposed(bot)) return true
   }
   // A search from a big cave runs out of time, so dig stairs like a player.
