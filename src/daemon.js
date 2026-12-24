@@ -16,6 +16,7 @@ import { SurvivalReflex } from './reflex/survival.js'
 import { safeHands } from './reflex/hands.js'
 import { WallReflex } from './reflex/wall.js'
 import { watchDesync } from './reflex/resync.js'
+import { shiftShapes } from './reflex/shapes.js'
 import { Actions } from './actions.js'
 import { startControl } from './control.js'
 import fs from 'node:fs'
@@ -97,6 +98,7 @@ function createBot() {
     const survival = new SurvivalReflex(bot, combat, log)
     safeHands(bot, log)
     watchDesync(bot, log)
+    shiftShapes(bot)
     const wall = new WallReflex(bot, combat, survival, log)
     bot.reflex = { cooldown, combat, survival, wall }
     bot.actions = new Actions(bot, log)
