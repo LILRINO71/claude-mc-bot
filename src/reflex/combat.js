@@ -1088,7 +1088,15 @@ export class CombatReflex {
       if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
       if (this.bow.drawn) this.bow.stop()
       else if ((this.eatingGapple || bot.reflex?.survival?.eating) && bot.usingHeldItem) this.bow.letGo()
-      if (this.cornered(boom) && !this.wallOff(boom) && this.hasShield() && !bot.handBusy) {
+      if (this.boomId !== boom.id) { this.boomId = boom.id; this.boomSince = now; this.boomFrom = hdist(boom.position, bot.entity.position) }
+      this.ensureShield()
+      // The fuse burns for 30 ticks, and a shield needs five before it holds. Half
+      // way through we know whether running works: a wall, a doorway or a zombie
+      // in the way and we are still there when it goes off.
+      const gap = hdist(boom.position, bot.entity.position)
+      const burnt = now - this.boomSince
+      const late = burnt >= 14 && burnt < 45 && gap + Math.max(0, gap - this.boomFrom) * 0.8 < 5.5
+      if ((late || this.cornered(boom) && !this.wallOff(boom)) && this.hasShield() && !bot.handBusy) {
         // Nowhere to run and no block: a shield that faces the blast takes it.
         bot.lookAt(boom.position.offset(0, (boom.height ?? 1.7) * 0.5, 0), true)
         this.drive({})
@@ -1099,6 +1107,7 @@ export class CombatReflex {
       return
     }
     this.fleeing = false
+    this.boomId = null
 
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.

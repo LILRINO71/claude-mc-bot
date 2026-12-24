@@ -730,7 +730,7 @@ export const foodCount = (bot) => count(bot, (n) => FOODS.includes(n))
 // Kill one animal of `kinds` within `range` and pick up the drops.
 const MEAT = { cow: 2, mooshroom: 2, pig: 2, sheep: 1.5, rabbit: 0.5 } // else 1
 export const game = (S, kinds = ANIMALS, range = 32) => Object.values(S.bot.entities)
-  .filter((x) => kinds.includes(x.name) && x.position.distanceTo(S.bot.entity.position) < range && !S.badMobs?.has(x.id))
+  .filter((x) => x.isValid && kinds.includes(x.name) && x.position.distanceTo(S.bot.entity.position) < range && !S.badMobs?.has(x.id))
 
 // Walk on until there is an animal, not past it.
 export async function seekGame(S, dist = 64) {
@@ -756,7 +756,7 @@ export async function hunt(S, kinds = ANIMALS, range = 32) {
       return true // the caller looks again; it only explores when none is left
     }
   }
-  if (!e.isValid || e.position.distanceTo(bot.entity.position) > 12) return true
+  if (!e.isValid || e.position.distanceTo(bot.entity.position) > 12) { await sleep(200); return true } // the caller looks again at once
   const end = Date.now() + 30000
   let last = e.position.clone()
   let fights = 0
