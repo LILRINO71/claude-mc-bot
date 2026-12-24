@@ -251,9 +251,15 @@ export class Builder {
     return !!s && Math.abs(p.x - s.x - 0.5) < 0.9 && Math.abs(p.z - s.z - 0.5) < 0.9 && p.y > s.base + 2.9
   }
 
-  // The same with every mob near us too far below to hit us or to be hit. That
-  // fight can only happen on the ground.
-  aloft() { return this.high() && !hostiles(this.bot, 5).some((e) => e.position.y > this.bot.entity.position.y - 2.5) }
+  // On top of our own building, too high to step off.
+  onTop() {
+    const p = this.bot.entity.position
+    return p.y > this.plan.y0 + 2.9 && this.solidPlan(Math.floor(p.x), Math.floor(p.y - 0.1), Math.floor(p.z))
+  }
+
+  // Up on either, with every mob near us too far below to hit us or to be hit.
+  // That fight can only happen on the ground.
+  aloft() { return (this.high() || this.onTop()) && !hostiles(this.bot, 5).some((e) => e.position.y > this.bot.entity.position.y - 2.5) }
 
   // An archer in range that sees us, at any height: on foot the combat reflex
   // only goes for those on about our own level. When they have stopped us ten
@@ -442,9 +448,21 @@ export class Builder {
   dropStack() { this.stack = [] }
 
   async go(cell) {
+    const c = this.bot.reflex?.combat
+    // Up here a mob on the ground must not turn us round at every step.
+    if (this.aloft()) for (const e of hostiles(this.bot, 16)) if (e.position.y < this.bot.entity.position.y - 2.5 && !c?.bow?.armed(e)) c?.ignored?.set(e.id, Date.now() + 3000)
     const ok = await follow(this.S, pathTo(cell))
     if (!ok) { check(this.S); this.slips = (this.slips ?? 0) + 1 }
     return ok
+  }
+
+  // Off a roof that is too high to step down from: a drop of five blocks costs
+  // one heart. Not on to a creeper.
+  async jumpDown(from) {
+    if (this.bot.health < 12 || !this.onTop()) return false
+    const creepers = hostiles(this.bot, 12).filter((e) => e.name === 'creeper')
+    const { found } = flood(this.bot, [from], this.box, { drop: 5, until: (c) => c.from && c.from.h - c.h > 3 && !creepers.some((e) => dist(c, e.position) < 5) })
+    return !!found && this.go(found)
   }
 
   // Blocks with nothing to click yet: lead a short chain of scaffold blocks to
@@ -509,6 +527,7 @@ export class Builder {
         // and later when nothing else can be done.
         const trapped = !this.stack.length && groups.length && (!open.length || !this.begun) && ![...where.all.values()].some((c) => this.isHome(c))
         this.begun = true
+        if (trapped && await this.jumpDown(where.me)) { progress(); continue }
         if (trapped && (this.outs = (this.outs ?? 0) + 1) < 6) {
           if (!await S.climbOut(this.plan, where.all)) await S.climbOut(this.plan)
           progress()
@@ -555,7 +574,7 @@ export class Builder {
         if (here.length && bot.entity.onGround && await this.work(g.id === 'dig' ? here.slice(0, 6) : here.slice(0, 12))) { progress(); continue }
         // Mobs at the foot of the pillar stop every step we try: go down and fight.
         const c = bot.reflex?.combat
-        if (this.aloft() && c?.autoDefend && c.defenseTarget() && await this.retreat(where)) continue
+        if (this.high() && this.aloft() && c?.autoDefend && c.defenseTarget() && await this.retreat(where)) continue
 
         // What did not work from here (it would lock us in, for one) may work from another place.
         const spot = await this.findStand(g.jobs, where, near.filter((j) => !g.jobs.includes(j)))
