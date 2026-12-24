@@ -359,7 +359,7 @@ export function canFight(bot, e, holding = false) {
   if (d <= 3.6) return true
   if (d < 30 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e)) return true
   if (d > (holding ? 14 : 10)) return false
-  if (!bot.entity.onGround) return holding
+  if (!bot.entity.onGround && !bot.entity.isInWater) return holding
   return !!walkLine(bot, me, groundBelow(bot, e.position))
 }
 

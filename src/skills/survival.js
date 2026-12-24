@@ -48,6 +48,7 @@ export async function install(bot, log) {
     }
   }
 
+  if (bot.reflex.wall) bot.reflex.wall.auto = () => S.busy
   patchPathfinder(S)
 
   // Run fn as the bot's current task; returns immediately.

@@ -12,6 +12,8 @@ const MELEE = /^(zombie|husk|zombie_villager|piglin_brute|zombified_piglin|withe
 const TIER = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
 // swords: 4 to 8 damage, 1.6 hits a second; axes: 7 to 10 damage, about one
 const dps = (i) => { const t = TIER[i.name.split('_')[0]] ?? 0; return i.name.endsWith('_sword') ? (4 + t) * 1.6 : (t ? 9 : 7) * (t > 1 ? 0.9 : 0.8) }
+const POINTS = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1], iron: [2, 6, 5, 2], turtle: [2, 0, 0, 0], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3] }
+export const armourPoints = (bot) => bot.inventory.slots.slice(5, 9).reduce((n, i, k) => n + (POINTS[i?.name.split('_')[0]]?.[k] ?? 0), 0)
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new Vec3(x, 0, z))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -22,6 +24,7 @@ export class WallReflex {
     this.survival = survival
     this.log = log
     this.on = false
+    this.auto = null
     this.busy = false
     this.after = 0
     this.stats = { closed: 0 }
@@ -30,9 +33,26 @@ export class WallReflex {
 
   tick() {
     const bot = this.bot
-    if (!this.on || this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
-    const from = this.threat()
-    if (from && this.open().length) this.close(from).then((shut) => shut && this.on && this.fight())
+    if (this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
+    const from = this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null
+    if (!from) return
+    const open = this.open().length
+    if (open && this.survival.stones().reduce((n, i) => n + i.count, 0) > open) this.close(from).then((shut) => shut && this.fight())
+  }
+
+  // auto(): is a task running that wants to be left alone? Then a group that our
+  // armour does not hold up against sends us behind a wall, also in the
+  // Overworld: three zombies on hard kill a player without any in five hits.
+  group() {
+    const { bot, combat } = this
+    const armour = armourPoints(bot)
+    const many = armour < 10 ? 3 : armour < 16 ? 4 : 99
+    const me = bot.entity.position
+    const near = Object.values(bot.entities)
+      .filter((e) => e !== bot.entity && e.isValid && e.name !== 'creeper' && isHostile(e) && Math.abs(e.position.y - me.y) < 4 && e.position.distanceTo(me) < 8)
+      .filter((e) => combat.canSee(e))
+      .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
+    return near.length >= many ? near[0] : null
   }
 
   // Walled in, with the enemy outside: open one side at foot height and crouch.

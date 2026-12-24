@@ -362,18 +362,13 @@ export async function waitCombat(S, maxMs = 60000) {
 // Half dead with a mob on us: close the cell we stand in, heal in there and
 // come out again. A group of zombies kills a player without armour in five hits,
 // also one that runs. False when there are not enough stones for it.
-const POINTS = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1], iron: [2, 6, 5, 2], turtle: [2, 0, 0, 0], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3] }
-const armourPoints = (bot) => bot.inventory.slots.slice(5, 9).reduce((n, i, k) => n + (POINTS[i?.name.split('_')[0]]?.[k] ?? 0), 0)
 async function wallUp(S) {
   const bot = S.bot
   const wall = bot.reflex?.wall
   if (!wall || wall.on || wall.busy || bot.reflex.combat.explicit || Date.now() < (S.wallAfter ?? 0)) return false
-  const near = hostiles(bot, 7).filter((e) => e.name !== 'creeper')
-  // Hurt, or a group that our armour does not hold up against: three on hard
-  // kill a player without any in five hits.
-  const group = near.filter((e) => bot.reflex.combat.canSee(e)).length >= (armourPoints(bot) < 10 ? 3 : armourPoints(bot) < 16 ? 4 : 99)
+  const group = wall.group()
   if (!group && (bot.health > 11 || !canHeal(bot))) return false
-  const foe = near[0]
+  const foe = group ?? hostiles(bot, 7).find((e) => e.name !== 'creeper')
   if (!foe || wall.survival.stones().reduce((n, i) => n + i.count, 0) <= wall.open().length) return false
   wall.on = true
   try {

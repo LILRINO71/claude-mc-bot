@@ -31,7 +31,7 @@ const HOSTILE = new Set([
 const RUN_FROM = new Set(['creaking', 'warden'])
 const RANGED = new Set(['skeleton', 'stray', 'bogged', 'parched', 'pillager', 'witch', 'blaze', 'ghast'])
 // Drowned with a trident, piglins with a crossbow and players shoot as well.
-const shoots = (e) => RANGED.has(e.name) || /^(bow|crossbow|trident)$/.test(e.equipment?.[0]?.name ?? '')
+export const shoots = (e) => RANGED.has(e.name) || /^(bow|crossbow|trident)$/.test(e.equipment?.[0]?.name ?? '')
 // Mob melee reach (1.20.5+): the mob's box grown by sqrt(2.04) - 0.6 = 0.828
 // sideways must touch our box. In centre-to-centre horizontal distance that is
 // mob half-width + 0.828 + our half-width (0.3).
@@ -98,10 +98,31 @@ const drawing = (e) => (e.name === 'blaze' || e.name === 'ghast' ? (Number(e.met
 const shotLead = (e) => {
   if (e.name === 'blaze') return 45
   if (e.name === 'ghast') return 0
-  return { crossbow: 99, trident: 26 }[e.equipment?.[0]?.name] ?? 8
+  return { crossbow: 99, trident: 26 }[e.equipment?.[0]?.name] ?? 12
 }
 // What a fight needs in the hotbar.
 const FIGHT_ITEM = /sword|mace|bow|trident|shield|totem|apple|pearl|bucket|potion|wind_charge/
+
+// Vanilla numbers: attack damage of what is in the hand, armor points, and what
+// is left of a hit after them.
+const MATERIALS = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
+function weaponDamage(name = '') {
+  const m = MATERIALS.findIndex((x) => name.startsWith(x))
+  if (name.endsWith('_sword')) return [4, 4, 5, 5, 6, 7, 8][m]
+  if (name.endsWith('_axe')) return [7, 7, 9, 9, 9, 9, 10][m]
+  return { mace: 6, trident: 9 }[name] ?? 1
+}
+function armorPoints(name = '') {
+  const part = ['helmet', 'chestplate', 'leggings', 'boots'].findIndex((x) => name.endsWith(x))
+  const of = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], copper: [2, 4, 3, 1], chainmail: [2, 5, 4, 1], iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2] }
+  return of[name.split('_')[0]]?.[part] ?? 0
+}
+function hurtOf(damage, armor, items) {
+  const tough = items.reduce((n, i) => n + (/^diamond/.test(i?.name) ? 2 : /^netherite/.test(i?.name) ? 3 : 0), 0)
+  return damage * (1 - Math.min(20, Math.max(armor / 5, armor - 4 * damage / (tough + 8))) / 25)
+}
+
+const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
 
 export class CombatReflex {
   constructor(bot, cooldown, log) {
@@ -111,6 +132,7 @@ export class CombatReflex {
     this.target = null
     this.explicit = false // target was ordered (fight/duel), not picked by us
     this.group = null // { radius } while clearing an area
+    this.walk = false // a task walks us to the target on a path
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
     this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
@@ -130,6 +152,7 @@ export class CombatReflex {
     this.hitsBy = new Map() // player id -> { n, at }: hits on us and the tick of the last
     this.fruitless = new Map() // entity id -> how long a group fight got nowhere with it
     this.ignored = new Map() // entity id -> time until which we leave it alone: we cannot get at it
+    this.dead = new Set() // entity ids of the fallen: they lie there for a second yet
     this.seenIdle = new Set() // ranged mobs we have seen not drawing
     this.shieldUp = false
     this.shieldSince = 0
@@ -177,8 +200,13 @@ export class CombatReflex {
       if (gap >= 8 && gap <= 40) this.swingGaps.set(e.id, [...(this.swingGaps.get(e.id) ?? []), gap].slice(-5))
       this.lastSwing.set(e.id, this.cd.tick)
       // Hits that our shield takes do not hurt us, but he is still at it.
-      if (this.shieldUp && this.attackedBy(e) && hdist(e.position, bot.entity.position) < 5) this.hitsBy.get(e.id).at = this.cd.tick
+      const h = this.hitsBy.get(e.id)
+      if (!h || !this.shieldUp || hdist(e.position, bot.entity.position) >= 5) return
+      if (this.cd.tick - this.blockedAt <= 2) h.n++
+      if (h.n >= 2) h.at = this.cd.tick
     })
+    this.blockedAt = -100 // tick our shield last took a hit
+    bot.on('soundEffectHeard', (name, at) => { if (/shield.block/.test(name) && at.distanceTo(bot.entity.position) < 1) this.blockedAt = this.cd.tick })
     // The shot itself, with who fired it. A crossbow gives no sign before it,
     // and a drowned holds its trident up all the time between two throws.
     bot._client.on('spawn_entity', (p) => {
@@ -209,6 +237,7 @@ export class CombatReflex {
       // The body lies there for another second: nobody fights it any more.
       if (e !== bot.entity) e.isValid = false
       this.hitsBy.delete(e.id)
+      this.dead.add(e.id)
       if (this.target && e.id === this.target.id) {
         this.stats.kills++
         this.log('combat', `killed ${e.name ?? e.username}`)
@@ -219,6 +248,7 @@ export class CombatReflex {
       if (this.target && e.id === this.target.id) this.dropTarget()
       for (const m of [this.lastHurt, this.lastSwing, this.swingGaps, this.useSince, this.shieldDisabledUntil, this.arrowGuard, this.hitsBy, this.fruitless, this.ignored]) m.delete(e.id)
       this.seenIdle.delete(e.id)
+      this.dead.delete(e.id)
     })
     bot.on('death', () => this.stop())
     bot.on('physicsTick', () => { try { this.tick() } catch (err) { this.log('error', `combat tick: ${err.message}`) } })
@@ -249,6 +279,7 @@ export class CombatReflex {
     this.target = null
     this.explicit = false
     this.group = null
+    this.walk = false
     this.hitsBy.clear()
     this.lowerShield()
     this.releaseControls()
@@ -291,11 +322,30 @@ export class CombatReflex {
     } catch { return true }
   }
 
+  alive(e) { return e.isValid && !this.dead.has(e.id) }
+
   // A player who is after us. One hit can be an accident in a fight side by side,
   // the second one is not. Over when nothing came for ten seconds.
   attackedBy(e) {
     const h = this.hitsBy.get(e.id)
     return !!h && h.n >= 2 && this.cd.tick - h.at <= 200
+  }
+
+  // One hit by a player: no fight yet, but the shield goes up for the next one.
+  struckBy() {
+    return Object.values(this.bot.entities).find((e) => e.type === 'player' && this.cd.tick - (this.hitsBy.get(e.id)?.at ?? -100) < 60 && hdist(e.position, this.bot.entity.position) < 6)
+  }
+
+  // Would this player kill us with less than half the hits that we need for him?
+  outmatched(t) {
+    const armor = (items) => items.reduce((n, i) => n + armorPoints(i?.name), 0)
+    const { slots } = this.bot.inventory
+    const mine = slots.slice(5, 9)
+    const his = (t.equipment ?? []).slice(2, 6)
+    const ours = this.chooseWeapon({ target: t, kind: 'player' })
+    const need = this.healthOf(t) / hurtOf(weaponDamage(ours?.name), armor(his), his)
+    const needs = this.bot.health / hurtOf(weaponDamage(t.equipment?.[0]?.name), armor(mine), mine)
+    return need > needs * 2
   }
 
   // A group target that we neither hit nor get at: behind a wall, in a cave
@@ -316,8 +366,31 @@ export class CombatReflex {
     const hd = hdist(e.position, me)
     if (e.name === 'creeper' && hd < this.cfg.creeperRadius) return { tier: 3, key: hd }
     if (shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)) return { tier: 2, key: hd }
+    // It calls three new vexes every 17 seconds: killing those first never ends.
+    // But a mob with an axe or a sword that comes at us goes before it.
+    if (e.name === 'evoker' && hd < 16 && this.canSee(e)) return this.menace(12) ? { tier: 1, key: 50 + hd } : { tier: 2, key: hd }
+    if (e.name === 'vex' && this.caster()) return { tier: 1, key: 80 + hd }
     if (hd < this.mobReach(e) * 1.41 + 2) return { tier: 2, key: hd }
     return { tier: 1, key: this.healthOf(e) + hd * 0.01 }
+  }
+
+  // The nearest mob that hits hard from close up, within `range`. Vexes fly after
+  // us wherever we go, and creepers have their own rules.
+  menace(range) {
+    const me = this.bot.entity.position
+    let near = null
+    for (const e of Object.values(this.bot.entities)) {
+      if (!this.alive(e) || !isHostile(e) || shoots(e) || /^(evoker|evoker_fangs|vex|creeper)$/.test(e.name)) continue
+      const d = e.position.distanceTo(me)
+      if (d < range && Math.abs(e.position.y - me.y) < 4 && this.canSee(e)) { near = e; range = d }
+    }
+    return near
+  }
+
+  // An evoker near by and in sight.
+  caster() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).find((e) => e.name === 'evoker' && this.alive(e) && hdist(e.position, me) < 16 && this.canSee(e))
   }
 
   pickTarget(radius) {
@@ -325,10 +398,11 @@ export class CombatReflex {
     let best = null
     let bestT = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !isHostile(e) && !this.attackedBy(e) || !e.isValid || RUN_FROM.has(e.name)) continue
+      if (e === this.bot.entity || !isHostile(e) && !this.attackedBy(e) || !this.alive(e) || RUN_FROM.has(e.name)) continue
       if (this.fruitless.get(e.id) >= 600) continue
       const hd = hdist(e.position, me)
-      if (hd > radius || Math.abs(e.position.y - me.y) > 6) continue
+      const dy = Math.abs(e.position.y - me.y)
+      if (hd > radius || dy > 6 && (dy > 16 || !this.canSee(e))) continue
       const t = this.threat(e)
       if (!best || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t }
     }
@@ -353,7 +427,7 @@ export class CombatReflex {
     const me = this.bot.entity.position
     let worst = null
     for (const e of Object.values(this.bot.entities)) {
-      if (e === this.bot.entity || !e.isValid || !shoots(e)) continue
+      if (e === this.bot.entity || !this.alive(e) || !shoots(e)) continue
       const isPlayer = e.type === 'player'
       // Other players shoot at other things: only the one we fight counts.
       if (isPlayer ? e !== this.target && !this.attackedBy(e) : !isHostile(e)) continue
@@ -392,7 +466,7 @@ export class CombatReflex {
     let bestT = null
     for (const e of Object.values(this.bot.entities)) {
       const attacker = this.attackedBy(e)
-      if (e === this.bot.entity || !isHostile(e) && !attacker || !e.isValid || RUN_FROM.has(e.name)) continue
+      if (e === this.bot.entity || !isHostile(e) && !attacker || !this.alive(e) || RUN_FROM.has(e.name)) continue
       const hd = hdist(e.position, me)
       const dy = Math.abs(e.position.y - me.y)
       if (dy > 14) continue
@@ -401,8 +475,8 @@ export class CombatReflex {
       // On foot we only get at what stands about level with us. For one up on a
       // ledge, in the air or with a trident down the beach it takes a bow, and
       // a bow is no use in or under water.
-      const ok = dy <= 4 && (hd < this.cfg.defendRadius || e.name === 'creeper' && hd < this.cfg.creeperRadius ||
-          sniper && RANGED.has(e.name) && e.name !== 'ghast' || attacker && hd < 16 && this.canSee(e)) ||
+      const ok = dy <= 4 && (hd < this.cfg.defendRadius || e.name === 'creeper' && hd < this.cfg.creeperRadius || e.name === 'evoker' && hd < 16 && this.canSee(e) ||
+          sniper && (RANGED.has(e.name) || e.equipment?.[0]?.name === 'crossbow') && e.name !== 'ghast' || attacker && hd < 16 && this.canSee(e)) ||
         sniper && !this.bot.entity.isInWater && !this.wet(e.position.offset(0, 1, 0)) && this.bow.armed(e)
       if (!ok) continue
       // Behind our own walls: what we cannot see cannot hit us.
@@ -414,15 +488,15 @@ export class CombatReflex {
   }
 
   // Nothing to fight and nothing to do, but arrows come from where we cannot
-  // go: hold the shield towards them. A task has to keep its hands and camera.
+  // go, or a player has hit us: hold the shield towards them. A task has to keep its hands and camera.
   guardIdle() {
     const bot = this.bot
     if (!this.autoDefend || bot.actions?.task || bot.pathfinder?.goal || bot.hazard) return false
-    const archer = this.trackArchers()
-    if (!archer) return false
+    const from = this.trackArchers() ?? this.struckBy()
+    if (!from) return false
     this.ensureShield()
     if (!this.hasShield()) return false
-    bot.lookAt(archer.position.offset(0, (archer.height ?? 1.8) * 0.7, 0), true)
+    bot.lookAt(from.position.offset(0, (from.height ?? 1.8) * 0.7, 0), true)
     this.raiseShield()
     return true
   }
@@ -617,6 +691,21 @@ export class CombatReflex {
   }
 
   // Golden apple at a safe moment: low, and the enemy is not on top of us.
+  // An apple takes 32 ticks, and whatever stands next to us hits us twice in
+  // that time. We outrun nearly every mob: get clear of it first. Not for ever,
+  // a corner or a fast one ends it.
+  retreat() {
+    const bot = this.bot
+    const now = this.cd.tick
+    if (bot.health > 10 || bot.handBusy || bot.entity.isInWater || !this.cfg.gapple || now < this.gappleAfter || !bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))) { this.retreatSince = null; return false }
+    const near = this.menace(9)
+    if (!near) { this.retreatSince = null; return false }
+    this.retreatSince ??= now
+    if (now - this.retreatSince > 120) return false
+    this.flee(near, 10)
+    return true
+  }
+
   maybeGapple(t, hd) {
     if (!this.cfg.gapple || this.eatingGapple || this.bot.handBusy) return false
     if (this.bot.reflex?.wall?.busy) return false // it takes the hand back in a moment
@@ -686,6 +775,66 @@ export class CombatReflex {
     return false
   }
 
+  // Ground to stand on at p, or not more than three blocks below it.
+  footing(p) { return [-1, -2, -3].some((k) => this.solid(p.offset(0, k, 0)) || this.wet(p.offset(0, k, 0))) }
+
+  // Does this move end on ground? A sprint jump and a knock back carry us much
+  // further than the next step. Works out our flight (vanilla speeds) with the
+  // keys down for this tick only, or all the way with `hold`.
+  lands(dx, dz, { sprint = false, jump = false, hold = false } = {}) {
+    const me = this.bot.entity
+    let { x, y, z } = me.position
+    let { x: vx, y: vy, z: vz } = me.velocity
+    let ground = me.onGround
+    const low = y - (ground ? 3.5 : 4.8) // in the air we are up to 1.3 above where we took off
+    const under = () => [[0, 0], [0.28, 0.28], [0.28, -0.28], [-0.28, 0.28], [-0.28, -0.28]].some(([a, b]) => this.solid(new Vec3(x + a, y - 0.05, z + b)))
+    for (let i = 0; i < 40; i++) {
+      const push = i && !hold ? 0 : (ground ? 0.1 : 0.02) * (sprint ? 1.3 : 1)
+      const drag = ground ? 0.546 : 0.91
+      if (!i && jump && ground) {
+        vy = 0.42
+        if (sprint) { vx += dx * 0.2; vz += dz * 0.2 }
+        ground = false
+      }
+      vx += dx * push
+      vz += dz * push
+      x += vx
+      z += vz
+      if (!ground) y += vy
+      vx *= drag
+      vz *= drag
+      vy = ground ? -0.08 : (vy - 0.08) * 0.98
+      if (ground) ground = under()
+      else if (vy < 0 && under()) { ground = true; y = Math.floor(y - 0.05) + 1 }
+      if (ground && Math.hypot(vx, vz) < 0.03 || this.wet(new Vec3(x, y, z))) return true
+      if (y < low) return false
+    }
+    return true
+  }
+
+  // The keys that keep us on the ground, as near to the wanted ones as we can.
+  // When we fly over an edge already, the ones that bring us back.
+  keepFooting(keys) {
+    const { yaw } = this.bot.entity
+    const f = [-Math.sin(yaw), -Math.cos(yaw)]
+    const dir = (k) => {
+      const a = (k.forward ? 1 : 0) - (k.back ? 1 : 0)
+      const b = (k.left ? 1 : 0) - (k.right ? 1 : 0)
+      const n = Math.hypot(a, b) || 1
+      return [(f[0] * a + f[1] * b) / n, (f[1] * a - f[0] * b) / n]
+    }
+    const want = dir(keys)
+    if (this.lands(...want, keys)) return keys
+    const all = [{}, ...KEYS.map((k) => Object.fromEntries(k.map((c) => [c, true])))].map((k) => ({ k, d: dir(k) }))
+      .sort((a, b) => b.d[0] * want[0] + b.d[1] * want[1] - a.d[0] * want[0] - a.d[1] * want[1])
+    const way = all.find(({ d }) => this.lands(...d)) ?? all.find(({ d }) => this.lands(...d, { hold: true }))
+    if (!way) return keys
+    // With the shield up or the bow drawn we would hardly move.
+    this.lowerShield()
+    this.bow.stop()
+    return way.k
+  }
+
   // Is what blocks this direction only a step of one block that we can jump up?
   canStep(dx, dz) {
     const p = this.bot.entity.position
@@ -734,6 +883,7 @@ export class CombatReflex {
     if (bot.entity.isInWater && (this.wet(p.offset(0, 1, 0)) || this.wet(p.offset(0, -1, 0)))) jump = true
     // Sprint only while moving forward (legit), and drop it for the W-tap tick.
     if (!forward || this.cd.tick <= this.wtapUntil) sprint = false
+    if (!bot.entity.isInWater) ({ forward = false, back = false, left = false, right = false, sprint = false, jump = false } = this.keepFooting({ forward, back, left, right, sprint, jump }))
     bot.setControlState('forward', forward)
     bot.setControlState('back', back)
     bot.setControlState('left', left)
@@ -759,13 +909,14 @@ export class CombatReflex {
     let rx = 0
     let rz = 0
     for (const e of Object.values(this.bot.entities)) {
-      if (e === t || e === this.bot.entity || !e.isValid || !isHostile(e) || shoots(e)) continue
+      const fangs = e.name === 'evoker_fangs' // they bite half a second after they come up
+      if (e === t || e === this.bot.entity || !fangs && (!this.alive(e) || !isHostile(e) || shoots(e))) continue
       if (Math.abs(e.position.y - me.y) > 3) continue
       const dx = me.x - e.position.x
       const dz = me.z - e.position.z
       const d = Math.hypot(dx, dz) || 0.01
       // Box reach is per axis, so on a diagonal it reaches 1.41x further.
-      const danger = (e.name === 'creeper' ? 3.2 : this.mobReach(e) * 1.41) + 1.3
+      const danger = fangs ? 1.4 : (e.name === 'creeper' ? 3.2 : this.mobReach(e) * 1.41) + 1.3
       if (d > danger) continue
       const w = 1 + 2 * (1 - d / danger)
       rx += (dx / d) * w
@@ -786,7 +937,6 @@ export class CombatReflex {
     const side = vx * lx + vz * lz
     const ang = Math.atan2(side, along) // 0 = forward, +pi/2 = left
     const sector = ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8
-    const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
     const keys = new Set(KEYS[sector])
     return { ...move, forward: keys.has('forward'), back: keys.has('back'), left: keys.has('left'), right: keys.has('right'), sprint: move.sprint && keys.has('forward') }
   }
@@ -803,9 +953,18 @@ export class CombatReflex {
     const along = vx * f1[0] + vz * f1[1]
     const side = vx * f1[1] - vz * f1[0]
     const sector = ((Math.round(Math.atan2(side, along) / (Math.PI / 4)) % 8) + 8) % 8
-    const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
     const keys = new Set(KEYS[sector])
     return { ...move, forward: keys.has('forward'), back: keys.has('back'), left: keys.has('left'), right: keys.has('right'), sprint: false }
+  }
+
+  // Water at our feet's level or in the hole below.
+  pool(p) {
+    for (let d = 0; d <= 3; d++) {
+      const b = this.bot.blockAt(p.offset(0, -d, 0))
+      if (b?.name === 'water') return true
+      if (b?.boundingBox === 'block') return false
+    }
+    return false
   }
 
   // Run from a fusing creeper: pick the open direction that gains the most
@@ -827,6 +986,8 @@ export class CombatReflex {
       const ahead = me.offset(dx * 3, 0, dz * 3)
       let score = Math.cos(off) * 2
       for (const e of others) score -= Math.max(0, 3.5 - e.position.distanceTo(ahead))
+      for (let s = 2; s <= 6; s++) if (!this.footing(me.offset(dx * s, 0, dz * s)) && !this.solid(me.offset(dx * s, 0, dz * s))) { score -= (6 - s) * 0.4; break }
+      if ([1.5, 3, 4.5].some((s) => this.pool(me.offset(dx * s, 0, dz * s)))) score -= 2 // slow in there, and no way out of most holes
       for (let s = 2; s <= look; s++) if (this.solid(me.offset(dx * s, 1, dz * s))) { score -= (look - s) * 0.3; break }
       if (score > bestScore) { bestScore = score; dirYaw = a }
     }
@@ -837,7 +998,7 @@ export class CombatReflex {
   }
 
   // No way to get clear of a creeper's blast in the ~25 ticks its fuse leaves:
-  // every open direction ends at a wall within a few blocks.
+  // every open direction ends at a wall or an edge within a few blocks.
   cornered(c) {
     const me = this.bot.entity.position
     if (c.position.distanceTo(me) > 5) return false
@@ -845,7 +1006,7 @@ export class CombatReflex {
       const dx = Math.sin(i * Math.PI / 8)
       const dz = Math.cos(i * Math.PI / 8)
       let s = 0
-      while (s < 5 && !this.solid(me.offset(dx * (s + 0.6), 0, dz * (s + 0.6))) && !this.solid(me.offset(dx * (s + 0.6), 1, dz * (s + 0.6)))) s += 0.5
+      while (s < 5 && this.footing(me.offset(dx * (s + 0.6), 0, dz * (s + 0.6))) && !this.solid(me.offset(dx * (s + 0.6), 0, dz * (s + 0.6))) && !this.solid(me.offset(dx * (s + 0.6), 1, dz * (s + 0.6)))) s += 0.5
       // run past it only when it is not in the way
       const at = me.offset(dx * s, 0, dz * s)
       const past = hdist(me.offset(dx * Math.min(s, 1.5), 0, dz * Math.min(s, 1.5)), c.position) < 1
@@ -912,6 +1073,7 @@ export class CombatReflex {
     if (!this.enabled || !bot.entity || bot.health <= 0) return
     const commit = this.trackSent()
     try { this.step() } finally { commit() }
+    if (process.env.TRACE && (this.target || this.fleeing || !bot.entity.onGround)) { const m = bot.entity, p = m.position, t = this.target; const f = (n) => n.toFixed(2); this.log('trace', `${this.cd.tick} p ${f(p.x)} ${f(p.y)} ${f(p.z)} v ${f(m.velocity.x)} ${f(m.velocity.y)} ${f(m.velocity.z)} yaw ${f(m.yaw)} ${m.onGround ? 'G' : 'a'} keys ${Object.entries(bot.controlState).filter(([, v]) => v).map(([k]) => k.slice(0, 2)).join('')} hp ${f(bot.health)} hz ${bot.hazard ?? '-'} hand ${bot.handBusy ? 1 : 0} ${bot.heldItem?.name} S${this.shieldUp ? this.cd.tick - this.shieldSince : '-'} ${this.fleeing ? 'FLEE' : ''}${this.kiting ? 'KITE' : ''} t ${t ? `${t.name}${t.id} ${f(t.position.x)} ${f(t.position.y)} ${f(t.position.z)} hd ${f(hdist(t.position, p))} use ${usingItem(t) ? 1 : 0}` : '-'} near ${Object.values(bot.entities).filter((e) => e !== m && e.position.distanceTo(p) < 20 && e.type !== 'orb' && e.name !== 'item').map((e) => `${e.name}${e.id}@${f(hdist(e.position, p))}${this.fusing(e) ? '!' : ''}${usingItem(e) ? 'u' : ''}`).join(',')}`) } // TMP
   }
 
   step() {
@@ -951,7 +1113,8 @@ export class CombatReflex {
     if (this.target?.type === 'player' && !this.explicit && !this.attackedBy(this.target)) this.dropTarget() // he stopped
 
     // Target choice. Ordered targets stick; picked ones are re-checked every 5 ticks.
-    if (!this.explicit && now % 5 === 0) {
+    // With one of a group dead the next is picked at once, or a meal starts here.
+    if (!this.explicit && (now % 5 === 0 || this.group && !this.target)) {
       let pick = null
       if (this.group) {
         if (this.target && this.outOfReach(this.target)) {
@@ -975,14 +1138,17 @@ export class CombatReflex {
     if (hd > 32 || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
     if (this.bow.heal()) return
+    if (this.retreat()) return
     if (!this.bow.drawn && this.maybeGapple(t, hd)) return
     if (this.eatingGapple) {
       bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.7, 0), true)
-      this.drive({ back: true, ...this.strafe() })
+      this.drive(this.avoidOthers({ back: true, ...this.strafe() }, t))
       return
     }
 
     if (this.bow.tick(t, hd)) return
+    // A path leads us to it: the pathfinder has the keys and the hand.
+    if (this.walk && dist > REACH + 1) { this.lowerShield(); this.releaseControls(); return }
     this.ensureWeapon()
     this.ensureShield()
     this.ensureAxe(t)
@@ -1019,6 +1185,16 @@ export class CombatReflex {
       this.closeSince = null
       if (hd > 9) { this.releaseControls(); return }
       this.flee(t, 10)
+      return
+    }
+
+    // Someone who attacks us and is far stronger: we win nothing by hitting back,
+    // every swing opens the shield. Keep behind it, or run when it is gone.
+    if (kind === 'player' && !this.explicit && this.outmatched(t)) {
+      if (!this.hasShield()) { this.flee(t, 10); return }
+      if (hd < 6) this.hitsBy.get(t.id).at = now // he only waits for the shield to drop
+      this.raiseShield()
+      this.drive({ back: true })
       return
     }
 
@@ -1061,7 +1237,7 @@ export class CombatReflex {
 
     // ---- swing ----
     const charged = ready || (chase && this.cd.charge() >= 0.92)
-    const swingOk = charged && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield)
+    const swingOk = charged && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield && t.equipment?.[0]?.name !== 'crossbow')
     const hasAxe = this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0
     let swung = false
     if (this.cfg.fastStun && blocking && inReach && hasAxe && !this.swapping && now - this.axeTick > 5) {
@@ -1117,7 +1293,7 @@ export class CombatReflex {
       else move = { back: hd < 4.6, forward: hd > 6, ...s }
     } else if (kind === 'ranged') {
       // Close in fast while it draws, zig-zag so arrows miss; then melee like a zombie.
-      if (hd > 3.2) move = { forward: true, sprint: true, ...s, jump: hd > 7 && me.onGround && !this.shieldUp }
+      if (hd > 3.2) move = { forward: true, sprint: true, ...(hd > 5 ? s : {}), jump: hd > 7 && me.onGround && !this.shieldUp }
       else move = { forward: hd > 2.6, back: hd < 1.8, ...s, jump: jumpForCrit }
     } else if (kind === 'melee') {
       const safe = this.mobReach(t) + 1.2
