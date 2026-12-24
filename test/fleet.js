@@ -83,19 +83,21 @@ class Bot {
 
   async place(where, x, z) {
     const { cmd } = this.server
+    let far = 0
     if (where === 'bastion') { // in closed rock beside the nearest one
       const m = (await cmd(`execute in the_nether positioned ${x} 40 ${z} run locate structure bastion_remnant`)).match(/\[(-?\d+), ~, (-?\d+)\]/)
       if (!m) throw new Error('no bastion near')
       x = Number(m[1]) + 60
       z = Number(m[2]) + 10
       where = 'nether'
+      far = 12000 // the bot has to have the whole bastion in sight
     }
     const dim = where === 'nether' ? 'the_nether' : 'overworld'
     const y = where === 'rock' ? -30 : where === 'nether' ? 40 : 200
     await cmd(`gamemode spectator ${this.name}`)
     await cmd(`execute in ${dim} run tp ${this.name} ${x + 0.5} ${y} ${z + 0.5}`)
     for (let i = 0; i < 90; i++) { if (/passed/.test(await cmd(`execute in ${dim} if loaded ${x} ${y} ${z} if loaded ${x + 24} ${y} ${z + 24} if loaded ${x - 24} ${y} ${z - 24}`))) break; await sleep(1000) }
-    await sleep(2000)
+    await sleep(2000 + far)
     const in_ = (c) => cmd(`execute in ${dim} run ${c}`)
     await in_(`kill @e[type=!player,x=${x - 40},z=${z - 40},y=${y - 60},dx=80,dy=120,dz=80]`) // from an earlier test
     if (where === 'surface') {

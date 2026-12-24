@@ -483,6 +483,13 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
 
 // Loot the bastions in sight until we hold `item`.
 export async function lootBastion(S, item = SMITHING) {
+  const wall = S.bot.reflex?.wall ?? {}
+  const was = wall.on
+  wall.on = true // brutes live there
+  try { return await lootChests(S, item) } finally { wall.on = was }
+}
+
+async function lootChests(S, item) {
   const { bot } = S
   const all = {}
   let opened = 0

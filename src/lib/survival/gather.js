@@ -4,7 +4,7 @@
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk,
-  goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
+  goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
@@ -150,7 +150,10 @@ export async function gatherWood(S, n) {
       }
       if (ok && bot.findBlocks({ matching: ids, maxDistance: 20, count: 60 }).some(good)) continue
       if (++explores > 12) throw new Error('no trees found after exploring')
-      await explore(S, 80)
+      // A long way without trees: eat what we meet, running makes hungry.
+      const hungry = bot.food < 15 && !foodCount(bot)
+      if (hungry && await hunt(S, undefined, 24)) { explores--; continue }
+      await (hungry ? seekGame(S, 80) : explore(S, 80))
       continue
     }
     const inReach = near.filter((p) => eyeTo(bot, p) <= 4.4)
@@ -707,12 +710,22 @@ const FOODS = ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cooked_beef',
 export const foodCount = (bot) => count(bot, (n) => FOODS.includes(n))
 
 // Kill one animal of `kinds` within `range` and pick up the drops.
+const MEAT = { cow: 2, mooshroom: 2, pig: 2, sheep: 1.5, rabbit: 0.5 } // else 1
+export const game = (S, kinds = ANIMALS, range = 32) => Object.values(S.bot.entities)
+  .filter((x) => kinds.includes(x.name) && x.position.distanceTo(S.bot.entity.position) < range && !S.badMobs?.has(x.id))
+
+// Walk on until there is an animal, not past it.
+export async function seekGame(S, dist = 64) {
+  S.roamStop = () => game(S, undefined, 24).length > 0
+  try { await explore(S, dist) } finally { S.roamStop = null }
+}
+
 export async function hunt(S, kinds = ANIMALS, range = 32) {
   const bot = S.bot
   const me = bot.entity.position
-  const e = Object.values(bot.entities)
-    .filter((x) => kinds.includes(x.name) && x.position.distanceTo(me) < range && !S.badMobs?.has(x.id))
-    .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0]
+  // The walk and the fight, for each piece of meat.
+  const price = (x) => (x.position.distanceTo(me) + 12) / (MEAT[x.name] ?? 1)
+  const e = game(S, kinds, range).sort((a, b) => price(a) - price(b))[0]
   if (!e) return false
   const combat = bot.reflex.combat
   // Walk up first: combat drops targets beyond its own range, so engaging a
@@ -726,10 +739,10 @@ export async function hunt(S, kinds = ANIMALS, range = 32) {
     }
   }
   if (!e.isValid || e.position.distanceTo(bot.entity.position) > 12) return true
-  combat.engage(e)
   const end = Date.now() + 30000
   let last = e.position.clone()
   let fights = 0
+  let follows = false
   while (e.isValid && Date.now() < end) {
     check(S)
     last = e.position.clone()
@@ -739,15 +752,23 @@ export async function hunt(S, kinds = ANIMALS, range = 32) {
       fights++
       if (combat.target === e) combat.dropTarget()
       bot.pathfinder.setGoal(null)
+      follows = false
       await sleep(500) // the reflex picks its target
       await waitCombat(S)
       continue
     }
-    if (combat.target !== e) combat.engage(e)
-    const d = e.position.distanceTo(bot.entity.position)
-    if (d > 3) bot.pathfinder.setGoal(new goals.GoalFollow(e, 1.5), true)
-    else bot.pathfinder.setGoal(null)
-    await sleep(200)
+    // One steers at a time: the pathfinder up to it, the reflex from there.
+    if (e.position.distanceTo(bot.entity.position) > (follows ? 3 : 4)) {
+      if (combat.target === e) combat.dropTarget()
+      // Set once: every new goal starts the search over.
+      if (!follows || !bot.pathfinder.goal) { useMoves(S); bot.pathfinder.setGoal(new goals.GoalFollow(e, 2), true) }
+      follows = true
+    } else {
+      if (follows) bot.pathfinder.setGoal(null)
+      follows = false
+      if (combat.target !== e) combat.engage(e)
+    }
+    await sleep(100)
   }
   bot.pathfinder.setGoal(null)
   if (combat.target === e) combat.stop()

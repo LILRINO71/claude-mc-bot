@@ -354,13 +354,14 @@ async function flee(S) {
   S.log('survival', bears(bot, 8).length ? `${bears(bot, 8)[0].name}: running` : `outmatched at ${bot.health.toFixed(0)} HP: running`)
   dropTarget(c)
   c.enabled = false
-  const end = Date.now() + (bears(bot, 8).length ? 20000 : 12000)
+  const end = Date.now() + 20000
   try {
     while (Date.now() < end && !S.task?.aborted) {
-      const near = [...hostiles(bot, 20), ...bears(bot, 16)]
+      // Whoever shoots also sees further, and follows us as long as it does.
+      const near = [...hostiles(bot, 36).filter((e) => RANGED.test(e.name) || e.position.distanceTo(bot.entity.position) < 20), ...bears(bot, 16)]
       if (!near.length) break
       useMoves(S, { canDig: false })
-      const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, 18 * (BEARS[e.name] ?? 1) + 4))))
+      const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, RANGED.test(e.name) ? 38 : 18 * (BEARS[e.name] ?? 1) + 4))))
       bot.pathfinder.setGoal(run)
       bot.setControlState('sprint', true)
       await sleep(1500)

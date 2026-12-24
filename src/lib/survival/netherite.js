@@ -3,7 +3,7 @@
 // from where it is.
 
 import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
-import { ORES, ensurePickaxe, explore, exposed, isNight, gatherWood, mine, hunt, foodCount, inWater, escapeWater } from './gather.js'
+import { ORES, ensurePickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { watchNether, nextSquare, bastionsSeen, watchWater } from './structures.js'
@@ -180,7 +180,7 @@ async function chain(S, h) {
       const end = Date.now() + 150000
       while (foodCount(bot) < 8 && Date.now() < end) {
         try {
-          if (!(await hunt(S, undefined, 48))) { if (foodCount(bot) >= 4) break; await explore(S, 64) }
+          if (!(await hunt(S, undefined, 48))) { if (foodCount(bot) >= 4) break; await seekGame(S) }
         } catch (err) { if (err instanceof Abort) throw err; await sleep(200) }
       }
       spot()

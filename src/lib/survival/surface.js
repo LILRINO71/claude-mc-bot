@@ -280,6 +280,7 @@ export async function followSurface(S, path, careful = false) {
     }
     i = near
     if (careful && inTheWay(bot, path, i)) return 'mobs'
+    if (S.roamStop?.()) return 'seen'
     if (i >= path.length - 1) {
       if (!wet(bot) || path[path.length - 1].water) break
       i = path.length - 2 // beside the shore, not on it yet

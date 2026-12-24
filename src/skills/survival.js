@@ -9,7 +9,7 @@ import {
   Abort, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
   attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
-import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
+import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
 import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
@@ -269,7 +269,7 @@ export async function install(bot, log) {
         if (item === 'cobblestone') { await ensurePickTier(0); return mine(S, 'stone', short) }
         if (item === 'food') {
           await harvestCrops(S)
-          if (have() < n && !(await hunt(S, undefined, 48))) await explore(S, 64)
+          if (have() < n && !(await hunt(S, undefined, 48))) await seekGame(S)
           return
         }
         if (item === 'iron_ingot' || item === 'gold_ingot') return ingots(item, short)
@@ -278,7 +278,7 @@ export async function install(bot, log) {
         const input = SMELTS[item]?.[0]
         if (input) {
           if (count(bot, input) < short) {
-            if (['beef', 'porkchop', 'mutton', 'chicken', 'rabbit'].includes(input)) { if (!(await hunt(S, undefined, 48))) await explore(S, 64); if (!count(bot, input)) return }
+            if (['beef', 'porkchop', 'mutton', 'chicken', 'rabbit'].includes(input)) { if (!(await hunt(S, undefined, 48))) await seekGame(S); if (!count(bot, input)) return }
             else await grind(input, short)
           }
           const k = Math.min(short, count(bot, input))
@@ -501,7 +501,7 @@ export async function install(bot, log) {
     while (Date.now() < end && (low() || foodCount(bot) < 3)) {
       try {
         await nightGuard()
-        if (!(await hunt(S, undefined, 64))) await explore(S, 64)
+        if (!(await hunt(S, undefined, 64))) await seekGame(S)
       } catch (err) { if (err instanceof Abort) throw err; log('survival', `food: ${err.message}`); await sleep(500) }
     }
   }
