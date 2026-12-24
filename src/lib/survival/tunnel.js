@@ -154,6 +154,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
   const [inRoom, byRoom] = strict ? [Infinity, Infinity] : hide ? [150, 40] : [15, 4]
   const ticks = digTicks(bot)
   const listeners = hide ? [] : ears(bot)
+  const stones = count(bot, (n) => FILL.includes(n))
   // Cost to make a cell free, Infinity when it must stay closed.
   const memo = new Map()
   const ours = S.dug ??= new Set() // our own tunnels are no rooms
@@ -204,7 +205,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     return s >= 0 && (kind[s] === DIG || kind[s] === WALL)
   }
   const me = feet(bot)
-  const start = { x: me.x, y: me.y, z: me.z, g: 0, from: null, clear: [] }
+  const start = { x: me.x, y: me.y, z: me.z, g: 0, from: null, clear: [], up: 0 }
   start.f = weight * goal.h(start.x, start.y, start.z)
   const best = new Map([[key(start.x, start.y, start.z), 0]])
   const heap = new Heap()
@@ -216,7 +217,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     if (c.g > best.get(key(c.x, c.y, c.z))) continue
     if (goal.end(c.x, c.y, c.z)) {
       const steps = []
-      for (let k = c; k.from; k = k.from) steps.push({ x: k.x, y: k.y, z: k.z, clear: k.clear })
+      for (let k = c; k.from; k = k.from) steps.push({ x: k.x, y: k.y, z: k.z, clear: k.clear, rise: k.rise })
       steps.reverse()
       // A step up opens the roof over our own head. With something loose on it,
       // take it out from the cell before, or the pile buries us.
@@ -229,13 +230,13 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     if (++n > maxNodes) break
     if (n % 3000 === 0) { await sleep(0); check(S) } // keep the reflexes ticking
     const { x, y, z } = c
-    const add = (nx, ny, nz, k, clear) => {
+    const add = (nx, ny, nz, k, clear, rise = false) => {
       if (!(k < Infinity)) return
       const g = c.g + k
       const id = key(nx, ny, nz)
       if (g >= (best.get(id) ?? Infinity)) return
       best.set(id, g)
-      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear })
+      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear, rise, up: c.up + rise })
     }
     for (const [dx, dz] of FOUR) {
       const a = x + dx
@@ -268,6 +269,11 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
         const over = cost(a, y + 2, b)
         if (roof < Infinity && over < Infinity) add(a, y + 1, b, 8 + roof + over + head, [[x, y + 2, z], [a, y + 2, b], [a, y + 1, b]])
       }
+    }
+    // Straight up, on a block we put under us: half the digging of a stair.
+    if (c.up < stones && floor(x, y - 1, z) && !falls[at(x, y + 3, z)]) {
+      const roof = cost(x, y + 2, z)
+      if (roof < Infinity) add(x, y + 1, z, 14 + roof, [[x, y + 2, z]], true)
     }
     // straight down, only onto ground we know
     const down = cost(x, y - 1, z)
@@ -343,8 +349,29 @@ async function follow(S, steps) {
     return Math.abs(p.x - s.x - 0.5) < 0.35 && Math.abs(p.z - s.z - 0.5) < 0.35 && Math.abs(p.y - s.y) < 0.2 && bot.entity.onGround
   }
   const stop = () => { for (const c of ['forward', 'jump', 'sprint']) bot.setControlState(c, false) }
+  let rising = false
+  // Jump and put a block under our feet.
+  const rise = async (s) => {
+    const item = findItem(bot, (n) => FILL.includes(n))
+    const below = bot.blockAt(new Vec3(s.x, s.y - 2, s.z))
+    if (!item || below?.boundingBox !== 'block' || attacker(bot)) return false
+    rising = true
+    bot.handBusy = true
+    try {
+      stop()
+      await bot.equip(item, 'hand')
+      await bot.look(bot.entity.yaw, -Math.PI / 2, true)
+      for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(20)
+      bot.setControlState('jump', true)
+      for (let i = 0; i < 20 && me().y < s.y + 0.02; i++) await sleep(20)
+      if (me().y > s.y) await bot.placeBlock(below, new Vec3(0, 1, 0)).catch(() => {})
+      bot.setControlState('jump', false)
+      for (let i = 0; i < 25 && !bot.entity.onGround; i++) await sleep(20)
+      return bot.entity.onGround && Math.abs(me().y - s.y) < 0.2
+    } finally { bot.setControlState('jump', false); bot.handBusy = false; rising = false }
+  }
   const drive = () => {
-    if (bot.hazard || bot.reflex?.combat?.target) return
+    if (rising || bot.hazard || bot.reflex?.combat?.target) return
     while (done < goalStep && reached(steps[done + 1])) done++
     // passing through: the next cell counts as soon as we are in it
     while (done + 1 < goalStep && steps[done + 1].y === steps[done + 2].y) {
@@ -404,6 +431,7 @@ async function follow(S, steps) {
         dug.push(c)
       }
       if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return false
+      if (s.rise && !(await rise(s))) return false
       // the ground may have gone since the plan was made
       const ground = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
       if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name)) return false

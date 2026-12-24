@@ -534,7 +534,7 @@ function oreScore(bot, p, me, ids) {
 // Tunnel goal: up to level y1.
 export function upTo(bot, y1) {
   const n = near(bot, { x: 0, y: y1, z: 0 }, 0)
-  return { end: (x, y) => y >= y1, h: (x, y) => (y >= y1 ? 0 : 2 * n.h(0, y, 0)) } // a step up digs three blocks
+  return { end: (x, y) => y >= y1, h: (x, y) => (y >= y1 ? 0 : 1.3 * n.h(0, y, 0)) } // straight up is the quickest
 }
 
 // Mine `n` drops of a resource. `what` is a key of ORES or a block name.
