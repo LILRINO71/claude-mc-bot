@@ -82,14 +82,13 @@ export async function dropJunk(bot, minFree = 5) {
     seen.add(it.name)
   }
   // So is an iron helmet under a diamond one, or a stone sword beside an iron one.
-  // Gold stays: piglins like it. Of pickaxes two better ones make it useless.
-  const KIND = /_(helmet|chestplate|leggings|boots|sword|axe|shovel|hoe|pickaxe)$/
+  // Gold stays: piglins like it. So do pickaxes: the cheap one digs plain rock.
+  const KIND = /_(helmet|chestplate|leggings|boots|sword|axe|shovel|hoe)$/
   const all = () => [...bot.inventory.items(), ...bot.inventory.slots.slice(5, 9)].filter(Boolean)
   for (const it of bot.inventory.items()) {
     const kind = KIND.exec(it.name)?.[0]
     if (!kind || it.name.startsWith('golden_') || it.enchants?.length || bot.wanted?.(it.name)) continue
-    const better = all().filter((o) => KIND.exec(o.name)?.[0] === kind && tierOf(o.name) > tierOf(it.name)).length
-    if (better >= (kind === '_pickaxe' ? 2 : 1)) try { await bot.tossStack(it) } catch {}
+    if (all().some((o) => KIND.exec(o.name)?.[0] === kind && tierOf(o.name) > tierOf(it.name))) try { await bot.tossStack(it) } catch {}
   }
   for (const [name, keep] of Object.entries(JUNK)) {
     const total = count(bot, name)
@@ -809,7 +808,7 @@ export async function placeAt(S, itemName, pos) {
   const tgt = bot.blockAt(pos)
   if (!tgt) throw new Error('position not loaded')
   if (tgt.name === itemName) return tgt
-  if (!free(tgt) && tgt.name !== 'water') throw new Error(`${pos} is occupied by ${tgt.name}`)
+  if (!free(tgt) && !/^(water|lava)$/.test(tgt.name)) throw new Error(`${pos} is occupied by ${tgt.name}`)
   let ref = null
   let face = null
   for (const [dx, dy, dz] of [[0, -1, 0], ...SIDES.filter(([, y]) => y !== -1)]) {

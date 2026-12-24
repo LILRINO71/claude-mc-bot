@@ -84,8 +84,10 @@ export class WallReflex {
     if (ours()) survival.hold('forward', false)
   }
 
-  inWay(p) {
-    return Object.values(this.bot.entities).some((e) => {
+  inWay(p) { return !!this.blocker(p) }
+
+  blocker(p) {
+    return Object.values(this.bot.entities).find((e) => {
       if (e === this.bot.entity || !e.isValid || e.type === 'object' || e.type === 'orb' || e.name === 'item' || e.name === 'experience_orb') return false
       const w = (e.width ?? 0.6) / 2
       const q = e.position
@@ -148,6 +150,7 @@ export class WallReflex {
     const failed = new Map()
     let left = []
     let pause = 400
+    let shoves = 0
     try {
       for (let i = 0; i < 8 && bot.handBusy; i++) await sleep(50)
       if (bot.targetDigBlock) bot.stopDigging()
@@ -161,8 +164,19 @@ export class WallReflex {
         if (bot.hazard === 'lava' || bot.hazard === 'fall') break
         let p = next()
         if (!left.length || !survival.stones().length) break
-        // Someone stands in a gap: away, straight down, before the others come.
-        if (left.some((q) => this.inWay(q)) && await this.burrow()) break
+        // Someone stands in a gap. The heavy ones: away, straight down, before the
+        // others come. A lesser one: a hit, with whatever is in the hand, knocks it
+        // out of the gap for long enough to close it.
+        const foe = left.map((q) => this.blocker(q)).find((e) => e && isHostile(e) && e.name !== 'creeper')
+        const heavy = foe && HEAVY.test(foe.name)
+        if (heavy && await this.burrow()) break
+        if (foe && !p && shoves++ < 10) {
+          bot.lookAt(foe.position.offset(0, foe.height * 0.7, 0), true)
+          bot.attack(foe)
+          for (let i = 0; i < 10 && !next(); i++) await sleep(25)
+          continue
+        }
+        if (foe && !p && !heavy && await this.burrow()) break
         if (p) {
           bot.handBusy = true
           // A hit or a fight moves us off the middle, or into another cell.

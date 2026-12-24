@@ -205,7 +205,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     return s >= 0 && (kind[s] === DIG || kind[s] === WALL)
   }
   const me = feet(bot)
-  const start = { x: me.x, y: me.y, z: me.z, g: 0, from: null, clear: [], up: 0 }
+  const start = { x: me.x, y: me.y, z: me.z, g: 0, from: null, clear: [], laid: 0 }
   start.f = weight * goal.h(start.x, start.y, start.z)
   const best = new Map([[key(start.x, start.y, start.z), 0]])
   const heap = new Heap()
@@ -217,7 +217,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     if (c.g > best.get(key(c.x, c.y, c.z))) continue
     if (goal.end(c.x, c.y, c.z)) {
       const steps = []
-      for (let k = c; k.from; k = k.from) steps.push({ x: k.x, y: k.y, z: k.z, clear: k.clear, rise: k.rise })
+      for (let k = c; k.from; k = k.from) steps.push({ x: k.x, y: k.y, z: k.z, clear: k.clear, how: k.how })
       steps.reverse()
       // A step up opens the roof over our own head. With something loose on it,
       // take it out from the cell before, or the pile buries us.
@@ -230,13 +230,13 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
     if (++n > maxNodes) break
     if (n % 3000 === 0) { await sleep(0); check(S) } // keep the reflexes ticking
     const { x, y, z } = c
-    const add = (nx, ny, nz, k, clear, rise = false) => {
+    const add = (nx, ny, nz, k, clear, how = null) => {
       if (!(k < Infinity)) return
       const g = c.g + k
       const id = key(nx, ny, nz)
       if (g >= (best.get(id) ?? Infinity)) return
       best.set(id, g)
-      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear, rise, up: c.up + rise })
+      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear, how, laid: c.laid + (how ? 1 : 0) })
     }
     for (const [dx, dz] of FOUR) {
       const a = x + dx
@@ -256,6 +256,8 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
             if (low < Infinity && kind[at(a, y - 1, b)] === AIR && floor(a, y - d - 1, b)) { add(a, y - d, b, 6 + 2 * d + head + feet, [[a, y + 1, b], [a, y, b]]); break }
           }
         }
+        // Over a gap or lava on a block of our own: dear, for when nothing else goes.
+        if (c.laid < stones && (c.how || floor(x, y - 1, z)) && [AIR, LAVA, WATER].includes(kind[at(a, y - 1, b)])) add(a, y, b, 60 + head + feet, [[a, y + 1, b], [a, y, b]], 'lay')
         if (floor(a, y - 1, b)) {
           const low = cost(a, y - 1, b)
           if (low < Infinity && floor(a, y - 2, b)) add(a, y - 1, b, 6 + head + feet + low, [[a, y + 1, b], [a, y, b], [a, y - 1, b]])
@@ -271,9 +273,9 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       }
     }
     // Straight up, on a block we put under us: half the digging of a stair.
-    if (c.up < stones && floor(x, y - 1, z) && !falls[at(x, y + 3, z)]) {
+    if (c.laid < stones && floor(x, y - 1, z) && !falls[at(x, y + 3, z)]) {
       const roof = cost(x, y + 2, z)
-      if (roof < Infinity) add(x, y + 1, z, 14 + roof, [[x, y + 2, z]], true)
+      if (roof < Infinity) add(x, y + 1, z, 14 + roof, [[x, y + 2, z]], 'rise')
     }
     // straight down, only onto ground we know
     const down = cost(x, y - 1, z)
@@ -370,6 +372,15 @@ async function follow(S, steps) {
       return bot.entity.onGround && Math.abs(me().y - s.y) < 0.2
     } finally { bot.setControlState('jump', false); bot.handBusy = false; rising = false }
   }
+  // Put the ground of the next cell down, from the one before it.
+  const lay = async (s) => {
+    const p = new Vec3(s.x, s.y - 1, s.z)
+    const item = FILL.find((n) => count(bot, n))
+    if (bot.blockAt(p)?.boundingBox === 'block') return true
+    if (!item || attacker(bot) || bot.hazard) return false
+    try { await placeAt(S, item, p) } catch (err) { if (err instanceof Abort) throw err; return false }
+    return true
+  }
   const drive = () => {
     if (rising || bot.hazard || bot.reflex?.combat?.target) return
     while (done < goalStep && reached(steps[done + 1])) done++
@@ -407,7 +418,7 @@ async function follow(S, steps) {
       const eye = () => me().offset(0, 1.62, 0)
       const inReach = () => s.clear.every(([x, y, z]) => eye().distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5)) < 4.4)
       let t0 = Date.now()
-      while (flat ? !inReach() || !bot.entity.onGround : done < i - 1) {
+      while (flat && s.how !== 'lay' ? !inReach() || !bot.entity.onGround : done < i - 1) {
         check(S)
         if (bot.hazard || bot.reflex?.combat?.target) return false
         if (Date.now() - t0 > 2500) return false
@@ -431,7 +442,8 @@ async function follow(S, steps) {
         dug.push(c)
       }
       if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return false
-      if (s.rise && !(await rise(s))) return false
+      if (s.how === 'rise' && !(await rise(s))) return false
+      if (s.how === 'lay' && !(await lay(s))) return false
       // the ground may have gone since the plan was made
       const ground = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
       if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name)) return false

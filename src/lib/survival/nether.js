@@ -22,12 +22,14 @@ export async function getObsidian(S, n) {
   const start = count(bot, 'obsidian')
   const need = () => n - count(bot, 'obsidian')
   if (tierOf(bestTool(bot, 'pickaxe')?.name ?? '') < 3) throw new Error('obsidian needs a diamond pickaxe')
-  if (!has(bot, 'water_bucket')) await fillBucket(S)
   for (let round = 0; need() > 0; round++) {
     check(S)
     await makeRoom(bot, 3)
     if (round >= 6) throw new Error(`obsidian: only ${count(bot, 'obsidian') - start} of ${n}`)
-    let spots = poolSpots(S, Math.min(need(), 5))
+    if (!has(bot, 'water_bucket')) await fillBucket(S)
+    // One big pool costs less time than two small ones.
+    let spots = poolSpots(S, Math.min(need(), 9))
+    if (!spots.length) spots = poolSpots(S, Math.min(need(), 5))
     const deep = !spots.length // better a pool where half of it burns than none
     if (deep) spots = poolSpots(S, Math.min(need(), 5), true)
     if (!spots.length) throw new Error('no lava pool in range')
@@ -56,6 +58,7 @@ export async function getObsidian(S, n) {
     // The water carried the drops off, and turned the lava under the holes to
     // obsidian too. Without it they lie still, on ground we can walk on.
     await scoop(S, here)
+    if (!has(bot, 'water_bucket')) S.log('survival', `obsidian: the water at ${here} did not go back into the bucket, now ${name(bot, here.x, here.y, here.z)}`)
     await sleep(2000)
     await collectDrops(S, here, 9, 15000)
   }
@@ -90,7 +93,7 @@ export function poolSpots(S, min, deep = false) {
 
 async function pour(S, cell) {
   const { bot } = S
-  if (!has(bot, 'water_bucket')) await fillBucket(S) // a reflex may have used it
+  if (!has(bot, 'water_bucket')) throw new Error('the water is gone') // a reflex used it
   bot.handBusy = true
   try {
     await bot.equip(findItem(bot, 'water_bucket'), 'hand')
