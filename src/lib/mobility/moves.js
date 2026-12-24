@@ -176,7 +176,7 @@ export async function pillar(bot, task, { height = 3 }, stats, log) {
     for (let i = 0; i < n && !task.aborted; i++) {
       if (!(await takeHand(bot, task))) break
       try {
-        if (!(await waitTick(bot, () => bot.entity.onGround, 3000))) throw new Error('not on the ground')
+        if (!(await waitTick(bot, () => bot.entity.onGround && Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z) < 0.03, 3000))) throw new Error('not on the ground')
         const p = bot.entity.position
         const y0 = Math.floor(p.y + 0.01)
         const { x: fx, z: fz } = footing(bot)
@@ -195,6 +195,13 @@ export async function pillar(bot, task, { height = 3 }, stats, log) {
         let ok = false
         for (let attempt = 0; attempt < 3 && !ok; attempt++) {
           await holdItem(bot)
+          // The server puts no block where a mob stands: knock it out of our cell.
+          const crowd = () => Object.values(bot.entities).filter((e) => e !== bot.entity && e.isValid && (e.type === 'hostile' || e.type === 'mob' || e.type === 'animal') && Math.abs(e.position.y - y0) < 1.9 &&
+            Math.abs(e.position.x - fx - 0.5) < 0.5 + (e.width ?? 0.6) / 2 + 0.1 && Math.abs(e.position.z - fz - 0.5) < 0.5 + (e.width ?? 0.6) / 2 + 0.1)
+          for (let k = 0; k < 6 && crowd().length; k++) {
+            for (const e of crowd()) { bot.lookAt(e.position.offset(0, 1, 0), true); bot.attack(e) }
+            await waitTick(bot, () => !crowd().length, 300)
+          }
           await bot.look(bot.entity.yaw, -Math.PI / 2, true)
           bot.setControlState('jump', true)
           // The server checks the new block against where it last saw us, so wait

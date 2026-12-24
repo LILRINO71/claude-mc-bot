@@ -320,6 +320,7 @@ export async function waitCombat(S, maxMs = 60000) {
   let near = 0
   let hurt = 0
   let gainAt = 0
+  let hpThen = 0
   while (await foes() && Date.now() < end) {
     check(S)
     if (passBy(S)) break
@@ -338,6 +339,9 @@ export async function waitCombat(S, maxMs = 60000) {
       foe = c.target
       hurt = hit
       gainAt = Date.now()
+      hpThen = bot.health
+    } else if (!c.explicit && RANGED.test(foe.name) && bot.health < hpThen && Date.now() - gainAt > 1200 && await takeCover(S, foe)) {
+      break
     } else if (!c.explicit && Date.now() - gainAt > 5000) {
       S.log('survival', `cannot get at the ${foe.name}: going on`)
       c.ignored?.set(foe.id, Date.now() + 30000)
@@ -357,6 +361,25 @@ export async function waitCombat(S, maxMs = 60000) {
   const until = Date.now() + 20000
   let hp = bot.health // falling again: something does get at us
   while (bot.health < 9 && bot.health >= hp && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { hp = bot.health; check(S); await sleep(250) }
+}
+
+// An archer shoots us and we do not get to it: a wall round us, and on with the
+// work, through the rock. Standing at the edge of its chasm is how we died.
+async function takeCover(S, foe) {
+  const bot = S.bot
+  const c = bot.reflex.combat
+  const wall = bot.reflex.wall
+  if (!wall || wall.on || wall.busy || Date.now() < (S.wallAfter ?? 0) || wall.survival.stones().reduce((n, i) => n + i.count, 0) <= wall.open().length + 2) return false
+  wall.on = true
+  try {
+    const shut = await wall.close(foe)
+    S.wallAfter = Date.now() + 3000
+    if (!shut) return false
+    wall.leaveArchers()
+    dropTarget(c)
+    for (const end = Date.now() + 20000; bot.health < 16 && canHeal(bot) && !wall.open().length && Date.now() < end;) { check(S); await sleep(250) }
+    return true
+  } finally { wall.on = false }
 }
 
 // Half dead with a mob on us: close the cell we stand in, heal in there and

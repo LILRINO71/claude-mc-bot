@@ -7,6 +7,7 @@
 import { Vec3 } from 'vec3'
 import { isHostile } from './combat.js'
 
+const ARCHER = /skeleton$|^stray$|^bogged$|^parched$|^pillager$/ // shoots from further than the others reach
 const HEAVY = /^(piglin_brute|hoglin|zoglin|ravager|wither_skeleton)$/
 const MELEE = /^(zombie|husk|zombie_villager|piglin_brute|zombified_piglin|wither_skeleton|vindicator|drowned)$/
 const TIER = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
@@ -28,16 +29,44 @@ export class WallReflex {
     this.busy = false
     this.after = 0
     this.stats = { closed: 0 }
+    this.shots = []
+    bot.on('entityHurt', (e) => { if (e === bot.entity && this.archer()) this.shots.push(Date.now()) })
     bot.on('physicsTick', () => { try { this.tick() } catch (err) { this.log('error', `wall tick: ${err.message}`) } })
   }
 
   tick() {
     const bot = this.bot
     if (this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
-    const from = this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null
+    const archer = (this.on || this.auto?.() || bot.actions?.task) && !this.combat.explicit && this.shot()
+    const from = archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
     if (!from) return
     const open = this.open().length
-    if (open && this.survival.stones().reduce((n, i) => n + i.count, 0) > open) this.close(from).then((shut) => shut && this.fight())
+    if (open && this.survival.stones().reduce((n, i) => n + i.count, 0) > open) this.close(from).then((shut) => {
+      if (shut && archer) this.leaveArchers()
+      return shut && this.fight()
+    })
+  }
+
+  // The nearest archer that sees us and that no sword reaches.
+  archer() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities)
+      .filter((e) => e.isValid && ARCHER.test(e.name ?? '') && e.position.distanceTo(me) > 4 && e.position.distanceTo(me) < 24 && this.combat.canSee(e))
+      .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0]
+  }
+
+  // Shot twice within three seconds at our work: a dig takes longer than archers
+  // need, and standing still in their sight is how we died at a chasm.
+  shot() {
+    this.shots = this.shots.filter((t) => Date.now() - t < 3000)
+    return this.shots.length >= 2 ? this.archer() : null
+  }
+
+  // Behind the wall the work goes on, through the rock. Not back out to them.
+  leaveArchers() {
+    this.shots = []
+    for (const e of Object.values(this.bot.entities)) if (ARCHER.test(e.name ?? '')) this.combat.ignored?.set(e.id, Date.now() + 30000)
+    this.combat.dropTarget?.()
   }
 
   // auto(): is a task running that wants to be left alone? Then a group that our
@@ -180,7 +209,7 @@ export class WallReflex {
     const near = Object.values(bot.entities)
       .filter((e) => e !== bot.entity && e.isValid && e.name !== 'creeper' && isHostile(e) && Math.abs(e.position.y - me.y) < 6)
       .map((e) => ({ e, d: e.position.distanceTo(me) }))
-      .filter(({ e, d }) => d < (HEAVY.test(e.name) ? 12 : 7) && this.combat.canSee(e))
+      .filter(({ e, d }) => d < (HEAVY.test(e.name) ? 12 : ARCHER.test(e.name) && bot.health <= 13 ? 16 : 7) && this.combat.canSee(e))
       .sort((a, b) => a.d - b.d)
     if (!near.length) return null
     return near.find(({ e }) => HEAVY.test(e.name))?.e ?? (near.length > 1 || bot.health <= 11 ? near[0].e : null)
@@ -211,7 +240,12 @@ export class WallReflex {
   // Null when there is no way yet.
   blockFor(p, last) {
     const solid = (q) => this.bot.blockAt(q)?.boundingBox === 'block'
-    if (!p.equals(this.feet().offset(0, 2, 0)) || SIDES.some((v) => solid(p.plus(v)))) return p
+    // Over a drop there is nothing to hold on to either: first a block against
+    // the side of the one we stand on, and the wall goes on top of it.
+    const f = this.feet()
+    const under = p.offset(0, -1, 0)
+    if (p.y === f.y && !solid(under) && solid(f.offset(0, -1, 0)) && !SIDES.some((v) => solid(p.plus(v)))) return under
+    if (!p.equals(f.offset(0, 2, 0)) || SIDES.some((v) => solid(p.plus(v)))) return p
     const v = last && SIDES.find((v) => solid(p.plus(v).offset(0, -1, 0)) && !/chest/.test(this.bot.blockAt(p.plus(v).offset(0, -1, 0)).name))
     return v ? p.plus(v) : null
   }

@@ -505,7 +505,7 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
   bot.handBusy = true
   let w = null
   try {
-    w = await Promise.race([bot.openContainer(bot.blockAt(p)), sleep(5000).then(() => { throw new Error('the chest does not open') })])
+    w = await Promise.race([bot.openContainer(bot.blockAt(p)), sleep(3000).then(() => { throw new Error('the chest does not open') })])
     // What we came for first, then the rest as far as there is room.
     const loot = w.containerItems().filter((it) => it.name === item || LOOT.test(it.name))
     for (const it of loot.sort((a, b) => (b.name === item) - (a.name === item))) {

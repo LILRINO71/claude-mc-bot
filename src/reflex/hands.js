@@ -57,3 +57,23 @@ export function steadyMeals(bot) {
     bot.activateItem()
   })
 }
+
+// Placing a block, with the head turned at once. The library turns it by a few
+// degrees a tick and places only then: half a second late, and a jump with a
+// block under the feet is over by that time.
+export function quickPlace(bot) {
+  const place = bot._placeBlockWithOptions
+  bot._placeBlockWithOptions = (ref, face, options) => place(ref, face, { forceLook: true, ...options })
+  bot.placeBlock = (ref, face) => bot._placeBlockWithOptions(ref, face, { swingArm: 'right' })
+}
+
+// The same for using a block: a chest, a table, a bed.
+export function quickUse(bot) {
+  const use = bot.activateBlock
+  bot.activateBlock = async (block, direction, cursor) => {
+    const d = direction ?? { x: 0, y: 1, z: 0 }
+    const c = cursor ?? { x: 0.5 + d.x * 0.5, y: 0.5 + d.y * 0.5, z: 0.5 + d.z * 0.5 }
+    await bot.lookAt(block.position.offset(c.x, c.y, c.z), true)
+    return use(block, direction, cursor)
+  }
+}

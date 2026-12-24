@@ -548,7 +548,7 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
     const t0 = Date.now()
     // The best way first. When that takes too long, because of a lake in between
     // for one, any way will do: pull harder toward the goal.
-    const p = strict ? await plan(S, goal, { maxNodes: 60000, strict }) : await plan(S, goal, { maxNodes: maxNodes ?? 80000 }) ??
+    const p = strict ? await plan(S, goal, { maxNodes: 150000, weight: 2, strict }) : await plan(S, goal, { maxNodes: maxNodes ?? 80000 }) ??
       await plan(S, goal, { maxNodes, weight: 2.5 }) ??
       await plan(S, goal, { maxNodes, weight: 8 })
     if (!p) throw new Error('no way to dig there')

@@ -17,13 +17,14 @@ const NEAR = 1.5 // each time to about the same place
 export function watchDesync(bot, log) {
   let pulls = []
   let busy = false
+  let last = null // where and when we asked before
 
   const ask = (pos, direction) => bot._client.write('block_place', {
     location: pos, direction, hand: 0, cursorX: 0.5, cursorY: direction, cursorZ: 0.5, insideBlock: false, sequence: bot._nextSequence(), worldBorderHit: false,
   })
 
   async function resync() {
-    if (busy) return
+    if (busy || bot.usingHeldItem) return // a meal first
     busy = true
     const hand = bot.handBusy
     bot.handBusy = true
@@ -37,6 +38,18 @@ export function watchDesync(bot, log) {
       ask(f.offset(0, 1, 0), UP)
       for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ask(new Vec3(f.x + x, f.y, f.z + z), UP); ask(new Vec3(f.x + x, f.y, f.z + z), DOWN) }
       log('survival', `put back by the server at ${f}: asked for the real blocks`)
+      const again = last && last.p.equals(f) && Date.now() - last.t < 10000
+      last = { p: f, t: Date.now() }
+      if (!again) return
+      // Asking did not help: a block is in our body, like leaves over a pond that
+      // we came to be under. Break it, or we drown in there.
+      const p = bot.entity.position
+      const cells = [1, 0, 2].flatMap((y) => [-0.29, 0.29].flatMap((x) => [-0.29, 0.29].map((z) => p.offset(x, y + 0.05, z).floored())))
+      const b = cells.map((q) => bot.blockAt(q)).find((q) => q?.boundingBox === 'block' && q.diggable && q.hardness < 3)
+      if (!b) return
+      log('survival', `stuck in ${b.name} at ${b.position}: breaking it`)
+      if (bot.targetDigBlock) bot.stopDigging()
+      await bot.dig(b, true)
     } catch {} finally { bot.handBusy = hand; busy = false }
   }
 
