@@ -31,10 +31,17 @@ const logs = file.replace(/\.json$/, '.logs')
 fs.mkdirSync(logs, { recursive: true })
 
 const servers = await Promise.all(PORTS.map(async (port) => {
-  const rcon = await Rcon.connect({ host: '127.0.0.1', port: port + 5, password: 'localtest', timeout: 60000 })
+  const rcon = await Rcon.connect({ host: '127.0.0.1', port: port + 5, password: 'localtest', timeout: 45000 })
   let tail = Promise.resolve()
-  const cmd = (c) => { const p = tail.then(() => rcon.send(c)); tail = p.catch(() => {}); return p }
-  return { port, cmd, rcon, lane: Number(process.env.LANE ?? 0), busy: 0, wild: WILD.includes(port), free: [] }
+  const me = { port, rcon, lane: Number(process.env.LANE ?? 0), busy: 0, wild: WILD.includes(port), free: [] }
+  // A server without memory still takes a command and never answers. Then all
+  // its tests end as broken, and the others get the rest of the list.
+  me.cmd = (c) => {
+    const p = tail.then(() => { if (me.hung) throw new Error(`the server on ${port} hangs`); return rcon.send(c) })
+    tail = p.catch((err) => { if (!me.hung && /timeout/i.test(err.message)) { me.hung = true; console.log(`-- the server on ${port} no longer answers: no more tests there`) } })
+    return p
+  }
+  return me
 }))
 for (const s of servers) for (const c of [`gamerule spawn_mobs ${s.wild}`, `time set ${DAYS ? 'day' : 'noon'}`, `gamerule advance_time ${DAYS}`, 'gamerule advance_weather false', 'weather clear', 'gamerule spawn_radius 0']) await s.cmd(c).catch(() => {})
 
@@ -198,6 +205,7 @@ async function runOne(t, server, id) {
     const later = [...(t.during ?? [])].sort((a, b) => a.at - b.at)
     const dead = async () => foe ? foe.deaths > 0 : /failed|count: 0/i.test(await server.cmd(`execute if entity @e[tag=${tag}]`))
     while (Date.now() - start < t.seconds * 1000 && !bot.gone && !bot.deaths) {
+      if (server.hung) throw new Error(`the server on ${server.port} hangs`)
       await sleep(500)
       while (later.length && Date.now() - start > later[0].at * 1000) await cmds(later.shift().cmd)
       const s = await bot.api('/state').catch(() => null)
@@ -248,14 +256,15 @@ let bots = 0 // a duel has two
 let sum = 0
 let looks = 0
 let late = 0
-const ticks = async () => { for (const s of servers) s.tick = Number((await s.cmd('tick query')).match(/([\d.]+) ?ms/)?.[1] ?? 0) }
+const ticks = async () => { await Promise.all(servers.map(async (s) => { s.tick = Number((await s.cmd('tick query')).match(/([\d.]+) ?ms/)?.[1] ?? 0) }).map((p) => p.catch(() => {}))) }
 (async () => { for (;;) { await ticks().catch(() => {}); sum += bots; looks++; if (servers.some((s) => s.tick > 50)) late++; await sleep(2500) } })()
 const out = file.replace(/\.json$/, '.results.json')
 const begin = Date.now()
 while (queue.length || running.size) {
+  if (servers.every((s) => s.hung) && !running.size) break
   while (queue.length && bots < AT_ONCE && os.freemem() / 2 ** 30 > FREE) {
     // The next test that a server with room can take.
-    const free = servers.filter((s) => (s.tick ?? 0) < MAX_TICK)
+    const free = servers.filter((s) => !s.hung && (s.tick ?? 0) < MAX_TICK)
     const next = queue.findIndex((t) => free.some((s) => s.wild === /surface|bastion/.test(t.where)))
     if (next < 0) break
     const [t] = queue.splice(next, 1)
