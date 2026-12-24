@@ -1,7 +1,7 @@
 // From diamond gear to netherite: obsidian, a portal, ancient debris, the
 // upgrade template out of a bastion, and the smithing table.
 
-import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, Vec3 } from './core.js'
+import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
 import { tunnel, near, ears, heard, feet as me } from './tunnel.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
@@ -49,7 +49,13 @@ export async function getObsidian(S, n) {
     try {
       await pour(S, here)
       await sleep(2500) // seven blocks at five ticks each
-      await digObsidian(S, here, need, post, deep)
+      if (!deep) {
+        post.hold = false
+        post.release()
+        await scoop(S, here)
+      }
+      if (deep || !has(bot, 'water_bucket')) { post.hold = true; await digObsidian(S, here, need, post, deep) }
+      else await digDry(S, here, need)
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `obsidian: ${err.message}, going on`)
@@ -127,8 +133,13 @@ async function scoop(S, cell) {
 export function waterNear(S, range) {
   const { bot } = S
   const water = bot.registry.blocksByName.water.id
-  return bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: range, count: 200 })
-    .filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+  // From below, the nearest few hundred are all deep in the lake.
+  for (const n of [200, 20000]) {
+    const all = bot.findBlocks({ matching: (b) => b.type === water && b.metadata === 0, maxDistance: range, count: n })
+    const open = all.filter((p) => isAir(name(bot, p.x, p.y + 1, p.z)))
+    if (open.length || all.length < n) return open.slice(0, 200)
+  }
+  return []
 }
 
 export async function fillBucket(S, range = 64) {
@@ -186,6 +197,53 @@ export async function findWater(S) {
     try { await tunnel(S, (b) => near(b, { x: me.x + dx * 48, z: me.z + dz * 48 }, 8)) } catch (err) { if (err instanceof Abort) throw err; S.waterDir++ }
   }
   if (!has(bot, 'water_bucket')) throw new Error('no water found')
+}
+
+// With the water back in the bucket the obsidian lies dry, and what we dig stays
+// where it falls. We step down into the first hole and go on from there at the
+// height of the pool: every drop then lies at our feet. Nothing that touches
+// lava is dug, so none flows in.
+async function digDry(S, here, need) {
+  const { bot } = S
+  const id = bot.registry.blocksByName.obsidian.id
+  const tried = new Set()
+  const next = () => {
+    const me = bot.entity.position
+    return bot.findBlocks({ matching: id, maxDistance: 10, count: 200 })
+      .filter((p) => p.y === here.y - 1 && !tried.has(String(p)) && p.distanceTo(here) < 8.5 &&
+        isAir(name(bot, p.x, p.y + 1, p.z)) && isAir(name(bot, p.x, p.y + 2, p.z)) && solid(at(bot, p.x, p.y - 1, p.z)) &&
+        !/lava|magma/.test(SIDES.map(([dx, dz]) => name(bot, p.x + dx, p.y, p.z + dz) + name(bot, p.x + dx, p.y + 1, p.z + dz)).join() + name(bot, p.x, p.y - 1, p.z)))
+      .sort((a, b) => Math.hypot(a.x + 0.5 - me.x, a.z + 0.5 - me.z) - Math.hypot(b.x + 0.5 - me.x, b.z + 0.5 - me.z))[0]
+  }
+  for (let wait = 0; need() > 0;) {
+    check(S)
+    await waitCombat(S)
+    const p = next()
+    if (!p) {
+      if (++wait > 12) break // the last of the water takes a few seconds to go
+      await sleep(500)
+      continue
+    }
+    tried.add(String(p))
+    const by = () => Math.hypot(p.x + 0.5 - bot.entity.position.x, p.z + 0.5 - bot.entity.position.z)
+    if (by() > 1.5) {
+      try { await goto(S, new goals.GoalNear(p.x, p.y, p.z, 1), { timeout: 5000, tries: 1, dig: false, place: false }) } catch (err) { if (err instanceof Abort) throw err }
+      if (by() > 3) continue
+    }
+    const had = count(bot, 'obsidian')
+    for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(50)
+    bot.handBusy = true
+    try {
+      await equipFor(S, bot.blockAt(p))
+      await bot.dig(bot.blockAt(p), true)
+    } catch { if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
+    for (let i = 0; i < 8 && count(bot, 'obsidian') === had; i++) await sleep(50)
+    if (count(bot, 'obsidian') === had && !(await refused(S, p))) {
+      try { await goto(S, new goals.GoalBlock(p.x, p.y, p.z), { timeout: 3000, tries: 1, dig: false, place: false }) } catch (err) { if (err instanceof Abort) throw err }
+      for (let i = 0; i < 6 && count(bot, 'obsidian') === had; i++) await sleep(50)
+    }
+    if (process.env.DEBUG_TUNNEL) S.log('tunnel', `dry obsidian ${p}: have ${count(bot, 'obsidian')}`)
+  }
 }
 
 // The current carries drops off, onto lava at the edge as often as not. So dig

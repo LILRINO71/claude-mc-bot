@@ -16,9 +16,10 @@ const LAVA = 2
 const WATER = 3
 const WALL = 4 // cannot be dug, or must not be
 const HURTS = 5 // stand on it or in it and it hurts
+const MAGMA = 6 // burns who walks on it, not who sneaks
 
 const FALLS = /^(gravel|sand|red_sand|suspicious_.*|.*concrete_powder|pointed_dripstone)$/
-const HURT = /^(magma_block|fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb)$/
+const HURT = /^(fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb)$/
 // Angers piglins, spawns mobs, or explodes.
 const KEEP = /^(spawner|trial_spawner|vault|chest|trapped_chest|barrel|gilded_blackstone|gold_block|infested_.*|sculk.*|tnt|crafting_table|furnace|nether_portal|obsidian|crying_obsidian|budding_amethyst|.*_bed|.*shulker_box)$/
 const SPEED = [2, 4, 6, 8, 9] // by tier, wooden to netherite
@@ -38,6 +39,7 @@ function classes(bot) {
     if (b.name === 'lava') k = LAVA
     else if (/^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name)) k = WATER
     else if (HURT.test(b.name)) k = HURTS
+    else if (b.name === 'magma_block') k = MAGMA
     else if (KEEP.test(b.name)) k = b.boundingBox === 'block' ? WALL : HURTS // a sculk vein is no floor
     else if (k === DIG && !(b.hardness >= 0)) k = WALL
     const m = String(b.material)
@@ -236,7 +238,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       const id = key(nx, ny, nz)
       if (g >= (best.get(id) ?? Infinity)) return
       best.set(id, g)
-      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear, how, laid: c.laid + (how ? 1 : 0) })
+      heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear, how, laid: c.laid + (how && how !== 'hot' ? 1 : 0) })
     }
     for (const [dx, dz] of FOUR) {
       const a = x + dx
@@ -246,6 +248,7 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       const feet = cost(a, y, b)
       if (feet < Infinity) {
         if (floor(a, y - 1, b)) add(a, y, b, 4 + head + feet, [[a, y + 1, b], [a, y, b]])
+        else if (kind[at(a, y - 1, b)] === MAGMA) add(a, y, b, 40 + head + feet, [[a, y + 1, b], [a, y, b]], 'hot')
         else {
           // a step or a drop of up to three blocks
           const low = cost(a, y - 1, b)
@@ -352,6 +355,22 @@ async function follow(S, steps) {
   }
   const stop = () => { for (const c of ['forward', 'jump', 'sprint']) bot.setControlState(c, false) }
   let rising = false
+  let low = false // sneaking over magma
+  const duck = (on) => { if (on !== low) { low = on; bot.setControlState('sneak', on) } }
+  // Off the middle our shoulders are under the next column, and the jump ends there.
+  const centre = async (s) => {
+    const off = () => Math.max(Math.abs(s.x + 0.5 - me().x), Math.abs(s.z + 0.5 - me().z))
+    if (off() < 0.18) return
+    bot.setControlState('sneak', true)
+    for (let i = 0; i < 40 && off() >= 0.12; i++) {
+      await bot.look(Math.atan2(me().x - s.x - 0.5, me().z - s.z - 0.5), 0, true)
+      bot.setControlState('forward', true)
+      await sleep(25)
+    }
+    bot.setControlState('forward', false)
+    bot.setControlState('sneak', false)
+    await sleep(100)
+  }
   // Jump and put a block under our feet.
   const rise = async (s) => {
     const item = findItem(bot, (n) => FILL.includes(n))
@@ -361,6 +380,7 @@ async function follow(S, steps) {
     bot.handBusy = true
     try {
       stop()
+      await centre(s)
       await bot.equip(item, 'hand')
       await bot.look(bot.entity.yaw, -Math.PI / 2, true)
       for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(20)
@@ -397,6 +417,7 @@ async function follow(S, steps) {
     const t = steps[Math.min(done + 1, goalStep)]
     if (!t || done >= goalStep && reached(t)) { stop(); return }
     const p = me()
+    duck(t.how === 'hot' || steps[done]?.how === 'hot' && t.y >= p.y - 0.5)
     const dx = t.x + 0.5 - p.x
     const dz = t.z + 0.5 - p.z
     const d = Math.hypot(dx, dz)
@@ -446,7 +467,7 @@ async function follow(S, steps) {
       if (s.how === 'lay' && !(await lay(s))) return false
       // the ground may have gone since the plan was made
       const ground = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
-      if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name)) return false
+      if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name) && s.how !== 'hot') return false
       let under = ground
       while (under && FALLS.test(under.name)) under = bot.blockAt(under.position.offset(0, -1, 0))
       if (under?.boundingBox !== 'block') return false
@@ -465,6 +486,7 @@ async function follow(S, steps) {
   } finally {
     bot.removeListener('physicsTick', drive)
     stop()
+    duck(false)
   }
 }
 

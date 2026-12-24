@@ -12,6 +12,7 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 import { wholeBlocks } from './path.js'
 import { isHostile } from '../../reflex/combat.js'
+import { armourPoints } from '../../reflex/wall.js'
 
 const { Movements, goals } = pathfinderPkg
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -416,8 +417,13 @@ function outmatched(bot) {
   const mobs = hostiles(bot, 16)
   if (!mobs.length || mobs.some((e) => e.name === 'creeper')) return false // the reflex does run from those
   // One zombie loses to a sword, and it hits us in the back when we run.
-  if (bot.health <= 6) return !armed || mobs.length > 1 || RANGED.test(mobs[0].name)
-  return !armed && bot.health <= 12 && (mobs.length > 1 || RANGED.test(mobs[0].name))
+  const pack = mobs.length > 1 || RANGED.test(mobs[0].name)
+  if (bot.health <= 6) return !armed || pack
+  // On hard a drowned takes 4.5 with its fist and 12 with a trident. Without
+  // armor nobody waits for the second one.
+  const bare = armourPoints(bot) < 10
+  if (bare && mobs.some((e) => e.equipment?.[0]?.name === 'trident')) return true
+  return pack && (!armed && bot.health <= 16 || bare && bot.health <= 10)
 }
 
 const RANGED = /skeleton|stray|bogged|pillager|witch|blaze/
