@@ -189,9 +189,10 @@ async function runOne(t, server, id) {
       const args = JSON.parse(JSON.stringify(t.act.args ?? {}).replaceAll('FOE', foe?.name ?? ''))
       // "~12" is 12 from where we start.
       for (const [i, k] of ['x', 'y', 'z'].entries()) if (/^~/.test(args[k])) args[k] = Math.floor(from[i]) + Number(args[k].slice(1) || 0)
+      await sleep(250) // let the bot see the setup first
       const r = await bot.api('/act', { action: t.act.action, args })
-      if (!r.ok) throw new Error(`action refused: ${r.error}`)
-      row.act = String(r.result ?? '').slice(0, 80)
+      if (!r.ok && !t.pass.mayRefuse) throw new Error(`action refused: ${r.error}`)
+      row.act = String(r.result ?? r.error ?? '').slice(0, 80)
     }
     const later = [...(t.during ?? [])].sort((a, b) => a.at - b.at)
     const dead = async () => foe ? foe.deaths > 0 : /failed|count: 0/i.test(await server.cmd(`execute if entity @e[tag=${tag}]`))

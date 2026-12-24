@@ -25,6 +25,7 @@ export async function getObsidian(S, n) {
   if (!has(bot, 'water_bucket')) await fillBucket(S)
   for (let round = 0; need() > 0; round++) {
     check(S)
+    await makeRoom(bot, 3)
     if (round >= 6) throw new Error(`obsidian: only ${count(bot, 'obsidian') - start} of ${n}`)
     let spots = poolSpots(S, Math.min(need(), 5))
     const deep = !spots.length // better a pool where half of it burns than none
