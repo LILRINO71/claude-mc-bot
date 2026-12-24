@@ -60,8 +60,8 @@ Mobs then neither see it nor get in.
 - In the overworld a tunnel through rock counts as slightly cheaper than a walk
   through a cave, so the bot meets fewer mobs.
 - The bag keeps only what the trip needs. A full bag drops the next crafted item
-  on the floor, so the bot throws the rest away first.
-
+  on the floor, so the bot throws the rest away first. After a craft that failed
+  it picks up what fell out of the grid.
 - Under ground it keeps ten blocks away from sculk sensors and shriekers, which
   would call the warden.
 - When a dig is refused, it asks the server for the real block and digs again.
@@ -78,18 +78,37 @@ Mobs then neither see it nor get in.
 - It remembers the lakes it passes on the surface, and goes back to one for
   water or to put out a fire.
 
-## Piglin brutes
+- Pillagers and skeletons follow a fleeing player and shoot again on sight. The
+  second time within two minutes the bot runs only until they cannot see it,
+  digs three blocks down, puts a lid on top and waits until they are gone.
 
-A brute hits for about half a health bar through diamond armor, and gold does
-not calm it. The bot does not fight brutes. `src/reflex/wall.js` closes it in
-when a brute, hoglin, zoglin, ravager or wither skeleton comes within 12 blocks
-in sight, when two other mobs come within 7, or at low health. It fills the open
-sides, lower ones first, about 50 ms for each block. When a mob already stands
-in the gap, it digs two or three blocks down and puts a lid on top. It heals
-behind the wall before it goes on.
+## Walls, and the hole in them
 
-Walls are on for the whole Nether part of the chain. `walls {on: true}` turns
-them on for other work.
+A piglin brute hits for about half a health bar through diamond armor, and gold
+does not calm it. Three zombies on hard kill a player without armor in five
+hits. The bot does not meet either in the open. `src/reflex/wall.js` closes it
+in, about 50 ms for each block, feet before head. When a heavy mob already
+stands in the gap, it digs two or three blocks down and puts a lid on top. It
+knocks a lighter one out of the gap first.
+
+| When | Who sends it behind a wall |
+|---|---|
+| Any survival task | Three mobs in sight within 8 blocks with less than 10 armor points, four with less than 16 |
+| Any survival task, at 11 health or less | Any mob within 7 blocks, when there is food to heal with |
+| The Nether part of the chain, `loot_bastion`, or `walls {on: true}` | A brute, hoglin, zoglin, ravager or wither skeleton within 12 blocks, two other mobs within 7 |
+
+Behind the wall the bot opens one block at foot height, crouches, and hits the
+legs of whoever stands outside. A mob's reach ends 0.83 blocks from its body, and
+the wall is one block thick, so nothing comes back. Tested on groups of zombies
+and on piglin brutes; husks, drowned, wither skeletons and vindicators get the
+same treatment. The hole stays shut while a creeper or something small enough to fit through is near.
+
+## Hands
+
+`src/reflex/hands.js` guards every switch of the held item. An open crafting
+window shifts the slot numbers, and the hand then ends up empty in the middle of
+a fight. The bot closes the window first, checks the hand afterwards, and reads
+the bag back from the server when it holds the wrong thing.
 
 ## Bastions
 

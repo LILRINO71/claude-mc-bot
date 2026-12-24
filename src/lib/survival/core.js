@@ -429,8 +429,16 @@ async function flee(S) {
   dropTarget(c)
   c.enabled = false
   const end = Date.now() + 20000
+  // Pillagers and skeletons follow and shoot again as soon as they see us, and
+  // running makes hungry. The second time within two minutes we only run until
+  // we are out of their sight, and go under ground there.
+  const again = Date.now() - (S.fledAt ?? 0) < 120000 && !S.hiding && !!S.hide
+  S.fledAt = Date.now()
+  let hide = false
   try {
     while (Date.now() < end && !S.task?.aborted) {
+      const archers = hostiles(bot, 36).filter((e) => RANGED.test(e.name))
+      if (again && archers.length && !bears(bot, 16).length && !hostiles(bot, 9).length && !archers.some((e) => c.canSee(e))) { hide = true; break }
       // Whoever shoots also sees further, and follows us as long as it does.
       const near = [...hostiles(bot, 36).filter((e) => RANGED.test(e.name) || e.position.distanceTo(bot.entity.position) < 20), ...bears(bot, 16)]
       if (!near.length) break
@@ -438,10 +446,16 @@ async function flee(S) {
       const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, RANGED.test(e.name) ? 38 : 18 * (BEARS[e.name] ?? 1) + 4))))
       bot.pathfinder.setGoal(run)
       bot.setControlState('sprint', true)
-      await sleep(1500)
+      for (let i = 0; i < 6 && !(again && archers.length && !archers.some((e) => c.canSee(e))); i++) await sleep(250)
     }
   } finally { bot.pathfinder.setGoal(null); c.enabled = was }
   check(S)
+  if (!hide) return
+  S.hiding = true
+  try { await S.hide() } catch (err) {
+    if (err instanceof Abort) throw err
+    S.log('survival', `hiding: ${err.message}`)
+  } finally { S.hiding = false; S.fledAt = 0 }
 }
 
 // The survival reflex sets bot.hazard (lava, fire, drowning, suffocation)
@@ -932,6 +946,8 @@ async function craftOnce(S, recipe, table) {
   const fits = bot.inventory.items().some((i) => i.type === resId && i.count + recipe.result.count <= i.stackSize)
   if (!fits && !bot.inventory.emptySlotCount()) throw new Error('the bag is full') // the result would fall on the floor
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)
+  let failure = null
+  let dropped = false
   bot.handBusy = true
   try {
     // Start from a clean 2x2 grid and cursor: anything a past click left
@@ -945,12 +961,19 @@ async function craftOnce(S, recipe, table) {
   } catch (err) {
     // A failed 2x2 craft leaves items in the grid or on the cursor; closing
     // the inventory makes the server hand them back.
+    // What does not fit in the bag any more falls at our feet.
+    if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch {} }
     try { bot.closeWindow(bot.inventory) } catch {}
-    await sleep(300)
-    await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
-    throw err
+    await sleep(500)
+    await Promise.race([bot._syncWindow(bot.inventory), sleep(3000)])
+    dropped = Object.values(bot.entities).some((e) => e.name === 'item' && e.position.distanceTo(bot.entity.position) < 3)
+    failure = err
   } finally {
     bot.handBusy = false
+  }
+  if (failure) {
+    if (dropped) { await makeRoom(bot, 3); await collectDrops(S, bot.entity.position.floored(), 3, 4000) }
+    throw failure
   }
   const end = Date.now() + 1500
   while (Date.now() < end) {

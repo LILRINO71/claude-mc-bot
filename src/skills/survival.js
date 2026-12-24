@@ -25,6 +25,11 @@ export async function install(bot, log) {
   const S = { bot, log, task: null, bad: new Set(), placed: [] }
   bot.survival = S
   S.escapeWater = () => escapeWater(S) // core.js cannot import gather.js
+  // Three down with a lid on top, until nobody who shoots has been about for a while.
+  S.hide = () => {
+    let quiet = Date.now()
+    return burrow(S, { maxWaitMs: 90000, until: () => { if (hostiles(bot, 32).length) quiet = Date.now(); return Date.now() - quiet > 8000 } })
+  }
 
   // minecraft-data 1.21.11 gives ores the material "incorrect_for_wooden_tool"
   // (etc.), which has no tool speed, so mineflayer waits 4x too long to dig
