@@ -95,6 +95,47 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
 }
 const held = (bot, wants) => Object.fromEntries(Object.keys(wants).map((d) => [d, count(bot, d)]))
 
+// The trees of the Nether. A pickaxe takes a plank, a crafting table four.
+const STEMS = ['crimson_stem', 'warped_stem']
+const woodLeft = (bot) => plankEquiv(bot) + count(bot, 'stick') / 2 + (has(bot, 'crafting_table') ? 4 : 0)
+const stems = (S, r) => S.bot.findBlocks({ matching: STEMS.map((n) => S.bot.registry.blocksByName[n].id), maxDistance: r, count: 128 })
+  .filter((p) => !S.bad.has(`${p.x},${p.y},${p.z}`))
+
+// Wood for more pickaxes, when little is left and there is a forest near. The
+// way leads through the rock and up into the foot of a tree.
+export async function netherWood(S, { low = 12, want = 44, range = 72 } = {}) {
+  const { bot } = S
+  if (woodLeft(bot) >= low) return
+  const had = woodLeft(bot)
+  const t0 = Date.now()
+  for (let i = 0; i < 12 && woodLeft(bot) < want && Date.now() - t0 < 150000; i++) {
+    check(S)
+    const me = bot.entity.position
+    const list = stems(S, range).sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+    // the foot of each tree
+    const roots = list.filter((p) => !STEMS.includes(bot.blockAt(p.offset(0, -1, 0))?.name)).slice(0, 24)
+    if (!roots.length) break
+    if (!i) S.log('survival', `wood is short: ${list.length} stems within ${range}`)
+    try { await tunnel(S, (b) => nextTo(b, roots)) } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `to the stems: ${err.message}`)
+      // a hoglin at one tree: try the others
+      const by = roots.filter((p) => /on guard/.test(err.message) && p.distanceTo(bot.entity.position) < 5)
+      for (const p of by.length ? by : roots) S.bad.add(`${p.x},${p.y},${p.z}`)
+      continue
+    }
+    const eye = () => bot.entity.position.offset(0, 1.62, 0)
+    for (;;) {
+      const p = stems(S, 6).filter((q) => q.offset(0.5, 0.5, 0.5).distanceTo(eye()) < 4.3).sort((a, b) => a.y - b.y || a.distanceTo(eye()) - b.distanceTo(eye()))[0]
+      if (!p || woodLeft(bot) >= want) break
+      try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err; S.bad.add(`${p.x},${p.y},${p.z}`) }
+      if (STEMS.includes(bot.blockAt(p)?.name)) S.bad.add(`${p.x},${p.y},${p.z}`)
+    }
+    await collectDrops(S, bot.entity.position, 4, 3000)
+  }
+  if (woodLeft(bot) > had) S.log('survival', `wood for ${Math.floor(woodLeft(bot))} pickaxes`)
+}
+
 // Gravel gives flint one time in ten.
 async function getFlint(S) {
   const { bot } = S
@@ -311,6 +352,7 @@ async function chain(S, h) {
       if (!has(bot, 'netherrack', copies())) await mine(S, 'netherrack', copies())
       await ensureItem(S, TEMPLATE, todo().length)
     }
+    if (!has(bot, 'crafting_table') && plankEquiv(bot) < 4) await netherWood(S, { want: 8, range: 128 })
     if (ingots() < todo().length) await ensureItem(S, 'netherite_ingot', todo().length)
     for (const k of todo()) await upgrade(S, `diamond_${k}`)
     await pickUpPlaced(S, 'crafting_table')
@@ -362,9 +404,16 @@ async function goFar(S, to, stop, [low, high] = [8, 28]) {
   const { bot } = S
   let side = 0
   let hold = 0 // keep to a detour for a while, or we walk back into the same wall
+  let seen = 0
+  const trees = () => { // by hand it goes slowly: stop at the first tree
+    if (!S.byHand || Date.now() - seen < 3000) return false
+    seen = Date.now()
+    return stems(S, 48).length > 0
+  }
   for (let i = 0; i < 60; i++) {
     check(S)
     if (stop()) return
+    if (inNether(bot)) await netherWood(S)
     const me = bot.entity.position.floored()
     const dx = to.x - me.x
     const dz = to.z - me.z
@@ -373,7 +422,7 @@ async function goFar(S, to, stop, [low, high] = [8, 28]) {
     const len = Math.min(56, d)
     const a = Math.atan2(dz, dx) + side * 0.7
     const p = { x: Math.round(me.x + Math.cos(a) * len), z: Math.round(me.z + Math.sin(a) * len) }
-    S.tunnelStop = stop
+    S.tunnelStop = () => stop() || trees()
     try {
       await tunnel(S, (b) => {
         const g = near(b, p, 8)

@@ -36,13 +36,14 @@ export async function toolUpkeep(S, minLeft = 12) {
   if (S.upkeepAt && Date.now() - S.upkeepAt < 30000) return
   S.upkeepAt = Date.now()
   // keep a stone pickaxe for plain stone (equipFor prefers it) while we can
-  if (!has(bot, 'stone_pickaxe') && has(bot, 'stick') && (count(bot, 'cobblestone') >= 3 || count(bot, 'cobbled_deepslate') >= 3) && (has(bot, 'crafting_table') || bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 6 }))) {
+  const nether = /nether/.test(bot.game.dimension) // wood is short there
+  if (!(nether && bestTool(bot, 'pickaxe')) && !has(bot, 'stone_pickaxe') && has(bot, 'stick') && (count(bot, 'cobblestone') >= 3 || count(bot, 'cobbled_deepslate') >= 3) && (has(bot, 'crafting_table') || bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 6 }))) {
     try { await ensureItem(S, 'stone_pickaxe', 1); await pickUpPlaced(S, 'crafting_table'); S.log('survival', 'stone pickaxe worn out: crafted a new one') } catch (err) { if (err instanceof Abort) throw err }
   }
   const p = bestTool(bot, 'pickaxe')
   if (!p || !p.maxDurability) return
   const left = p.maxDurability - (p.durabilityUsed ?? 0)
-  if (left > minLeft) return
+  if (left > minLeft || nether) return // there one is worn out before the next is made
   const prefix = p.name.replace('_pickaxe', '')
   // a spare of the same tier already in the bag?
   const spares = bot.inventory.items().filter((i) => i.name === p.name && i.slot !== p.slot)

@@ -220,6 +220,8 @@ const eyeTo = (bot, p) => bot.entity.position.offset(0, 1.62, 0).distanceTo(p.of
 // ---------- pickaxe upkeep ----------
 
 // Make sure we hold a pickaxe of at least `minTier` (0 wood, 1 stone, 2 iron).
+const inNether = (bot) => /nether/.test(bot.game.dimension)
+
 export async function ensurePickaxe(S, minTier = 0) {
   const bot = S.bot
   const p = bestTool(bot, 'pickaxe')
@@ -227,7 +229,8 @@ export async function ensurePickaxe(S, minTier = 0) {
   // the cheapest that does the job: diamonds are for armor
   const opts = []
   if (cobbleCount(bot) >= 3) opts.push('stone_pickaxe')
-  if (count(bot, 'iron_ingot') >= 3) opts.push('iron_pickaxe')
+  // In the Nether wood is what runs out: iron lasts twice as long on the same sticks.
+  if (count(bot, 'iron_ingot') >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
   opts.push('wooden_pickaxe')
   if (count(bot, 'diamond') >= 3) opts.push('diamond_pickaxe')
   for (const name of opts.filter((n) => tierOf(n) >= minTier)) {

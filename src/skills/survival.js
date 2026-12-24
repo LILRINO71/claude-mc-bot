@@ -14,7 +14,7 @@ import { roam } from '../lib/survival/surface.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
 import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
-import { netheriteArmour, gatherOres } from '../lib/survival/netherite.js'
+import { netheriteArmour, gatherOres, netherWood } from '../lib/survival/netherite.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
@@ -177,6 +177,8 @@ export async function install(bot, log) {
   R('nether_portal', 'Build a closed-in nether portal in the rock near by, light it and go through. Needs 10 obsidian and flint and steel.',
     () => task('nether_portal', async () => { await buildPortal(S); return { dimension: bot.game.dimension, at: bot.entity.position.floored() } }))
 
+  R('nether_wood', 'Cut crimson or warped stems in the Nether, from below through the rock. args: {planks?=44}',
+    ({ planks = 44 }) => task('nether_wood', async () => { await netherWood(S, { low: planks, want: planks }); return { planks: plankEquiv(bot) } }))
   R('loot_bastion', 'Open the chests of every bastion in sight from below until we hold the item. args: {item?=netherite_upgrade_smithing_template}',
     ({ item }) => task('loot_bastion', () => lootBastion(S, item)))
 
@@ -542,7 +544,8 @@ export async function install(bot, log) {
         bot.pathfinder.setGoal(null)
         const m = String(err.message)
         try {
-          if (/need \d+ \w+_(planks|log)|need \d+ stick|crafting_table/.test(m)) await gatherWood(S, 3)
+          if (/nether/.test(bot.game.dimension)) await netherWood(S)
+          else if (/need \d+ \w+_(planks|log)|need \d+ stick|crafting_table/.test(m)) await gatherWood(S, 3)
           else if (/need a pickaxe/.test(m) && !bestTool(bot, 'pickaxe')) {
             // no pickaxe left: without wood, walk back up our trail and chop some
             if (plankEquiv(bot) < 5) {

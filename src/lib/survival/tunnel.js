@@ -571,7 +571,7 @@ async function digOne(S, block) {
   if (attacker(bot)) return false
   bot.handBusy = true
   try {
-    if (!(await equipFor(S, block)) && bot.inventory.items().every((i) => !i.name.endsWith('_pickaxe'))) return false // the tunnel makes a new one
+    if (!(await equipFor(S, block)) && !S.byHand && bot.inventory.items().every((i) => !i.name.endsWith('_pickaxe'))) return false // the tunnel makes a new one
     for (let i = 0; i < 30 && !bot.entity.onGround; i++) await sleep(20)
     let cut = false
     const iv = setInterval(() => { if (!cut && (S.task?.aborted || bot.hazard && bot.hazard !== 'fall' || attacker(bot))) { cut = true; bot.stopDigging() } }, 50)
@@ -599,7 +599,15 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
     check(S)
     await waitCombat(S)
     await toolUpkeep(S)
-    if (!bestTool(bot, 'pickaxe')) await ensurePickaxe(S)
+    if (bestTool(bot, 'pickaxe')) S.byHand = false
+    else {
+      try { await ensurePickaxe(S); S.byHand = false } catch (err) {
+        // Netherrack gives way to bare hands in two seconds: slow, but not stuck.
+        if (err instanceof Abort || !/nether/.test(bot.game.dimension)) throw err
+        if (!S.byHand) S.log('survival', 'no pickaxe and nothing to make one of: digging by hand')
+        S.byHand = true
+      }
+    }
     await dropJunk(bot)
     // let the reflex eat: it needs the hands
     for (let k = 0; k < 60 && S.bot.reflex?.survival?.eating; k++) await sleep(100)
