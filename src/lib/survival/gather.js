@@ -127,7 +127,16 @@ export async function explore(S, dist = 40) {
     const z = Math.round(p.z + Math.sin(S.exploreAngle) * dist)
     S.log('survival', `exploring toward ${x} ${z}`)
     try {
-      await goto(S, new goals.GoalNearXZ(x, z, 6), { timeout: 35000, tries: 1 })
+      const goal = new goals.GoalNearXZ(x, z, 6)
+      // Still under ground: not down into the caves, where the mobs are.
+      if (!exposed(bot)) {
+        const low = Math.floor(p.y) - 3
+        const flat = goal.heuristic.bind(goal)
+        const end = goal.isEnd.bind(goal)
+        goal.heuristic = (n) => flat(n) + 5 * Math.max(0, low - n.y)
+        goal.isEnd = (n) => n.y >= low && end(n)
+      }
+      await goto(S, goal, { timeout: 35000, tries: 1 })
       return
     } catch (err) {
       if (err instanceof Abort) throw err

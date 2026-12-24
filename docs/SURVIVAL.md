@@ -19,7 +19,7 @@ that starts with part of the kit, goes on from where it is.
 | Stone tools | Two pickaxes, sword, axe, shovel, and stone for furnaces, all from the tunnel down |
 | Iron | Two pickaxes, sword, full armor, shield, bucket, flint and steel, smithing table, and the meat cooked |
 | Diamonds and gold | Diamond pickaxe after the first 3 diamonds, then the armor, two spare pickaxes, 21 diamonds for the template copies, 16 gold ingots and a gold helmet |
-| Obsidian | 10 blocks, made from a lava pool with the water bucket. The bot picks pools with firm ground under them and stands two blocks away from open lava |
+| Obsidian | 10 blocks, made from a lava pool with the water bucket. The bot pours the water, scoops it up again and digs a dry trench at the level of the pool, so no drop is washed into the lava. It skips blocks that touch lava |
 | Portal | Built and lit in closed rock |
 | Ancient debris | 16, dug out by tunnel |
 | Template | Taken from a bastion chest |
@@ -56,7 +56,13 @@ with it never.
 
 In the Nether it also stays in closed rock. Open rooms cost extra in the plan,
 and when digging does open a hole into a room, the bot closes it with a block.
-Mobs then neither see it nor get in.
+Mobs then neither see it nor get in. Before a block goes that has a room behind
+it, the bot looks for a brute or a hoglin within five blocks of the hole. While
+one stands there it waits up to eight seconds, then plans a way round it, and
+gives that way up when the new plan leads to the same block.
+
+Magma burns whoever walks on it, but not a player who sneaks. The bot crosses
+magma only while sneaking.
 
 ## Staying alive
 
@@ -98,7 +104,8 @@ in, about 50 ms for each block, feet before head. When a heavy mob already
 stands in the gap, it digs two or three blocks down and puts a lid on top. Where
 the floor is too thin for that, and for every lighter mob, it knocks the mob out
 of the gap: it holds the stone before the hit, because the gap is open for only
-about eight ticks.
+about eight ticks. A piglin that is not angry does not step aside either, and
+brutes come in past it, so it is knocked out of the gap as well.
 
 | When | Who sends it behind a wall |
 |---|---|
@@ -137,6 +144,10 @@ Two things in the library cost lives, so the file replaces them:
 - It opens a chest from its own tunnel, from below when there is room. Piglins
   get angry at a player they see opening a chest. Chests it can reach only
   through a room come last, and it closes the open sides before it opens one.
+- To a chest more than 24 blocks away it first digs to within eight blocks of
+  the chest's column, at any height, and plans the last part from there.
+- A chest with a brute at the only way in is left for the end, and tried once
+  more.
 - It smelts the debris to scrap before it goes near a bastion, so it does not
   stand at a furnace there.
 - It never digs chests, gold blocks or gilded blackstone, which piglins guard.
