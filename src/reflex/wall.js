@@ -26,7 +26,7 @@ export class WallReflex {
 
   tick() {
     const bot = this.bot
-    if (!this.on || this.busy || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
+    if (!this.on || this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
     const from = this.threat()
     if (from && this.open().length) this.close(from)
   }
@@ -132,6 +132,7 @@ export class WallReflex {
     if (from) this.log('survival', `${from.name} at ${from.position.distanceTo(bot.entity.position).toFixed(1)}: walling in`)
     const failed = new Map()
     let left = []
+    let pause = 400
     try {
       for (let i = 0; i < 8 && bot.handBusy; i++) await sleep(50)
       if (bot.targetDigBlock) bot.stopDigging()
@@ -157,8 +158,8 @@ export class WallReflex {
         } else {
           // Someone stands in the gap: away, straight down.
           if (await this.burrow()) break
-          bot.handBusy = false // no way down: the sword
-          await sleep(200)
+          pause = 1500 // no way down: time for the sword, or a golden apple
+          break
         }
       }
     } catch (err) {
@@ -166,7 +167,7 @@ export class WallReflex {
     } finally {
       bot.handBusy = false
       this.busy = false
-      this.after = Date.now() + 400
+      this.after = Date.now() + pause
     }
     const shut = !this.open().length
     if (shut) this.stats.closed++

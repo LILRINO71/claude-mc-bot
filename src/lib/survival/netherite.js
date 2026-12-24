@@ -2,7 +2,7 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
@@ -217,19 +217,21 @@ async function chain(S, h) {
       await h.attempt('iron', async () => {
         const need = iron() - count(bot, 'iron_ingot')
         if (need > 0) {
-          await gatherOres(S, { raw_iron: need, coal: 22 }, { maxMs: 8 * 60000 })
-          if (count(bot, 'raw_iron')) { await smelt(S, 'raw_iron', count(bot, 'raw_iron'), fast(bot, 8)); await pickUpPlaced(S, 'furnace') }
+          await gatherOres(S, { raw_iron: need, coal: 16 }, { maxMs: 8 * 60000 })
+          // The meat cooks beside the iron: it fills twice as much. The furnaces
+          // stay, new ones cost less time than digging these up.
+          const jobs = []
+          if (count(bot, 'raw_iron')) jobs.push(await smeltStart(S, 'raw_iron', count(bot, 'raw_iron'), { ...fast(bot, 5), per: 5 }))
+          for (const raw of ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit']) {
+            if (count(bot, raw) < 2 || !has(bot, 'coal')) continue
+            try { jobs.push(await smeltStart(S, raw, count(bot, raw), { fuel: 'coal', maxFurnaces: 2, per: 5, beside: jobs })) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
+          }
+          for (const job of jobs) await smeltFinish(S, job)
         }
         for (const k of missing()) await ensureItem(S, k, 1)
         if (count(bot, 'iron_pickaxe') < 2 && !hasPick(3)) await ensureItem(S, 'iron_pickaxe', 2)
         await ensureItem(S, 'smithing_table', 1)
         await h.wearArmor()
-        // Cooked meat fills twice as much, and the coal is there.
-        for (const raw of ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit']) {
-          if (count(bot, raw) < 2 || count(bot, 'coal') < count(bot, raw)) continue
-          try { await smelt(S, raw, count(bot, raw), { ...fast(bot, 8), per: 2 }) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
-        }
-        await pickUpPlaced(S, 'furnace')
         await pickUpPlaced(S, 'crafting_table')
       }, 5)
       mark('iron')

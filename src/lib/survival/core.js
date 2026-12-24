@@ -271,6 +271,7 @@ export async function waitCombat(S, maxMs = 60000) {
   while (c.target && Date.now() < end) {
     check(S)
     if (passBy(S)) break
+    if (await wallUp(S)) break
     if (outmatched(bot) && !bot.reflex?.wall?.on) { await flee(S); break }
     const d = c.target.position.distanceTo(S.bot.entity.position)
     if (d > 10 && !c.explicit) {
@@ -304,6 +305,24 @@ export async function waitCombat(S, maxMs = 60000) {
   const until = Date.now() + 20000
   let hp = bot.health // falling again: something does get at us
   while (bot.health < 9 && bot.health >= hp && bot.food >= 18 && !attacker(bot, 12) && Date.now() < until) { hp = bot.health; check(S); await sleep(250) }
+}
+
+// Half dead with a mob on us: close the cell we stand in, heal in there and
+// come out again. A group of zombies kills a player without armour in five hits,
+// also one that runs. False when there are not enough stones for it.
+async function wallUp(S) {
+  const bot = S.bot
+  const wall = bot.reflex?.wall
+  if (!wall || wall.on || wall.busy || bot.health > 11 || bot.reflex.combat.explicit || Date.now() < (S.wallAfter ?? 0) || !canHeal(bot)) return false
+  const foe = hostiles(bot, 7).find((e) => e.name !== 'creeper')
+  if (!foe || wall.survival.stones().reduce((n, i) => n + i.count, 0) <= wall.open().length) return false
+  wall.on = true
+  try {
+    if (!(await wall.close(foe))) { S.wallAfter = Date.now() + 3000; return false }
+    dropTarget(bot.reflex.combat)
+    for (const end = Date.now() + 45000; bot.health < 18 && canHeal(bot) && !wall.open().length && Date.now() < end;) { check(S); await sleep(250) }
+    return true
+  } finally { wall.on = false }
 }
 
 // Health comes back only on a full stomach, or with something in the bag that
@@ -826,7 +845,8 @@ async function craftOnce(S, recipe, table) {
     // Start from a clean 2x2 grid and cursor: anything a past click left
     // there would spoil this recipe (the server returns it on close).
     if (!table) { try { bot.closeWindow(bot.inventory) } catch {} }
-    await bot.craft(recipe, 1, table ?? null)
+    // The library waits 20 s for a slot update that came too early to be seen.
+    await Promise.race([bot.craft(recipe, 1, table ?? null), sleep(4000).then(() => { throw new Error('crafting took too long') })])
     // After a table craft too: the client's slots lag behind once the table
     // closes, and the next equip would then click the wrong ones.
     await resync(bot)
@@ -993,13 +1013,14 @@ export function fuelAvailable(bot, exclude = []) {
 
 // Load `n` of input item `input` into up to `maxFurnaces` furnaces (placing
 // new ones from cobblestone when it can) and return a job; does not wait.
-export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, per = 8 } = {}) {
+export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, per = 8, beside = [] } = {}) {
   const bot = S.bot
   n = Math.min(n, count(bot, input))
   if (n <= 0) throw new Error(`no ${input} to smelt`)
   const want = Math.max(1, Math.min(maxFurnaces, Math.ceil(n / per)))
   const fid = bot.registry.blocksByName.furnace.id
-  let furnaces = bot.findBlocks({ matching: fid, maxDistance: 12, count: want }).map((p) => bot.blockAt(p))
+  const taken = beside.flatMap((job) => job.furnaces) // by jobs that still run
+  let furnaces = bot.findBlocks({ matching: fid, maxDistance: 12, count: want + taken.length }).filter((p) => !taken.some((q) => q.equals(p))).slice(0, want).map((p) => bot.blockAt(p))
   while (furnaces.length < want) {
     if (!has(bot, 'furnace')) {
       if (cobbleCount(bot) < 8 && furnaces.length) break

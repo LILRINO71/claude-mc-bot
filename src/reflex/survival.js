@@ -216,7 +216,7 @@ export class SurvivalReflex {
   // Is there an enemy that can be on us before a meal is over?
   enemyClose() {
     const { bot, combat } = this
-    return Object.values(bot.entities).some((e) => e !== bot.entity && e.isValid && (e === combat.target || isHostile(e)) &&
+    return Object.values(bot.entities).some((e) => e !== bot.entity && e.isValid && (e === combat.target || isHostile(e) && !(combat.ignored.get(e.id) > Date.now())) &&
       e.position.distanceTo(bot.entity.position) < 6 && combat.canSee(e))
   }
 
@@ -230,7 +230,9 @@ export class SurvivalReflex {
     // Do not start a 32-tick meal in a fight unless we are low, and then only
     // in a gap: we stand still for all of it. An enemy we cannot see does not
     // count, so we can eat behind our own walls. At food 0 waiting kills too.
-    if (this.combat.target && (!urgent || bot.food > 0 && this.enemyClose())) return
+    // Between two digs combat has no target yet: whoever is that near counts too.
+    const close = this.enemyClose()
+    if ((this.combat.target || close) && (!urgent || bot.food > 0 && close)) return
     // While an apple still works the next one would be wasted.
     const apples = this.combat.cd.tick >= this.combat.gappleAfter
     const food = FOOD_PRIORITY.filter((n) => apples || !/golden_apple/.test(n)).map((n) => this.find(n)).find(Boolean)

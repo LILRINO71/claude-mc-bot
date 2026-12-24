@@ -110,7 +110,8 @@ as it is. The key turns the other characters into blocks.
    blocks that the plan does not need, and never breaks the building.
 8. **Reflexes.** Before every block it waits while the combat or safety reflex
    is busy, and it stops when the task is aborted. It does not click towards
-   the eyes of an enderman.
+   the eyes of an enderman. When an archer in range sees it on a pillar, it
+   comes down.
 
 Walking on the site uses its own small path search (`walk.js`), because
 mineflayer-pathfinder treats a closed door as a wall and would dig around it.
@@ -151,6 +152,9 @@ vary with the ground: the same house took 89 to 107 seconds in four runs.
   no level, dry ground within 40 blocks the build is refused.
 - On a cliff, the blocks of the climb up to the site can stay behind. The result
   lists them under `scaffoldLeft`.
+- Blocks with lava behind them, or with water behind them where the plan wants
+  air, are left alone. The result counts them as wrong.
+- Unfinished sites are remembered per dimension, until the bot restarts.
 - Grass, flowers and trees one block around the building are lost.
 - `partial`, `sunk` and a custom `material` were each tried once, on small
   builds.
