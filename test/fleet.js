@@ -83,6 +83,13 @@ class Bot {
 
   async place(where, x, z) {
     const { cmd } = this.server
+    if (where === 'bastion') { // in closed rock beside the nearest one
+      const m = (await cmd(`execute in the_nether positioned ${x} 40 ${z} run locate structure bastion_remnant`)).match(/\[(-?\d+), ~, (-?\d+)\]/)
+      if (!m) throw new Error('no bastion near')
+      x = Number(m[1]) + 60
+      z = Number(m[2]) + 10
+      where = 'nether'
+    }
     const dim = where === 'nether' ? 'the_nether' : 'overworld'
     const y = where === 'rock' ? -30 : where === 'nether' ? 40 : 200
     await cmd(`gamemode spectator ${this.name}`)
@@ -241,10 +248,10 @@ while (queue.length || running.size) {
   while (queue.length && bots < AT_ONCE && os.freemem() / 2 ** 30 > FREE) {
     // The next test that a server with room can take.
     const free = servers.filter((s) => (s.tick ?? 0) < MAX_TICK)
-    const next = queue.findIndex((t) => free.some((s) => s.wild === (t.where === 'surface')))
+    const next = queue.findIndex((t) => free.some((s) => s.wild === /surface|bastion/.test(t.where)))
     if (next < 0) break
     const [t] = queue.splice(next, 1)
-    const server = free.filter((s) => s.wild === (t.where === 'surface')).reduce((a, b) => (b.busy < a.busy ? b : a))
+    const server = free.filter((s) => s.wild === /surface|bastion/.test(t.where)).reduce((a, b) => (b.busy < a.busy ? b : a))
     const size = t.duel ? 2 : 1
     server.busy += size
     bots += size
