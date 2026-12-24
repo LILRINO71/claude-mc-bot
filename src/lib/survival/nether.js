@@ -2,7 +2,7 @@
 // upgrade template out of a bastion, and the smithing table.
 
 import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
-import { tunnel, near, ears, heard, feet as me } from './tunnel.js'
+import { tunnel, near, ears, heard, guards, feet as me } from './tunnel.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 export const inNether = (bot) => /nether/.test(bot.game.dimension)
@@ -581,12 +581,23 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
   await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }), { strict })
   await waitCombat(S)
   const wall = bot.reflex?.wall
-  if (wall?.on && wall.open().length) await wall.close()
-  await makeRoom(bot)
+  if (wall?.on) wall.looting = p
   const got = {}
-  bot.handBusy = true
   let w = null
   try {
+    if (wall?.on && wall.open().length) await wall.close()
+    await makeRoom(bot)
+    // The tunnel closed the room behind it, over the chest too: open that last,
+    // and not while a brute stands there.
+    const lid = p.offset(0, 1, 0)
+    if (bot.blockAt(lid)?.boundingBox === 'block') {
+      for (const t0 = Date.now(); guards(bot, lid, 4).length; await sleep(100)) {
+        check(S)
+        if (Date.now() - t0 > 8000) throw new Error('somebody on guard there')
+      }
+      if (!(await digBlock(S, bot.blockAt(lid)))) throw new Error('somebody on guard there')
+    }
+    bot.handBusy = true
     w = await Promise.race([bot.openContainer(bot.blockAt(p)), sleep(3000).then(() => { throw new Error('the chest does not open') })])
     // What we came for first, then the rest as far as there is room.
     const loot = w.containerItems().filter((it) => it.name === item || LOOT.test(it.name))
@@ -605,7 +616,9 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
     if (w) bot.closeWindow(w)
     await sleep(200)
     bot.handBusy = false
+    if (wall) wall.looting = null
   }
+  if (wall?.on && wall.open().length) await wall.close() // over the chest too
   S.log('survival', `chest at ${p}: ${JSON.stringify(got)}`)
   return got
 }

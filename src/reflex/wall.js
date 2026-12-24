@@ -36,6 +36,7 @@ export class WallReflex {
 
   tick() {
     const bot = this.bot
+    if (this.looting && bot.currentWindow) return // done in a moment
     if (this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
     const archer = (this.on || this.auto?.() || bot.actions?.task) && !this.combat.explicit && this.shot()
     const from = archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
@@ -231,7 +232,10 @@ export class WallReflex {
     const free = (p) => { const b = bot.blockAt(p); return b && b.boundingBox !== 'block' }
     const to = from ? from.position.minus(bot.entity.position) : new Vec3(0, 0, 0)
     const sides = [...SIDES].sort((a, b) => b.dot(to) - a.dot(to))
-    return [...sides.map((v) => f.plus(v)), ...sides.map((v) => f.plus(v).offset(0, 1, 0)), f.offset(0, 2, 0)].filter(free)
+    // A chest beside our head is no wall: they climb on it and hit over it.
+    const over = sides.map((v) => f.plus(v).offset(0, 1, 0)).filter((p) => /chest/.test(bot.blockAt(p)?.name ?? '')).map((p) => p.offset(0, 1, 0))
+    return [...sides.map((v) => f.plus(v)), ...sides.map((v) => f.plus(v).offset(0, 1, 0)), ...over, f.offset(0, 2, 0)]
+      .filter((p) => free(p) && !(this.looting && p.equals(this.looting.offset(0, 1, 0)))) // a covered chest does not open
   }
 
   // What to put down to close cell p of open(). A lid needs something beside it

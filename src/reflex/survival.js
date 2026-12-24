@@ -52,6 +52,8 @@ const swallows = (b) => {
   return waterlogged !== undefined && type !== 'double' && Math.max(0, ...b.shapes.map((s) => s[4])) > 0.85
 }
 
+// A right click uses these instead of placing against them.
+const OPENS = /chest|barrel|shulker|crafting_table|furnace|smoker|smithing|anvil|loom|stonecutter|grindstone|cartography|enchanting|brewing|beacon|hopper|dispenser|dropper|crafter|lever|button|door|gate|_bed$|bell|note_block|jukebox|respawn_anchor/
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new Vec3(x, 0, z))
 
 export class SurvivalReflex {
@@ -657,12 +659,18 @@ export class SurvivalReflex {
   // Put a block into cell p, against anything solid next to it.
   async fillCell(p) {
     const bot = this.bot
-    const v = [new Vec3(0, -1, 0), ...SIDES].find((d) => bot.blockAt(p.plus(d))?.boundingBox === 'block')
+    const near = [new Vec3(0, -1, 0), ...SIDES, new Vec3(0, 1, 0)].filter((d) => bot.blockAt(p.plus(d))?.boundingBox === 'block')
+    // A click on a chest opens it. Crouched, the block goes on it.
+    const plain = near.find((d) => !OPENS.test(bot.blockAt(p.plus(d)).name))
+    const v = plain ?? near[0]
     const stone = this.stones()[0]
     if (!v || !stone) return false
     if (bot.heldItem?.type !== stone.type) await bot.equip(stone, 'hand')
+    const crouch = !plain && !bot.getControlState('sneak')
+    if (crouch) { bot.setControlState('sneak', true); await new Promise((r) => setTimeout(r, 75)) }
     // The library waits five seconds for a block the server refused.
     await Promise.race([bot._placeBlockWithOptions(bot.blockAt(p.plus(v)), v.scaled(-1), { forceLook: true, swingArm: 'right' }).catch(() => {}), new Promise((r) => setTimeout(r, 300))])
+    if (crouch) bot.setControlState('sneak', false)
     return bot.blockAt(p)?.boundingBox === 'block'
   }
 
