@@ -752,7 +752,8 @@ export class SurvivalReflex {
     if (!snow) { this.snowSince = null; return null }
     this.snowSince ??= this.tickN
     if (this.tickN - this.snowSince < (this.bot.pathfinder?.isMoving?.() ? 60 : 5)) return null
-    this.breakBlock(snow)
+    // In the air it takes five times as long.
+    if (this.bot.entity.onGround || this.tickN - this.snowSince > 80) this.breakBlock(snow)
     return 'powder snow'
   }
 
