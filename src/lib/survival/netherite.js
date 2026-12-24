@@ -13,12 +13,13 @@ import { getObsidian, poolSpots, fillBucket, findWater, dip, waterNear, buildPor
 // Many furnaces at once: each takes a coal of its own, so leave `keep` for later.
 const fast = (bot, keep = 0) => ({ fuel: 'coal', maxFurnaces: Math.max(1, Math.min(9, count(bot, 'coal') - keep)), per: 3 })
 const TEMPLATE = 'netherite_upgrade_smithing_template'
+const TOOLS = { sword: 2, axe: 3, shovel: 1, pickaxe: 3 }
 const ARMOUR = { helmet: 5, chestplate: 8, leggings: 7, boots: 4 }
 const DROP = Object.fromEntries(Object.entries(ORES).filter(([k]) => k !== 'stone').map(([k, v]) => [v.drop, k]))
 
 // Mine several ores in one trip, always the one that is quickest to get to.
 // wants: { drop name: how many to hold }.
-export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, extra = [] } = {}) {
+export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, extra = [], enough = null } = {}) {
   const { bot } = S
   const t0 = Date.now()
   const id = (n) => bot.registry.blocksByName[n].id
@@ -35,7 +36,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
   let wet = 0
   // `extra` is taken along while we are at it, never searched for: coal is rare
   // where the diamonds are.
-  while (Object.keys(wants).some((d) => !extra.includes(d) && count(bot, d) < wants[d])) {
+  while (!enough?.() && Object.keys(wants).some((d) => !extra.includes(d) && count(bot, d) < wants[d])) {
     check(S)
     await sleep(20)
     if (Date.now() - t0 > maxMs) throw new Error(`mining took too long, have ${JSON.stringify(held(bot, wants))}`)
@@ -158,7 +159,14 @@ async function getFlint(S) {
   if (!has(bot, 'flint')) throw new Error('no flint')
 }
 
-const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|bow$|^arrow$|potion|totem|_pickaxe$/
+export const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|bow$|^arrow$|potion|totem|_pickaxe$/
+
+// The same road, but it ends with diamond armour, diamond tools and whatever else
+// `diamonds` says, still in the overworld.
+export async function diamondSet(S, h, { diamonds = 0, keeps = KEEPS } = {}) {
+  S.bot.bagKeeps = keeps
+  try { return await chain(S, { ...h, only: { diamonds } }) } finally { S.bot.bagKeeps = null }
+}
 
 export async function netheriteArmour(S, h) {
   S.bot.bagKeeps = KEEPS
@@ -183,8 +191,9 @@ async function chain(S, h) {
   // The search for a bastion can take two thousand blocks of tunnel.
   const spares = () => Math.max(0, Math.ceil((3600 - wear()) / 1561))
   const copies = () => Math.max(0, todo().length - Math.max(1, templates())) // one has to be found
-  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + spares() * 3 + copies() * 7
-  const gold = () => Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
+  const tools = () => Object.keys(TOOLS).filter((k) => !has(bot, `diamond_${k}`))
+  const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (h.only ? tools().reduce((n, k) => n + TOOLS[k], 0) + h.only.diamonds : spares() * 3 + copies() * 7)
+  const gold = () => h.only ? 0 : Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
   watchNether(bot)
   const lakes = watchWater(bot)
@@ -304,12 +313,14 @@ async function chain(S, h) {
       await gatherOres(S, { diamond: diamonds(), raw_gold: g, coal: 12 }, { maxMs: 25 * 60000, extra: ['coal'] })
       if (count(bot, 'raw_gold')) { await smelt(S, 'raw_gold', count(bot, 'raw_gold'), fast(bot, 4)); await pickUpPlaced(S, 'furnace') }
       for (const k of pieces()) { await ensureItem(S, `diamond_${k}`, 1); await h.wearArmor() }
-      while (spares()) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
-      if (!count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
+      if (h.only) for (const k of tools()) await ensureItem(S, `diamond_${k}`, 1)
+      while (!h.only && spares()) await ensureItem(S, 'diamond_pickaxe', count(bot, 'diamond_pickaxe') + 1)
+      if (!h.only && !count(bot, 'golden_helmet')) await ensureItem(S, 'golden_helmet', 1)
       await pickUpPlaced(S, 'crafting_table')
       await h.wearArmor()
     }, 5)
     mark('diamond_armour')
+    if (h.only) return { marks }
     if (count(bot, 'obsidian') < 10) {
       await h.attempt('obsidian', async () => {
         S.tunnelStop = null
@@ -363,7 +374,7 @@ async function chain(S, h) {
 }
 
 // Lava lies in every deep cave below Y -54.
-async function findPool(S) {
+export async function findPool(S) {
   const { bot } = S
   const pool = () => poolSpots(S, 5).length > 0
   for (let i = 0; i < 12 && !pool(); i++) {

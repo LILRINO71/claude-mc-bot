@@ -15,6 +15,7 @@ import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
 import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
 import { netheriteArmour, gatherOres, netherWood } from '../lib/survival/netherite.js'
+import { diamondMax, buildLibrary, enchantPiece, gatherLevels, gatherBooks, plain } from '../lib/survival/enchant.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
@@ -134,14 +135,28 @@ export async function install(bot, log) {
 
   R('walls', 'Close ourselves in with blocks when piglin brutes or several monsters come at us, and heal behind them. args: {on: true}',
     ({ on = true }) => { bot.reflex.wall.on = !!on; return `walls ${on ? 'on' : 'off'}` })
-  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"netherite_armor"}',
-    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => (goal === 'netherite_armor' ? netheriteArmour(S, { attempt, ensureWood, wearArmor }) : progress(goal))))
+  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"}',
+    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => (goal === 'netherite_armor' ? netheriteArmour(S, { attempt, ensureWood, wearArmor }) : goal === 'diamond_max' ? diamondMax(S, { attempt, ensureWood, wearArmor }) : progress(goal))))
 
   R('gather_ores', 'Mine several ores in one trip, always the quickest to reach, until we hold the numbers given. args: {wants: {diamond?, raw_gold?, raw_iron?, coal?, redstone?, lapis_lazuli?, ancient_debris?}, range?=48}',
     ({ wants, range = 48 }) => task('gather_ores', () => {
       bot.wanted = (n) => n in wants // redstone and lapis are junk to everybody else
       return gatherOres(S, wants, { range: Number(range) })
     }))
+
+  R('enchant', 'Enchant diamond armour and tools at level 30. Digs a room and builds the table with its bookshelves first when they are in the bag. args: {pieces?=all plain ones}',
+    ({ pieces }) => task('enchant', async () => {
+      if (!S.library && has(bot, 'enchanting_table')) await buildLibrary(S)
+      const got = {}
+      for (const k of pieces ?? plain(bot)) got[k] = await enchantPiece(S, k)
+      return got
+    }))
+
+  R('gather_books', 'Hunt cows and cut sugar cane until there is enough for an enchanting table and 15 bookshelves. args: {}',
+    () => task('gather_books', async () => { bot.wanted = (n) => /^(leather|sugar_cane|paper|book)$/.test(n); await gatherBooks(S); return { leather: count(bot, 'leather'), cane: count(bot, 'sugar_cane'), books: count(bot, 'book') } }))
+
+  R('gather_levels', 'Mine redstone, lapis and diamonds for experience until we have this level. args: {level}',
+    ({ level }) => task(`gather_levels ${level}`, async () => { bot.wanted = (n) => n === 'lapis_lazuli'; await gatherLevels(S, Number(level)); return { level: bot.experience.level } }))
 
   R('sleep', 'If it is night: find, place or craft a bed and sleep. args: {force?, maxMs?}',
     ({ force = false, maxMs }) => task('sleep', () => sleepInBed(S, { force, maxMs: maxMs ? Number(maxMs) : undefined })))

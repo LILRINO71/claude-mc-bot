@@ -1,0 +1,288 @@
+// Spawn to a full set of diamond armour and tools, every piece enchanted at level
+// 30. Like the netherite road, every stage looks at what is in the bag first.
+//
+// What it takes (vanilla 1.21.11): a table (4 obsidian, 2 diamonds, a book), 15
+// bookshelves two blocks away from it (45 books: 135 sugar cane, 45 leather), 3
+// lapis and 3 levels for each piece, and level 30 every time.
+
+import { Abort, check, sleep, count, has, findItem, plankEquiv, ensureItem, placeAt, digAt, collectDrops, dropJunk, makeRoom, waitCombat, pickUpPlaced } from './core.js'
+import { exposed, explore, hunt, game } from './gather.js'
+import { roam, travelToAny } from './surface.js'
+import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
+import { getObsidian, findWater } from './nether.js'
+import { diamondSet, gatherOres, findPool, KEEPS } from './netherite.js'
+
+const LEATHER = ['cow', 'mooshroom', 'horse', 'donkey', 'mule', 'llama']
+// The pickaxe comes last: with Silk Touch it would mine no experience any more.
+export const ORDER = ['chestplate', 'leggings', 'helmet', 'boots', 'sword', 'axe', 'shovel', 'pickaxe']
+const SLOT = { helmet: [5, 'head'], chestplate: [6, 'torso'], leggings: [7, 'legs'], boots: [8, 'feet'] }
+const SHELVES = 15
+const BAG = new RegExp(KEEPS.source + '|leather|sugar_cane|^paper$|book|lapis|enchanting')
+const WANTED = /^(leather|sugar_cane|paper|book|bookshelf|lapis_lazuli|obsidian|enchanting_table)$/
+
+const at = (bot, p) => bot.blockAt(p)?.name
+const key = (p) => `${p.x},${p.y},${p.z}`
+
+// [{ name, level }] of an item, read from its components.
+export function enchantsOf(bot, item) {
+  let data
+  try { data = item?.enchants } catch { return [] }
+  const list = Array.isArray(data) ? data : data?.enchantments ?? data?.levels ?? []
+  if (!Array.isArray(list)) return Object.entries(list).map(([n, level]) => ({ name: n.replace('minecraft:', ''), level }))
+  return list.map((e) => ({ name: e.name ?? bot.registry.enchantments?.[e.id]?.name ?? String(e.id), level: e.level ?? e.lvl }))
+}
+const pieceOf = (bot, kind) => [...bot.inventory.slots.slice(5, 9), ...bot.inventory.items()].find((i) => i?.name === `diamond_${kind}`)
+export const plain = (bot) => ORDER.filter((k) => { const i = pieceOf(bot, k); return i && !enchantsOf(bot, i).length })
+
+// ---------- books ----------
+
+const shelvesLeft = (bot) => Math.max(0, SHELVES - count(bot, 'bookshelf'))
+const tableLeft = (bot) => (has(bot, 'enchanting_table') ? 0 : 1)
+export const booksLeft = (bot) => Math.max(0, shelvesLeft(bot) * 3 + tableLeft(bot) - count(bot, 'book'))
+const paper = (bot) => count(bot, 'paper') + count(bot, 'sugar_cane')
+export const leatherLeft = (bot) => Math.max(0, booksLeft(bot) - count(bot, 'leather'))
+export const caneLeft = (bot) => Math.max(0, booksLeft(bot) * 3 - paper(bot))
+
+// The lowest piece of each stand: the ones above fall with it.
+const canes = (S, r) => {
+  const { bot } = S
+  return bot.findBlocks({ matching: bot.registry.blocksByName.sugar_cane.id, maxDistance: r, count: 400 })
+    .filter((p) => !S.bad.has(key(p)) && at(bot, p.offset(0, -1, 0)) !== 'sugar_cane')
+}
+
+async function cutCane(S) {
+  const { bot } = S
+  const eye = () => bot.entity.position.offset(0, 1.62, 0)
+  const far = canes(S, 112)
+  if (!far.length) return false
+  const here = () => canes(S, 6).filter((p) => p.offset(0.5, 0.5, 0.5).distanceTo(eye()) < 4.3)
+  if (!here().length && !(await travelToAny(S, far, { reach: 2, what: 'sugar cane' }))) { for (const p of far) S.bad.add(key(p)); return false }
+  const list = here()
+  if (!list.length) { for (const p of canes(S, 8)) S.bad.add(key(p)); return true }
+  for (const p of list) {
+    check(S)
+    await waitCombat(S)
+    try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err }
+    if (at(bot, p) === 'sugar_cane') S.bad.add(key(p))
+  }
+  await collectDrops(S, bot.entity.position.clone(), 7, 6000)
+  S.log('survival', `sugar cane: ${paper(bot)}, leather: ${count(bot, 'leather')}, books to go: ${booksLeft(bot)}`)
+  return true
+}
+
+// Bookshelves of a village library: three books each.
+async function takeShelves(S) {
+  const { bot } = S
+  const list = bot.findBlocks({ matching: bot.registry.blocksByName.bookshelf.id, maxDistance: 64, count: 64 }).filter((p) => !S.bad.has(key(p)))
+  if (!list.length) return false
+  S.log('survival', `${list.length} bookshelves close by`)
+  try { await tunnel(S, (b) => nextTo(b, list)) } catch (err) { if (err instanceof Abort) throw err; for (const p of list) S.bad.add(key(p)); return true }
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  for (const p of list.filter((q) => q.offset(0.5, 0.5, 0.5).distanceTo(eye) < 4.3)) {
+    try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err }
+    if (at(bot, p) === 'bookshelf') S.bad.add(key(p))
+  }
+  await collectDrops(S, bot.entity.position.clone(), 5, 5000)
+  return true
+}
+
+// Cows and cane over the surface, whatever is there, until there are books enough.
+export async function gatherBooks(S, { maxMs = 45 * 60000 } = {}) {
+  const { bot } = S
+  const end = Date.now() + maxMs
+  while (leatherLeft(bot) || caneLeft(bot)) {
+    check(S)
+    if (Date.now() > end) throw new Error(`books: ${leatherLeft(bot)} leather and ${caneLeft(bot)} sugar cane short`)
+    await sleep(50)
+    await waitCombat(S)
+    await S.nightGuard?.()
+    await dropJunk(bot)
+    try {
+      if (!exposed(bot)) { await explore(S, 24); continue }
+      if (await takeShelves(S)) continue
+      if (leatherLeft(bot) && game(S, LEATHER, 48).length) { await hunt(S, LEATHER, 48); continue }
+      if (caneLeft(bot) && await cutCane(S)) continue
+      if (leatherLeft(bot) && game(S, LEATHER, 100).length) { await hunt(S, LEATHER, 100); continue }
+      // On to new ground, and stop as soon as there is something to take.
+      S.roamStop = () => leatherLeft(bot) > 0 && game(S, LEATHER, 40).length > 0 || caneLeft(bot) > 0 && canes(S, 48).length > 0
+      try { if (!(await roam(S, 90))) await explore(S, 60) } finally { S.roamStop = null }
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `books: ${err.message}`)
+      await sleep(500)
+    }
+  }
+}
+
+// ---------- the room ----------
+
+// Shelves count when they stand two away from the table, level with it or one
+// higher, with nothing in between. Three on each side, two high: 24 places.
+export const shelfCells = (c) => [[2, 0], [2, 1], [2, -1], [0, 2], [1, 2], [-1, 2], [0, -2], [1, -2], [-1, -2], [-2, 1], [-2, -1], [-2, 0]]
+  .flatMap(([x, z]) => [c.offset(x, 0, z), c.offset(x, 1, z)])
+const inner = (c) => [-1, 0, 1].flatMap((x) => [-1, 0, 1].flatMap((z) => [c.offset(x, 0, z), c.offset(x, 1, z)]))
+
+// Solid rock on all sides, no water, no lava, nothing that falls.
+function roomAt(bot, c) {
+  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) for (let y = -1; y <= 2; y++) {
+    const b = bot.blockAt(c.offset(x, y, z))
+    if (!b || b.boundingBox !== 'block' || /gravel|sand|bedrock|chest|spawner|_ore$|obsidian/.test(b.name)) return false
+  }
+  return true
+}
+
+export async function buildLibrary(S) {
+  const { bot } = S
+  await ensureItem(S, 'bookshelf', Math.min(SHELVES, count(bot, 'bookshelf') + Math.floor(count(bot, 'book') / 3)))
+  let c = null
+  for (let i = 0; i < 6 && !c; i++) {
+    const me = feet(bot)
+    for (let r = 4; r <= 14 && !c; r++) for (let x = -r; x <= r && !c; x++) for (let z = -r; z <= r && !c; z++) for (const y of [0, -3, 3, -6, 6]) {
+      if (Math.max(Math.abs(x), Math.abs(z)) !== r) continue
+      const p = me.offset(x, y, z)
+      if (p.y > -58 && roomAt(bot, p)) { c = p; break }
+    }
+    if (!c) await tunnel(S, (b) => near(b, { x: me.x + 24, y: me.y, z: me.z }, 6))
+  }
+  if (!c) throw new Error('no solid rock for the enchanting room')
+  S.log('survival', `enchanting room at ${c.x} ${c.y} ${c.z}`)
+  const post = c.offset(-1, 0, 0)
+  await tunnel(S, (b) => near(b, { x: post.x, y: post.y, z: post.z }, 0))
+  const eye = () => bot.entity.position.offset(0, 1.62, 0)
+  const cells = shelfCells(c)
+  const n = Math.min(SHELVES, count(bot, 'bookshelf'))
+  const open = [...inner(c), ...cells.slice(0, n)].sort((a, b) => a.distanceTo(eye()) - b.distanceTo(eye()))
+  for (const p of open) { await digAt(S, p, { reach: true }); await dropJunk(bot, 3) }
+  let up = 0
+  for (const p of cells) {
+    if (up >= n) break
+    try {
+      if (at(bot, p) !== 'bookshelf') await digAt(S, p, { reach: true })
+      await placeAt(S, 'bookshelf', p)
+      up++
+    } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `shelf at ${p}: ${err.message}`) }
+  }
+  await placeAt(S, 'enchanting_table', c)
+  S.log('survival', `enchanting room: ${up} bookshelves around the table`)
+  return (S.library = { table: c, post, shelves: up })
+}
+
+// ---------- experience ----------
+
+// Redstone gives 1 to 5 an ore and lies thick down there; diamonds and lapis in
+// between give more.
+export async function gatherLevels(S, level) {
+  const { bot } = S
+  const t0 = Date.now()
+  const from = bot.experience.level
+  while (bot.experience.level < level) {
+    check(S)
+    // Redstone is worth nothing to us: throw it out before it fills the bag.
+    for (const i of bot.inventory.items().filter((x) => x.name === 'redstone')) { try { await bot.tossStack(i) } catch {} }
+    const wants = { redstone: 220, lapis_lazuli: count(bot, 'lapis_lazuli') + 64, diamond: count(bot, 'diamond') + 64 }
+    await gatherOres(S, wants, { enough: () => bot.experience.level >= level || count(bot, 'redstone') >= 200, maxMs: 20 * 60000 })
+  }
+  S.log('survival', `level ${from} to ${bot.experience.level} in ${Math.round((Date.now() - t0) / 1000)} s`)
+}
+
+// ---------- the table ----------
+
+// Enchant one piece with the best of the three offers. Returns what it got.
+export async function enchantPiece(S, kind, { min = 30 } = {}) {
+  const { bot } = S
+  const name = `diamond_${kind}`
+  const c = S.library?.table
+  const t = c && at(bot, c) === 'enchanting_table' ? bot.blockAt(c) : bot.findBlock({ matching: bot.registry.blocksByName.enchanting_table.id, maxDistance: 5 })
+  if (!t) throw new Error('no enchanting table here')
+  if (count(bot, 'lapis_lazuli') < 3) throw new Error('no lapis')
+  const [slot, dest] = SLOT[kind] ?? []
+  if (slot && bot.inventory.slots[slot]?.name === name) { await makeRoom(bot, 1); await bot.unequip(dest) }
+  bot.handBusy = true
+  let w = null
+  try {
+    w = await bot.openEnchantmentTable(t)
+    const find = (f) => { for (let i = w.inventoryStart; i < w.inventoryEnd; i++) if (w.slots[i] && f(w.slots[i])) return i; return -1 }
+    const from = find((i) => i.name === name && !enchantsOf(bot, i).length)
+    if (from < 0) throw new Error(`no plain ${name} in the bag`)
+    await bot.clickWindow(from, 0, 0)
+    await bot.clickWindow(0, 0, 0)
+    const lapis = find((i) => i.name === 'lapis_lazuli')
+    await bot.clickWindow(lapis, 0, 0)
+    await bot.clickWindow(1, 0, 0)
+    for (let i = 0; i < 40 && !(w.enchantments[2].level > 0); i++) await sleep(50)
+    const offers = w.enchantments.map((e) => e.level)
+    if (offers[2] < min) throw new Error(`the table offers only ${offers.join(', ')}`)
+    if (bot.experience.level < offers[2]) throw new Error(`level ${bot.experience.level}, the table wants ${offers[2]}`)
+    bot._client.write('enchant_item', { windowId: w.id, enchantment: 2 })
+    for (let i = 0; i < 60 && !enchantsOf(bot, w.slots[0]).length; i++) await sleep(50)
+    const got = enchantsOf(bot, w.slots[0])
+    if (!got.length) throw new Error('the table did nothing')
+    S.log('survival', `enchanted ${name} at level ${offers[2]}: ${got.map((e) => `${e.name} ${e.level}`).join(', ')}`)
+    return got
+  } finally {
+    // closing gives the piece and the lapis back
+    if (w) { try { bot.closeWindow(w) } catch {} }
+    await sleep(300)
+    await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+    bot.handBusy = false
+    const item = slot && findItem(bot, name)
+    if (item && !bot.inventory.slots[slot]) { try { await bot.equip(item, dest) } catch (err) { S.log('survival', `equip ${name}: ${err.message}`) } }
+  }
+}
+
+// ---------- all of it ----------
+
+export async function diamondMax(S, h) {
+  const { bot, log } = S
+  const t0 = Date.now()
+  const marks = {}
+  const mark = (k) => { marks[k] = Math.round((Date.now() - t0) / 1000); log('survival', `enchanted: ${k} at ${marks[k]} s`) }
+  bot.wanted = (n) => WANTED.test(n)
+  await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
+  bot.bagKeeps = BAG
+  try {
+    mark('diamond_set')
+    if (!S.library) {
+      if (tableLeft(bot) && count(bot, 'obsidian') < 4) {
+        await h.attempt('obsidian', async () => {
+          if (!has(bot, 'water_bucket')) await findWater(S)
+          await findPool(S)
+          await getObsidian(S, 4)
+        }, 6)
+        mark('obsidian')
+      }
+      await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 24 }), 3)
+      mark('lapis')
+      if (booksLeft(bot)) {
+        await h.attempt('books', () => gatherBooks(S), 3)
+        mark('books')
+      }
+      await h.attempt('planks', async () => { const n = shelvesLeft(bot) * 6 + 12; if (plankEquiv(bot) < n) await h.ensureWood(n) }, 5)
+      await h.attempt('table', async () => {
+        await ensureItem(S, 'book', booksLeft(bot) + count(bot, 'book'))
+        if (tableLeft(bot)) await ensureItem(S, 'enchanting_table', 1)
+        await ensureItem(S, 'bookshelf', SHELVES)
+        await pickUpPlaced(S, 'crafting_table')
+      }, 4)
+      mark('table')
+      await h.attempt('way down', () => tunnel(S, (b) => downTo(b, -48)), 4)
+      await h.attempt('room', () => buildLibrary(S), 4)
+      mark('room')
+    }
+    // Two pieces a trip: level 33, then 30. More levels at once cost far more.
+    while (plain(bot).length) {
+      check(S)
+      const trip = plain(bot).slice(0, 2)
+      await h.attempt('levels', () => gatherLevels(S, 27 + 3 * trip.length), 5)
+      if (count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
+      await h.attempt('back to the table', () => tunnel(S, (b) => near(b, S.library.post, 0)), 5)
+      for (const k of trip) {
+        if (bot.experience.level < 30) break
+        await h.attempt(`enchant ${k}`, () => enchantPiece(S, k), 4)
+        mark(k)
+      }
+    }
+    await h.wearArmor()
+    return { marks, set: Object.fromEntries(ORDER.map((k) => [k, enchantsOf(bot, pieceOf(bot, k)).map((e) => `${e.name} ${e.level}`)])) }
+  } finally { bot.bagKeeps = null }
+}

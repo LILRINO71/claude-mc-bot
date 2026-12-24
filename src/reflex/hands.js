@@ -58,6 +58,22 @@ export function steadyMeals(bot) {
   })
 }
 
+// The library puts a stack down in a loop that ends when the cursor is empty. When
+// a click changes nothing, that loop never ends and never waits: the whole bot
+// stands still and its memory fills up. Nobody clicks 300 times in a second.
+export function calmClicks(bot) {
+  const write = bot._client.write
+  let from = 0
+  let n = 0
+  bot._client.write = function (name, params) {
+    if (name === 'window_click') {
+      if (Date.now() - from > 1000) { from = Date.now(); n = 0 }
+      if (++n > 300) throw new Error('clicking without end')
+    }
+    return write.call(this, name, params)
+  }
+}
+
 // Placing a block, with the head turned at once. The library turns it by a few
 // degrees a tick and places only then: half a second late, and a jump with a
 // block under the feet is over by that time.
