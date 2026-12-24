@@ -95,8 +95,10 @@ A piglin brute hits for about half a health bar through diamond armor, and gold
 does not calm it. Three zombies on hard kill a player without armor in five
 hits. The bot does not meet either in the open. `src/reflex/wall.js` closes it
 in, about 50 ms for each block, feet before head. When a heavy mob already
-stands in the gap, it digs two or three blocks down and puts a lid on top. It
-knocks a lighter one out of the gap first.
+stands in the gap, it digs two or three blocks down and puts a lid on top. Where
+the floor is too thin for that, and for every lighter mob, it knocks the mob out
+of the gap: it holds the stone before the hit, because the gap is open for only
+about eight ticks.
 
 | When | Who sends it behind a wall |
 |---|---|
@@ -110,12 +112,24 @@ the wall is one block thick, so nothing comes back. Tested on groups of zombies
 and on piglin brutes; husks, drowned, wither skeletons and vindicators get the
 same treatment. The hole stays shut while a creeper or something small enough to fit through is near.
 
+Archers are different, because they do not come closer and a sword does not reach
+them. Two hits by arrows within three seconds during any task close the wall. The
+bot then ignores those archers for 30 seconds and works on through the rock.
+
 ## Hands
 
 `src/reflex/hands.js` guards every switch of the held item. An open crafting
 window shifts the slot numbers, and the hand then ends up empty in the middle of
 a fight. The bot closes the window first, checks the hand afterwards, and reads
 the bag back from the server when it holds the wrong thing.
+
+Two things in the library cost lives, so the file replaces them:
+
+- A meal ended at every hit the bot took. Now only the server's word that the
+  food is eaten, another item in the hand, death, or 2.5 seconds end it.
+- The head turned by 8.6 degrees a tick before a block was placed or a chest was
+  opened. Now it turns at once. A jump with a block under the feet does not work
+  otherwise.
 
 ## Bastions
 
