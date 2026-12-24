@@ -10,6 +10,7 @@ import {
   attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
 import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
+import { roam } from '../lib/survival/surface.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
 import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
@@ -217,6 +218,8 @@ export async function install(bot, log) {
   // pickaxes for tunnelling, so a worn-out pickaxe deep underground is
   // replaced on the spot (no anvil: tools are crafted fresh, not repaired).
   async function miningKit() {
+    // At sea: swim on until there is land.
+    for (let i = 0; i < 12 && inWater(bot) && !(await escapeWater(S)) && exposed(bot); i++) await roam(S)
     // already underground: never trek back up for wood, use what we carry
     if (!exposed(bot)) {
       if (count(bot, 'stone_pickaxe') < 2 && cobbleCount(bot) >= 3 && plankEquiv(bot) + count(bot, 'stick') >= 2) {
@@ -315,7 +318,9 @@ export async function install(bot, log) {
     if (mineErr) log('survival', `grind: ${mineErr.message}; smelting the ${k} we have first`)
     await ensureFuel(k, raw)
     if (cobbleCount(bot) < 8 * Math.min(3, Math.ceil(k / 8)) && !has(bot, 'furnace')) await mine(S, 'stone', 8)
-    S.ingotJob = await smeltStart(S, raw, k, { fuel: count(bot, 'coal') >= Math.ceil(k / 8) ? 'coal' : undefined, maxFurnaces: 3 })
+    // Four each are done in 40 s; every furnace needs a coal of its own.
+    const coal = count(bot, 'coal')
+    S.ingotJob = await smeltStart(S, raw, k, coal >= Math.ceil(k / 8) ? { fuel: 'coal', maxFurnaces: Math.min(4, coal), per: 4 } : { maxFurnaces: 3 })
     // more to do: mine the next batch while this one cooks
     if (short - k > 0) await mine(S, kind, Math.min(short - k, 24), { y: ORE_INFO[kind].bestY, side: coalSide, maxMs: 12 * 60000 }).catch((err) => { if (err instanceof Abort) throw err; log('survival', `grind: next batch: ${err.message}`) })
     const r = await smeltFinish(S, S.ingotJob)

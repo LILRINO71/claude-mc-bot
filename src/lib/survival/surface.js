@@ -222,6 +222,9 @@ async function swim(S, cells, careful = false) {
   let best = Infinity
   let bestAt = Date.now()
   let lookAt = 0
+  let under = false
+  const { waterInertia } = bot.physics
+  bot.swimming = true // the drowning reflex waits until the air gets low
   try {
     const last = cells[cells.length - 1]
     for (;;) {
@@ -243,13 +246,23 @@ async function swim(S, cells, careful = false) {
       if (Date.now() - bestAt > 2500) return false
       await bot.lookAt(new Vec3(t.x + 0.5, p.y + 1.62, t.z + 0.5), true)
       bot.setControlState('forward', true)
-      bot.setControlState('jump', true)
+      // Sprinting with the head under water is twice as fast. Up in time to
+      // breathe: the drowning reflex takes over at half the air.
+      const air = bot.oxygenLevel ?? 20
+      const deep = [1, 2, 3].every((k) => isWater(bot.blockAt(new Vec3(p.x, t.y - k, p.z).floored())?.name ?? '') && isWater(bot.blockAt(new Vec3(t.x, t.y - k, t.z))?.name ?? ''))
+      under = deep && t.water && air > (under ? 12 : 18)
+      const fast = under && p.y + 1.62 < t.y - 0.2
+      bot.physics.waterInertia = fast ? 0.9 : waterInertia
+      bot.setControlState('sprint', fast)
+      bot.setControlState('jump', !under || p.y + 1.62 < t.y - 0.6)
       await sleep(50)
     }
     for (let k = 0; k < 10 && !bot.entity.onGround && !wet(bot); k++) await sleep(50)
     return true
   } finally {
-    for (const c of ['forward', 'jump']) bot.setControlState(c, false)
+    for (const c of ['forward', 'jump', 'sprint']) bot.setControlState(c, false)
+    bot.physics.waterInertia = waterInertia
+    bot.swimming = false
     if (combat) combat.enabled = was
   }
 }
