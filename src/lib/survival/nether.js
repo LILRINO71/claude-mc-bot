@@ -622,12 +622,20 @@ async function lootChests(S, item) {
   const { bot } = S
   const all = {}
   let opened = 0
+  let guarded = [] // someone heavy stood there: once more when the rest is done
+  let second = false
   for (;;) {
     check(S)
     if (has(bot, item)) return { found: true, opened, got: all }
     // First the chests we can open from below without a hole into any room.
     const list = bastionChests(S)
     const p = list.find((c) => !S.bad.has(`hidden ${c}`)) ?? list[0]
+    if (!p && guarded.length && !second) {
+      for (const c of guarded) S.bad.delete(`chest ${c}`)
+      guarded = []
+      second = true
+      continue
+    }
     if (!p) return { found: false, opened, got: all }
     const strict = !S.bad.has(`hidden ${p}`)
     S.bad.add(`${strict ? 'hidden' : 'chest'} ${p}`)
@@ -636,7 +644,7 @@ async function lootChests(S, item) {
       S.bad.add(`chest ${p}`)
       opened++
       for (const [k, v] of Object.entries(got)) all[k] = (all[k] ?? 0) + v
-    } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `chest at ${p}${strict ? ' from below' : ''}: ${err.message}`) }
+    } catch (err) { if (err instanceof Abort) throw err; if (/on guard/.test(err.message)) guarded.push(p); S.log('survival', `chest at ${p}${strict ? ' from below' : ''}: ${err.message}`) }
   }
 }
 

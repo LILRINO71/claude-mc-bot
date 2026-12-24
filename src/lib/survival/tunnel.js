@@ -156,6 +156,8 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
   const [inRoom, byRoom] = strict ? [Infinity, Infinity] : hide ? [150, 40] : [15, 4]
   const ticks = digTicks(bot)
   const listeners = hide ? [] : ears(bot)
+  // where the heavy ones stand now
+  const posts = hide ? Object.values(bot.entities).filter((e) => e.isValid && GUARD.test(e.name ?? '')).map((e) => e.position) : []
   const stones = count(bot, (n) => FILL.includes(n))
   // Cost to make a cell free, Infinity when it must stay closed.
   const memo = new Map()
@@ -196,7 +198,12 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
   const cost = (x, y, z) => {
     const k = key(x, y, z)
     let c = memo.get(k)
-    if (c === undefined) memo.set(k, c = open(x, y, z) + (listeners.length && heard(listeners, x, y, z) ? 200 : 0))
+    if (c === undefined) {
+      c = open(x, y, z) + (listeners.length && heard(listeners, x, y, z) ? 200 : 0)
+      if (posts.length && c < Infinity && posts.some((e) => Math.abs(e.y - y) < 3 && Math.hypot(e.x - x - 0.5, e.z - z - 0.5) < 6) &&
+        [[0, 0, 0], ...SIX].some(([dx, dy, dz]) => room(x + dx, y + dy, z + dz, at(x + dx, y + dy, z + dz)))) c += 300
+      memo.set(k, c)
+    }
     return c
   }
   // Gravel can hang over lava or a cave until something next to it changes:
@@ -457,6 +464,7 @@ async function follow(S, steps) {
         // What fell or flowed since the plan was made can touch a liquid now.
         if (SIX.some(([dx, dy, dz]) => /^(lava|water)$/.test(bot.blockAt(b.position.offset(dx, dy, dz))?.name ?? ''))) return false
         const above = bot.blockAt(new Vec3(c[0], c[1] + 1, c[2]))?.name ?? ''
+        if (!(await unguarded(S, b))) return false
         if (!(await digOne(S, b))) return false
         // Gravel comes down a moment later: wait for it, or it lands on the way.
         if (FALLS.test(above)) for (let i = 0; i < 12 && free(bot.blockAt(b.position)); i++) await sleep(50)
@@ -488,6 +496,37 @@ async function follow(S, steps) {
     stop()
     duck(false)
   }
+}
+
+// Brutes and hoglins close to a cell.
+const GUARD = /^(piglin_brute|hoglin|zoglin|ravager|warden)$/
+export function guards(bot, p, r = 5) {
+  return Object.values(bot.entities).filter((e) => e.isValid && GUARD.test(e.name ?? '') && Math.abs(e.position.y - p.y) < 3 && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < r)
+}
+
+// Before a block goes that has a room behind it: nobody heavy may stand at the
+// hole. One that does is beside us before a wall is up. They wander, so wait a
+// little; the plan made after that goes round those that stay.
+async function unguarded(S, b) {
+  const { bot } = S
+  if (!/nether/.test(bot.game.dimension)) return true
+  const room = SIX.map(([dx, dy, dz]) => b.position.offset(dx, dy, dz))
+    .filter((p) => !S.dug.has(key(p.x, p.y, p.z)) && free(bot.blockAt(p)) && p.distanceTo(bot.entity.position) > 1)
+  const near = () => room.flatMap((p) => guards(bot, p)).find((e) => !bot.reflex?.combat?.canSee(e))
+  let e = near()
+  if (!e) return true
+  if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${e.name} behind ${b.position}: waiting`)
+  for (const t0 = Date.now(); e && Date.now() - t0 < 8000; e = near()) {
+    check(S)
+    if (attacker(bot) || bot.hazard) return false
+    await sleep(100)
+  }
+  if (!e) return true
+  // The next plan goes round it. When it leads to the same block there is no other way.
+  const again = S.guarded === String(b.position)
+  S.guarded = String(b.position)
+  if (again) throw new Error(`${e.name} on guard there`)
+  return false
 }
 
 // Close every hole our digging made into a room, so that nothing sees us and
