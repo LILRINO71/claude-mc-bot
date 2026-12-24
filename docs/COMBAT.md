@@ -60,6 +60,7 @@ this session.
 | Back off while recharging | A zombie walks at about 2.3 m/s. A player walks backwards at 4.3 m/s. | The reflex backs away and strafes until it is nearly charged. | Vanilla movement speeds, inferred |
 | Avoid the other mobs | Mobs that are not the target still hit. | `avoidOthers()` adds a push away from every other melee mob near its reach. It turns the move into a world-space vector and maps it back to the nearest of the 8 key combinations. | Measured. The pack fight went from 13 HP lost to 0. |
 | Walls and ledges | Backing up blind walks off cliffs. | `blocked()` checks for a wall at feet or head height, or a drop of more than 3 blocks, 0.7 and 1.3 blocks ahead. A blocked move turns into a strafe. | Implementation choice |
+| Knocked towards an edge | A hit carries the bot on for several ticks. | `lands()` works out ahead where the present speed ends, for each of the 9 ways to press the keys. `keepFooting()` takes the one nearest to the wanted direction that ends on ground, and lowers the shield and bow for it, because both slow the bot down. | Implementation choice |
 
 ### Shield
 
@@ -134,7 +135,9 @@ and takes out the speed the arrow gets from its own movement.
 | Mob | Mechanic | Implementation | Source |
 |---|---|---|---|
 | Creeper | The fuse starts when we are within 3 blocks, centre to centre. Once it starts, it keeps counting until we are more than 7 blocks away. 30 ticks to explode. Blast power 3, so no damage at 6 blocks or more. | The reflex hits only from the 3.05 to 3.3 block band, which is inside our reach and outside the fuse trigger, then backs off to 4.6 while it recharges. If any creeper within 7.5 blocks is fusing (metadata `swell_dir` = 1 or `is_ignited`), it sprint-jumps away. This check is the first thing in each tick, so it beats the target, the combo chase, the shield, archer facing and eating. The run direction is scored over 16 headings: open ground, most distance gained from the creeper, and no other mob within 3.5 blocks of the spot 3 blocks ahead. | Vanilla `SwellGoal`, explosion formula. Measured: 0 blast hits (see results). |
-| Creeper in a dead end | Nowhere to run. | The bot puts a block between itself and the creeper. Without a block it turns its shield to the blast. | Measured: 5 of 5 survived in a tunnel |
+| Creeper in a dead end | Nowhere to run. | The bot puts a block between itself and the creeper. Without a block it turns its shield to the blast. With neither, or with the creeper in the only place for a block, it knocks the creeper back first. | Measured: 5 of 5 survived in a tunnel, before the knock back was added |
+| Creeper that running does not shake off | A wall, a doorway or another mob holds the bot up. A shield needs 5 ticks before it blocks, and the fuse burns for 30. | Fourteen ticks into the fuse the bot checks the distance it has gained. Too little, and it stops, turns and raises the shield. | Inferred from the fuse and shield times |
+| Evoker | It calls vexes and fangs, and stays back itself. | The evoker comes first of all targets within 16 blocks in sight. | Implementation choice |
 | Pillager, crossbow piglin, drowned with a trident, blaze, ghast | Each has its own delay between the raised weapon and the shot. A mob with a loaded crossbow waits another 20 to 40 ticks. | `shotLead()` holds the delay for each weapon, and the shield covers the time from the shot to the hit. | Vanilla AI |
 | Skeleton, stray, bogged | Bow cycle as above. | The reflex closes in with sprint and a short zig-zag strafe (4 to 10 ticks a side), sprint-jumping when more than 7 blocks away. It shields as above, then fights like a melee mob. | Measured |
 | Spider | Wider (1.4), so it reaches further. | The same spacing formula with its own width. | Measured |
@@ -144,11 +147,24 @@ and takes out the speed the arrow gets from its own movement.
 Sweeping is not used on purpose. Without Sweeping Edge, a sweep does 1 damage
 to each nearby mob. A crit on the priority target does far more.
 
+### Groups, and players with better gear
+
+Against three or more mobs without good armor, and against piglin brutes, the
+bot does not stand in the open. It closes itself in and hits their legs through
+a hole at foot height: see "Walls, and the hole in them" in
+[SURVIVAL.md](SURVIVAL.md).
+
+When a player attacks without the bot having been told to fight,
+`outmatched()` compares how many hits each side needs, from health, armor and
+weapon. If the bot needs more than twice as many, it stays behind its shield and
+backs off, and runs while the shield is disabled.
+
 ### Healing and totems
 
 | Technique | Implementation |
 |---|---|
 | Golden apple | At 10 HP or less, with the enemy more than 3.5 blocks away (or at 6 HP or less with it anywhere), the reflex sets `bot.handBusy`, eats, backs away while eating, then equips the sword again. After an apple it waits 5 seconds (20 after an enchanted one) before the next, unless it is at 4 HP or less: absorption does not show in the health. |
+| Retreat to heal | At 10 HP or less with a golden apple in the bag and an enemy within 9 blocks, the reflex runs for up to 6 seconds to get the room for it. |
 | Totem | `survival.js` keeps the totem in the off hand. Combat never puts a shield there while a totem is in the inventory. The reflex logs our own totem pops (status 35) and the target's. |
 | Hand ownership | While survival owns the hand (water clutch, eating), combat releases the movement keys and leaves the look direction and the hand alone. The one exception is a fusing creeper: on the ground, the bot lets go of a meal or a drawn bow and runs at full speed. In the air (a water clutch) it leaves the camera alone. |
 

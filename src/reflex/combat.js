@@ -1096,11 +1096,19 @@ export class CombatReflex {
       const gap = hdist(boom.position, bot.entity.position)
       const burnt = now - this.boomSince
       const late = burnt >= 14 && burnt < 45 && gap + Math.max(0, gap - this.boomFrom) * 0.8 < 5.5
-      if ((late || this.cornered(boom) && !this.wallOff(boom)) && this.hasShield() && !bot.handBusy) {
+      const stuck = this.cornered(boom) && !this.wallOff(boom)
+      if ((late || stuck) && this.hasShield() && !bot.handBusy) {
         // Nowhere to run and no block: a shield that faces the blast takes it.
         bot.lookAt(boom.position.offset(0, (boom.height ?? 1.7) * 0.5, 0), true)
         this.drive({})
         this.raiseShield()
+        return
+      }
+      if (stuck && !bot.handBusy && !this.walling && hitboxDistance(bot, boom) < REACH) {
+        // It stands in the only place for a block: knock it back, then there is room.
+        bot.lookAt(boom.position.offset(0, (boom.height ?? 1.7) * 0.6, 0), true)
+        this.drive({ forward: true, sprint: true })
+        if (this.cd.charge() >= 0.5) { bot.attack(boom, true); this.cd.onAttack(); this.lastAttackTick = now; this.stats.swings++ }
         return
       }
       this.flee(boom)
