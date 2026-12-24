@@ -1,7 +1,7 @@
 // From diamond gear to netherite: obsidian, a portal, ancient debris, the
 // upgrade template out of a bastion, and the smithing table.
 
-import { Abort, check, sleep, dropJunk, count, has, findItem, bestTool, tierOf, equipFor, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, Vec3 } from './core.js'
+import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, Vec3 } from './core.js'
 import { tunnel, near, ears, heard, feet as me } from './tunnel.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
@@ -321,37 +321,72 @@ export async function buildPortal(S) {
     S.portalAt = null
     return
   }
-  for (const [i, j] of [[0, 2], [1, 1], [1, 0], [1, 2]]) await clear(S, cell(i, j))
-  const put = async (i, j) => { const p = cell(i, j); if (name(bot, p.x, p.y, p.z) === 'obsidian') return; await clear(S, p); await placeAt(S, 'obsidian', p) }
-  if (c !== o) await put(0, -1)
-  await stand(S, o)
+  // The server can refuse a dig, and the block is back a moment later: when it
+  // does not burn, ask for the real blocks and go over the frame once more.
+  for (let t = 0; ; t++) {
+    try { await frame(S, cell, c); break } catch (err) {
+      if (t >= 2 || err.message !== DARK) throw err
+      S.log('survival', `${err.message}: looking over the frame`)
+      await bot.equip(bestTool(bot, 'pickaxe'), 'hand')
+      for (const [i, j] of [...FRAME, ...INSIDE]) bot.askBlock(cell(i, j))
+      await sleep(500)
+    }
+  }
+  await enterPortal(S, cell(0, 0))
+  S.portalAt = null
+}
+
+const DARK = 'the portal does not light'
+const INSIDE = [[0, 0], [0, 1], [0, 2], [1, 1], [1, 0], [1, 2]]
+// Everything that is still missing of the frame, and the fire. c: where we stand.
+async function frame(S, cell, c) {
+  const { bot } = S
+  const o = cell(0, 0)
+  for (const [i, j] of INSIDE) await clear(S, cell(i, j))
+  let post = c // where we place from: a fight takes us away from it
+  const put = async (i, j) => {
+    const p = cell(i, j)
+    for (let k = 0; k < 4 && bot.blockAt(p)?.name !== 'obsidian'; k++) {
+      await clear(S, p)
+      if (attacker(bot) || !me(bot).equals(post)) await stand(S, post)
+      await placeAt(S, 'obsidian', p)
+    }
+  }
+  if (!c.equals(o)) await put(0, -1)
+  await stand(S, post = o)
   for (let j = 0; j < 3; j++) await put(-1, j)
   await put(0, 3)
   await put(1, -1)
-  await stand(S, cell(1, 0))
+  await stand(S, post = cell(1, 0))
   for (let j = 0; j < 3; j++) await put(2, j)
   await put(1, 3)
   await put(0, -1)
   await stand(S, cell(1, 0))
   await light(S, cell(0, -1), cell(0, 0))
-  await enterPortal(S, cell(0, 0))
-  S.portalAt = null
 }
 
 async function clear(S, p) {
   const { bot } = S
   for (let i = 0; i < 8; i++) {
     const b = bot.blockAt(p)
-    if (!b || b.boundingBox === 'empty') return
+    if (!b || b.boundingBox === 'empty' && b.name !== 'fire') return
     await waitCombat(S)
     bot.handBusy = true
-    try { await equipFor(S, b); await bot.dig(b, true) } finally { bot.handBusy = false }
+    try {
+      await equipFor(S, b)
+      for (let k = 0; k < 20 && !bot.entity.onGround; k++) await sleep(50) // in the air the server refuses it
+      await digBlock(S, b)
+    } finally { bot.handBusy = false }
   }
 }
 
+// A fight pushes us about: once it is over, walk again.
 async function stand(S, c) {
-  if (!(await walk(S, c))) throw new Error(`cannot stand at ${c}`)
-  await sleep(100)
+  for (let i = 0; i < 5; i++) {
+    await waitCombat(S)
+    if (await walk(S, c)) { if (!attacker(S.bot)) { await sleep(100); return } } else await tunnel(S, (b) => near(b, c, 0))
+  }
+  throw new Error(`cannot stand at ${c}`)
 }
 
 // Around the frame (4 wide, 5 high) and one block further everything has to be
@@ -388,7 +423,8 @@ function siteCost(bot, o, d) {
 
 async function light(S, floor, inside) {
   const { bot } = S
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 2; i++) {
+    await clear(S, inside) // an old fire is in the way of a new one
     await waitCombat(S)
     bot.handBusy = true
     try {
@@ -397,7 +433,7 @@ async function light(S, floor, inside) {
     } finally { bot.handBusy = false }
     for (let k = 0; k < 30; k++) { await sleep(100); if (bot.blockAt(inside)?.name === 'nether_portal') return } // a busy server takes its time
   }
-  throw new Error('the portal does not light')
+  throw new Error(DARK)
 }
 
 export async function enterPortal(S, cell) {
@@ -430,18 +466,6 @@ export function bastionChests(S) {
   return bot.findBlocks({ matching: id, maxDistance: 180, count: 60 })
     .filter((p) => !S.bad.has(`chest ${p}`) && bot.findBlock({ point: p, matching: wall, maxDistance: 7 }) &&
       !bot.findBlock({ point: p, matching: bot.registry.blocksByName.crying_obsidian.id, maxDistance: 9 })) // a ruined portal
-}
-
-// One free slot at least, for what we came for: with a full bag of useful things
-// the least useful stack goes. Never the last stones, we wall ourselves in with
-// them. Not while a window is open: tossing closes it.
-async function makeRoom(bot, minFree) {
-  await dropJunk(bot, minFree)
-  if (bot.inventory.emptySlotCount()) return
-  const items = bot.inventory.items().sort((a, b) => a.count - b.count)
-  const stones = items.filter((i) => /^(cobblestone|cobbled_deepslate|blackstone|netherrack)$/.test(i.name))
-  const it = stones.length > 1 ? stones[0] : [/^(gravel|flint|raw_.*)$/, /^(wooden|stone)_/, /_(log|stem|planks)$/, /^iron_/, /^coal$/].map((r) => items.find((i) => r.test(i.name))).find(Boolean)
-  if (it) try { await bot.tossStack(it) } catch {}
 }
 
 // Open a chest from below, out of our own tunnel. Piglins only mind when they
