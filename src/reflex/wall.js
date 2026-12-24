@@ -8,6 +8,9 @@ import { Vec3 } from 'vec3'
 import { isHostile } from './combat.js'
 
 const ARCHER = /skeleton$|^stray$|^bogged$|^parched$|^pillager$/ // shoots from further than the others reach
+// What no block can be put into. An arrow or an item is not in the way, and the
+// server throws out a player who hits one.
+const SOLID = /^(hostile|mob|animal|passive|living|ambient|player)$/
 const HEAVY = /^(piglin_brute|hoglin|zoglin|ravager|wither_skeleton)$/
 const MELEE = /^(zombie|husk|zombie_villager|piglin_brute|zombified_piglin|wither_skeleton|vindicator|drowned)$/
 const TIER = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
@@ -267,7 +270,7 @@ export class WallReflex {
 
   blocker(p, room = 0.2) {
     return Object.values(this.bot.entities).find((e) => {
-      if (e === this.bot.entity || !e.isValid || e.type === 'object' || e.type === 'orb' || e.name === 'item' || e.name === 'experience_orb') return false
+      if (e === this.bot.entity || !e.isValid || !SOLID.test(e.type)) return false
       const w = (e.width ?? 0.6) / 2
       const q = e.position
       return q.x + w > p.x - room && q.x - w < p.x + 1 + room && q.z + w > p.z - room && q.z - w < p.z + 1 + room && q.y + (e.height ?? 1.9) > p.y && q.y < p.y + 1

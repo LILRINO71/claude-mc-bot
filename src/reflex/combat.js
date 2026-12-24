@@ -138,6 +138,9 @@ export class CombatReflex {
     this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
+    // The server throws out a player who hits an arrow, an item or an orb.
+    const attack = bot.attack.bind(bot)
+    bot.attack = (e, swing) => { if (e && e !== bot.entity && e.type !== 'projectile' && !/^(item|experience_orb)$/.test(e.name ?? '')) attack(e, swing) }
     this.lastSwing = new Map() // entity id -> tick it last swung its arm
     this.swingGaps = new Map() // entity id -> ticks between its last few swings
     this.useSince = new Map() // entity id -> tick it started using an item (bow draw / shield)
