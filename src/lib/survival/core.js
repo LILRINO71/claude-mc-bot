@@ -557,8 +557,8 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     if ((why === 'combat' || why === 'hazard' || /goal was changed/i.test(lastErr?.message ?? '')) && ++fights < 20) {
       i--
       // the reflex clears the goal itself, often before the watch sees it
-      if (why !== 'combat' && bot.entity.isInWater && ++soaked % 2 === 0) {
-        if (soaked >= 6) throw new Error('goto failed: the way leads under water')
+      if (why !== 'combat' && bot.entity.isInWater && (++soaked % 2 === 0 || S.dry)) {
+        if (soaked >= 6 || S.dry) throw new Error('goto failed: the way leads under water') // S.dry: not worth a swim
         if (!S.escaping) await S.escapeWater?.()
       }
       await waitCombat(S)

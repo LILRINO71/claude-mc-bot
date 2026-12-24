@@ -580,6 +580,8 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
     if (!descend) throw new Error(`mine ${what}: none to get here (${why})`)
     if (++moves > 8) throw new Error(`mine ${what}: no luck after ${moves - 1} relocations (${why})`)
     streak = 0
+    // On an islet or a beach the block search ends in the water.
+    if (exposed(bot)) try { if (await roam(S)) return } catch (err) { if (err instanceof Abort) throw err }
     await relocate(S, 28)
   }
   const plain = !/_ore$|debris/.test(spec.blocks[0]) // plenty of it: never open a hole into water for it
@@ -616,7 +618,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
       if (ids.includes(bot.blockAt(q)?.type) && !S.bad.has(key(q)) && !liquidNear(bot, q, ['lava'])) next = q
     }
     const found = next ? [{ p: next }] : bot.findBlocks({ matching: ids, maxDistance: maxDist, count: 64 })
-      .filter((p) => !S.bad.has(key(p)) && !liquidNear(bot, p, plain ? LIQ : ['lava']) && p.y > -63)
+      .filter((p) => !S.bad.has(key(p)) && !liquidNear(bot, p, plain || !BUILD.some((nm) => has(bot, nm)) ? LIQ : ['lava']) && p.y > -63)
       .map((p) => ({ p, s: oreScore(bot, p, me, ids) }))
       .sort((a, b) => a.s - b.s)
     if (found.length) {
@@ -624,6 +626,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
       const tDig = Date.now()
       let tried = [p]
       try {
+        S.dry = true
         let there = false
         if (!plain) {
           try {
@@ -632,7 +635,15 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
             p = (found.find((o) => new GoalAdjacent(o.p).isEnd(here)) ?? found[0]).p
             tried = [p]
             there = true
-          } catch (err) { if (err instanceof Abort) throw err }
+          } catch (err) {
+            if (err instanceof Abort) throw err
+            // Under a lake or the sea the path search only gets us wet.
+            const dry = found.filter((o) => !liquidNear(bot, o.p, ['water']))
+            if (!dry.length) { tried = found.map((o) => o.p); throw new Error('only under water') }
+            found.splice(0, found.length, ...dry)
+            p = found[0].p
+            tried = [p]
+          }
         }
         // Far below: walk our own staircase down to its level (fast, never
         // straight down); the pathfinder then only tunnels sideways.
@@ -649,9 +660,13 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
         }
         const had = got()
         await needRoom(p) // the tunnel fills the bag as well
+        const leak = !plain && liquidNear(bot, p, ['water'])
         if (await digAt(S, p)) dug++
         // Right next to us it comes by itself after half a second.
         if (there) for (let i = 0; i < 16 && got() === had; i++) await sleep(50)
+        // Water comes in where the ore was: close the hole before we float.
+        const plug = leak && BUILD.find((nm) => has(bot, nm))
+        if (plug) await placeAt(S, plug, p).catch((err) => { if (err instanceof Abort) throw err })
         if (!there || got() === had) { await needRoom(p); await collectDrops(S, p, 5, 3000) }
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
           const q = p.offset(dx, dy, dz)
@@ -669,7 +684,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
         S.log('survival', `mine ${what}: skip ${tried.length > 1 ? `${tried.length} near ` : ''}${p} (${err.message})`)
         if (++fails > 60) throw new Error(`mine ${what}: too many failures`)
         if (++streak >= 8) await moveOn('unreachable ores')
-      }
+      } finally { S.dry = false }
       continue
     }
     try {
