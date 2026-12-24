@@ -206,6 +206,8 @@ export class CombatReflex {
       this.log('combat', `our shield is disabled for ${p.cooldownTicks} ticks`)
     })
     bot.on('entityDead', (e) => {
+      // The body lies there for another second: nobody fights it any more.
+      if (e !== bot.entity) e.isValid = false
       this.hitsBy.delete(e.id)
       if (this.target && e.id === this.target.id) {
         this.stats.kills++
@@ -617,6 +619,7 @@ export class CombatReflex {
   // Golden apple at a safe moment: low, and the enemy is not on top of us.
   maybeGapple(t, hd) {
     if (!this.cfg.gapple || this.eatingGapple || this.bot.handBusy) return false
+    if (this.bot.reflex?.wall?.busy) return false // it takes the hand back in a moment
     if (this.bot.health > 10) return false
     if (t && hd < 3.5 && this.bot.health > 6) return false
     // Absorption and regeneration do not show in the health yet. Eating on
