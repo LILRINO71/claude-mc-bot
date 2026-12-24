@@ -682,7 +682,7 @@ export class SurvivalReflex {
       // up to the surface, in the middle of the column
       const up = () => {
         const there = over(c)
-        if (there) { this.hold('forward', false); this.hold('jump') } else this.steerTo(c, { sprint: false })
+        if (there) { this.hold('forward', false); this.hold('jump') } else this.steerTo(c, { sprint: false, jump: true }) // or we sink on the way
         return there && me.position.y >= c.y + 0.02
       }
       if (!(await wait(1500, up))) return
@@ -695,6 +695,8 @@ export class SurvivalReflex {
       if (build) {
         for (let i = 0; i < 2 && !(await this.fillCell(floor)); i++) await this.fillCell(floor.offset(0, -1, 0))
         if (bot.blockAt(floor)?.boundingBox !== 'block') return
+        // Out in the lake the one under us has only the step to hold on to.
+        if (todo().length && this.isLava(bot.blockAt(under)) && await this.fillCell(floor.offset(0, -1, 0)) && await wait(500, up)) await this.fillCell(under)
       }
       if (todo().length) {
         this.hold('jump', false)
