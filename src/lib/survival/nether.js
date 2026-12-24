@@ -282,6 +282,7 @@ async function walk(S, cell, ms = 4000) {
       const feet = name(bot, n.x, n.y, n.z)
       const under = name(bot, n.x, n.y - 1, n.z)
       const ok = !/lava|fire|magma/.test(feet + under) && (feet === 'water' || under === 'water' || solid(at(bot, n.x, n.y - 1, n.z)))
+      if (process.env.DEBUG_WALK) S.log('debug', `WALK ${cell} at ${p} feet ${feet} under ${under} ${JSON.stringify(bot.controlState)} hz ${bot.hazard} hold ${bot.usingHeldItem} yaw ${bot.entity.yaw.toFixed(2)} dx ${dx.toFixed(1)} ${dz.toFixed(1)}`)
       if (!ok) return false
       bot.look(Math.atan2(-dx, -dz), 0, true)
       bot.setControlState('forward', true)
