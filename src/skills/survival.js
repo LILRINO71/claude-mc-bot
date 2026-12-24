@@ -403,7 +403,11 @@ export async function install(bot, log) {
       const have = prefix === 'stone' ? cobbleCount(bot) : count(bot, prefix === 'iron' ? 'iron_ingot' : 'diamond')
       if (have < mat) await ensureMaterial(prefix, mat)
     }
-    for (const k of ['pickaxe', 'sword', 'axe', 'shovel']) await ensureItem(S, `${prefix}_${k}`, 1)
+    for (const k of ['pickaxe', 'sword', 'axe', 'shovel']) {
+      // a fight or a way up on the road here can have cost some of it
+      if (prefix === 'stone' && !has(bot, `stone_${k}`) && cobbleCount(bot) < TOOL_KINDS[k]) await ensureMaterial(prefix, TOOL_KINDS[k])
+      await ensureItem(S, `${prefix}_${k}`, 1)
+    }
     await pickUpPlaced(S, 'crafting_table')
     return { tools: Object.keys(TOOL_KINDS).map((k) => `${prefix}_${k}`).filter((n) => has(bot, n)) }
   }

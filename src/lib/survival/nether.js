@@ -553,6 +553,15 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
   const { bot } = S
   const below = (x, y, z) => x === p.x && z === p.z && (y === p.y - 2 || y === p.y - 3)
   const beside = (x, y, z) => Math.abs(x - p.x) + Math.abs(z - p.z) === 1 && y <= p.y && y >= p.y - 2
+  // From afar the search gives up before it has found the way round the lava sea.
+  // Under or over the chest first, at any height, and the climb from there.
+  const me = bot.entity.position
+  if (Math.hypot(p.x - me.x, p.z - me.z) > 24) {
+    try { await tunnel(S, (b) => near(b, { x: p.x, z: p.z }, 8)) } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `closer to the chest at ${p}: ${err.message}`)
+    }
+  }
   // staying hidden is part of what a way costs, so it comes from below if it can
   await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }), { strict })
   await waitCombat(S)
