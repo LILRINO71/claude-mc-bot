@@ -152,7 +152,11 @@ They run every physics tick. While one is active, `bot.hazard` names it
 (`fall`, `lava`, `fire`, `drowning`, `suffocation`) and `travel` pauses.
 
 - **Water clutch**: places water when the floor is within 4.5 blocks of the
-  eyes, picks it back up after landing.
+  eyes, picks it back up after landing. It uses the bucket once and waits for
+  the server's answer before it tries again: two game ticks can come right after
+  each other, and a second use takes the water back up. Over leaves it sneaks
+  from 8 ticks before the landing, because a bucket used on leaves without
+  sneaking fills the leaves instead of the space above them.
 - **Lava**: stops the path, and with a water bucket pours water on the floor
   under it at once (the lava it stands in becomes water, the sources next to it
   obsidian). Then it swims for the nearest standable block that is clear of

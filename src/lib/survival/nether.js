@@ -207,7 +207,10 @@ async function digObsidian(S, here, need, post, deep) {
     }
     return out
   }
-  while (need() > 0) {
+  // The water carries many drops out of our reach. We pick them up afterwards, so
+  // they count as ours, or we would dig twice as many as we need.
+  const afloat = () => Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(here) < 9 && e.getDroppedItem?.()?.name === 'obsidian').length
+  while (need() - afloat() > 0) {
     check(S)
     await waitCombat(S)
     const p = around(post.cell)[0]
@@ -223,6 +226,7 @@ async function digObsidian(S, here, need, post, deep) {
       if (!next) break
       tried.add(`stand ${next.c.offset(0, -1, 0)}`)
       post.hold = false
+      post.release()
       const there = await walk(S, next.c)
       post.cell = there ? next.c : from
       post.hold = true
@@ -243,6 +247,7 @@ async function digObsidian(S, here, need, post, deep) {
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p} from ${post.cell}: have ${count(bot, 'obsidian')}`)
   }
   post.hold = false
+  post.release()
   await walk(S, here)
 }
 
@@ -250,8 +255,13 @@ async function digObsidian(S, here, need, post, deep) {
 // step against it every tick. post: { cell, hold }.
 function holdStill(bot, post) {
   const keys = ['forward', 'back', 'left', 'right']
+  let held = false
+  // Let go when the walk begins: a key left down cancels the opposite one, and
+  // then no walk gets anywhere.
+  const release = () => { if (held) for (const k of keys) bot.setControlState(k, false); held = false }
   const tick = () => {
-    if (!post.hold || bot.hazard) return
+    if (!post.hold || bot.hazard) return release()
+    held = true
     const { cell } = post
     const p = bot.entity.position
     const dx = cell.x + 0.5 - p.x
@@ -267,7 +277,8 @@ function holdStill(bot, post) {
     bot.setControlState('right', on(-left))
   }
   bot.on('physicsTick', tick)
-  return () => { bot.removeListener('physicsTick', tick); for (const k of keys) bot.setControlState(k, false) }
+  post.release = release
+  return () => { bot.removeListener('physicsTick', tick); release() }
 }
 
 async function walk(S, cell, ms = 4000) {

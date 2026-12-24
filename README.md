@@ -113,4 +113,7 @@ node test/build.js
 node test/skills.js
 node test/nether.js
 node test/resync.js
+node test/spikes.js
+node test/footing.js
+node test/meal.js
 ```

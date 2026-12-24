@@ -22,6 +22,8 @@ export function install(bot, log) {
     let blockedAt = null
     while (!task.aborted && !isDone()) {
       const t = combat.target
+      // Never let go in the middle of a jump.
+      if (goalOf && goalOf.isValid && !bot.entity.onGround && !bot.entity.isInWater) { await new Promise((r) => setTimeout(r, 25)); continue }
       if (!t || canFight(bot, t, true)) blockedAt = null
       else blockedAt ??= Date.now()
       combat.walk = !!blockedAt && Date.now() - blockedAt > 300

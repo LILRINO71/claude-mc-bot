@@ -5056,7 +5056,7 @@
    "alive": true,
    "taskDone": true,
    "minHealth": 14,
-   "ifServer": "unless entity @a[distance=..2,nbt={Inventory:[{id:\"minecraft:cobblestone\"}]}] unless entity @a[distance=..2,nbt={Inventory:[{id:\"minecraft:ladder\"}]}] unless entity @a[distance=..2,nbt={Inventory:[{id:\"minecraft:oak_door\"}]}]"
+   "ifServer": "unless entity @a[distance=..2,nbt={Inventory:[{id:\"minecraft:ladder\"}]}] unless entity @a[distance=..2,nbt={Inventory:[{id:\"minecraft:oak_door\"}]}]"
   },
   "why": "Two walls stand flush with a deadly drop, so there is no ground to stand on outside them: they must go up from inside and from the top.",
   "area": "building"

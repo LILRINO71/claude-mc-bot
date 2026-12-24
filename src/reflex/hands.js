@@ -25,3 +25,35 @@ export function safeHands(bot, log) {
     if (!right(type)) throw new Error(`cannot get ${again.name} into the hand`)
   }
 }
+
+// Eating, made to survive a hit. The library gives a meal up when the item in the
+// hand changes, but compares it with an old one it forgot to renew: any slot the
+// server sends again, such as armor that a hit has worn, ended the meal. So nobody
+// ever finished a golden apple in a fight. A meal ends here when the server says
+// so, or when another item really comes into the hand.
+export function steadyMeals(bot) {
+  bot.consume = () => new Promise((resolve, reject) => {
+    const item = bot.heldItem
+    if (!item) return reject(new Error('nothing to eat in the hand'))
+    if (bot.food === 20 && bot.game.gameMode !== 'creative' && !/golden_apple|potion|milk/.test(item.name)) return reject(new Error('Food is full'))
+    const end = (err) => {
+      clearTimeout(timer)
+      bot._client.off('entity_status', status)
+      bot.off('heldItemChanged', held)
+      bot.off('physicsTick', tick)
+      bot.off('death', gone)
+      bot.usingHeldItem = false
+      if (err) reject(err); else resolve()
+    }
+    const status = (p) => { if (p.entityId === bot.entity?.id && p.entityStatus === 9) end() }
+    const held = (now) => { if (now?.type !== item.type) end(new Error('something else in the hand')) }
+    const tick = () => { bot.usingHeldItem = true } // the library drops this one with any mob's status
+    const gone = () => end(new Error('died'))
+    const timer = setTimeout(() => end(new Error('the meal did not end')), 2500)
+    bot._client.on('entity_status', status)
+    bot.on('heldItemChanged', held)
+    bot.on('physicsTick', tick)
+    bot.on('death', gone)
+    bot.activateItem()
+  })
+}

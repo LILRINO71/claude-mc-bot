@@ -134,6 +134,9 @@ export async function travel(bot, task, args, stats, log) {
           goal = null
         }
       } else fightSince = null
+      // Whoever comes within reach gets hit all the same, or walking on through
+      // four crossbows means being shot from two blocks without one blow back.
+      if (fleeUntil && Date.now() < fleeUntil - 1000 && bot.health >= 10 && Object.values(bot.entities).some((e) => RANGED.has(e.name) && e.position.distanceTo(bot.entity.position) < 3)) fleeUntil = 1
       if (fleeUntil && Date.now() > fleeUntil) { combat.autoDefend = savedAutoDefend; fleeUntil = 0 }
       // A survival reflex (lava, water, a wall...) or the combat reflex owns the
       // controls: let it work, then plan again from wherever we end up.

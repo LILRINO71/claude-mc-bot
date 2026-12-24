@@ -801,6 +801,8 @@ export class CombatReflex {
     let ground = me.onGround
     const low = y - (ground ? 3.5 : 4.8) // in the air we are up to 1.3 above where we took off
     const under = () => [[0, 0], [0.28, 0.28], [0.28, -0.28], [-0.28, 0.28], [-0.28, -0.28]].some(([a, b]) => this.solid(new Vec3(x + a, y - 0.05, z + b)))
+    // In the air the side of a block stops us: that is no landing.
+    const side = (nx, nz) => [0.05, 1.5].some((h) => (nx !== x ? [0.28, -0.28].some((b) => this.solid(new Vec3(nx + Math.sign(nx - x) * 0.3, y + h, z + b))) : [0.28, -0.28].some((a) => this.solid(new Vec3(x + a, y + h, nz + Math.sign(nz - z) * 0.3)))))
     for (let i = 0; i < 40; i++) {
       const push = i && !hold ? 0 : (ground ? 0.1 : 0.02) * (sprint ? 1.3 : 1)
       const drag = ground ? 0.546 : 0.91
@@ -811,14 +813,20 @@ export class CombatReflex {
       }
       vx += dx * push
       vz += dz * push
+      // The game moves us down first and sideways after that.
+      const flew = !ground
+      if (flew) {
+        y += vy
+        if (vy < 0 && under()) { ground = true; y = Math.floor(y - 0.05) + 1 }
+      }
+      if (flew && vx && side(x + vx, z)) vx = 0
       x += vx
+      if (flew && vz && side(x, z + vz)) vz = 0
       z += vz
-      if (!ground) y += vy
       vx *= drag
       vz *= drag
       vy = ground ? -0.08 : (vy - 0.08) * 0.98
       if (ground) ground = under()
-      else if (vy < 0 && under()) { ground = true; y = Math.floor(y - 0.05) + 1 }
       if (ground && Math.hypot(vx, vz) < 0.03 || this.wet(new Vec3(x, y, z))) return true
       if (y < low) return false
     }
@@ -841,6 +849,7 @@ export class CombatReflex {
     const all = [{}, ...KEYS.map((k) => Object.fromEntries(k.map((c) => [c, true])))].map((k) => ({ k, d: dir(k) }))
       .sort((a, b) => b.d[0] * want[0] + b.d[1] * want[1] - a.d[0] * want[0] - a.d[1] * want[1])
     const way = all.find(({ d }) => this.lands(...d)) ?? all.find(({ d }) => this.lands(...d, { hold: true }))
+      ?? all.filter(({ k }) => k.forward).map(({ k, d }) => ({ k: { ...k, sprint: true }, d })).find(({ d }) => this.lands(...d, { hold: true, sprint: true }))
     if (!way) return keys
     // With the shield up or the bow drawn we would hardly move.
     this.lowerShield()
@@ -1177,8 +1186,9 @@ export class CombatReflex {
     }
 
     if (this.bow.tick(t, hd)) return
-    // A path leads us to it: the pathfinder has the keys and the hand.
-    if (this.walk && dist > REACH + 1) { this.lowerShield(); this.releaseControls(); return }
+    // A path leads us to it: the pathfinder has the keys and the hand, and a jump
+    // it has begun is its own to the end.
+    if (this.walk && (dist > REACH + 1 || !bot.entity.onGround && !bot.entity.isInWater)) { this.lowerShield(); this.releaseControls(); return }
     this.ensureWeapon()
     this.ensureShield()
     this.ensureAxe(t)

@@ -155,7 +155,7 @@ export class SurvivalReflex {
 
     this.clutch()
     this.checkWater()
-    const hazard = this.clutchState ? 'fall' : (this.lava() || this.magma() || this.hot() || this.fire() || this.snow() || this.drown() || this.suffocate() || (this.bot.reflex?.wall?.busy ? 'siege' : null))
+    const hazard = this.clutchState || this.braced ? 'fall' : (this.lava() || this.magma() || this.hot() || this.fire() || this.snow() || this.drown() || this.suffocate() || (this.bot.reflex?.wall?.busy ? 'siege' : null))
     // The danger passed before the bucket was used: give the hand back.
     if (this.tookHand && this.handTick !== this.tickN) { this.tookHand = false; bot.handBusy = false }
     if (!hazard) this.releaseControls()
@@ -236,7 +236,10 @@ export class SurvivalReflex {
     // in a gap: we stand still for all of it. An enemy we cannot see does not
     // count, so we can eat behind our own walls. At food 0 waiting kills too.
     // Between two digs combat has no target yet: whoever is that near counts too.
-    const close = this.enemyClose()
+    // From 18 food on we heal without a meal, so under fire the shield does more.
+    const foe = this.combat.target
+    const shot = bot.food >= 18 && foe?.type === 'player' && /bow$/.test(foe.equipment?.[0]?.name ?? '') && this.combat.canSee(foe)
+    const close = shot || this.enemyClose()
     if ((this.combat.target || this.combat.group || close) && (!urgent || bot.food > 0 && close)) return
     // While an apple still works the next one would be wasted.
     const apples = this.combat.cd.tick >= this.combat.gappleAfter
@@ -353,13 +356,16 @@ export class SurvivalReflex {
       const s = this.clutchState
       // In lava the water did not help, and lava() has to swim now.
       if (me.isInLava || this.tickN - s.tick > 60) { this.clutchState = null; bot.handBusy = false; return }
-      // Still falling with a full bucket: the first use did not land. Retry.
-      if (!me.onGround && !me.isInWater && bot.heldItem?.name === 'water_bucket' && (s.retries ?? 0) < 3) {
+      // Still falling with a full bucket after the server has answered: the first
+      // use was refused. Retry. Not before the answer: two ticks can come right
+      // after each other, and a second use takes the water back up.
+      if (s.answered && Date.now() - s.answered > 30 && !me.onGround && !me.isInWater && bot.heldItem?.name === 'water_bucket' && (s.retries ?? 0) < 3) {
         const g = this.groundBelow()
         if (g && me.position.y - (g.position.y + 1) + this.eyeHeight() <= REACH - 0.05) {
           bot.lookAt(g.position.offset(0.5, 1, 0.5), true)
           s.retries = (s.retries ?? 0) + 1
-          this.afterSend(() => bot.activateItem())
+          s.answered = 0
+          this.afterSend(() => this.pour(g.position.offset(0, 1, 0)))
         }
         return
       }
@@ -386,6 +392,8 @@ export class SurvivalReflex {
 
     if (this.pauseClutch?.()) return
     if (process.env.DEBUG_CLUTCH && !me.onGround) this.log('debug', `y ${me.position.y.toFixed(2)} vy ${me.velocity.y.toFixed(2)} fall ${this.fall.toFixed(1)} held ${bot.heldItem?.name} water ${me.isInWater}`)
+    this.braced = false
+    if (this.blockClutch()) return
     if (me.onGround || me.isInWater || me.velocity.y > -0.3) return
     if (this.fall < 2.5) return
     const ground = this.groundBelow()
@@ -405,7 +413,7 @@ export class SurvivalReflex {
         bot.equip(bucket, 'hand').catch(() => {}).finally(() => { this.equippingBucket = false })
       }
     }
-    if (swallows(ground) && ticksToImpact < 8) this.hold('sneak') // the server has to know before the bucket
+    if (swallows(ground) && ticksToImpact < 8) { this.braced = true; this.hold('sneak') } // the server has to know before the bucket
     const eyeDist = dy + this.eyeHeight()
     const target = ground.position.offset(0.5, 1, 0.5)
     bot.lookAt(target, true)
@@ -418,10 +426,62 @@ export class SurvivalReflex {
       this.releaseControls()
       if (swallows(ground)) this.hold('sneak')
       if (process.env.DEBUG_CLUTCH2) this.debugClutch(ground)
-      this.afterSend(() => bot.activateItem())
+      this.afterSend(() => this.pour(ground.position.offset(0, 1, 0)))
       this.stats.clutches++
       this.log('survival', `water clutch: fall ${totalFall.toFixed(1)}, dy ${dy.toFixed(2)}, vy ${vy.toFixed(2)}, ticksToImpact ${ticksToImpact.toFixed(1)}`)
     }
+  }
+
+  // Use the bucket. Like the real client we have the water there at once, without
+  // waiting for the answer. Without that we fall through it when it is late.
+  pour(p) {
+    const { bot } = this
+    bot.activateItem()
+    const s = this.clutchState
+    bot._client.once('acknowledge_player_digging', () => { if (s) s.answered = Date.now() })
+    const was = bot.blockAt(p)
+    if (was?.boundingBox !== 'empty' || isWet(was)) return
+    const water = bot.registry.blocksByName.water.minStateId
+    bot._updateBlockState(p, water)
+    setTimeout(() => {
+      if (bot.heldItem?.name === 'water_bucket' && bot.blockAt(p)?.stateId === water) bot._updateBlockState(p, was.stateId) // it was refused
+    }, 400)
+  }
+
+  // Knocked off a ledge, or stopped by an arrow in the middle of a jump: a block
+  // against the side of the ledge, under our feet, before we are past it.
+  blockClutch() {
+    const bot = this.bot
+    const me = bot.entity
+    if (me.onGround || me.isInWater || me.isInLava || me.velocity.y > -0.05 || this.tickN < (this.nextBlock ?? 0)) return false
+    const stone = this.stones()[0]
+    if (!stone) return false
+    const ground = this.groundBelow()
+    // Four blocks do not hurt much, and with water in the bucket no depth does.
+    if (ground && (this.waterBucket() || this.fall + me.position.y - ground.position.y - 1 < 8)) return false
+    if ([[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [0.7, -0.7], [-0.7, 0.7], [-0.7, -0.7]].some(([x, z]) => this.combat.lands(x, z, { hold: true }))) return false
+    const p = me.position
+    const cells = []
+    // The top has to be under our feet when the server gets it.
+    const top = Math.floor(p.y + 0.01)
+    for (const y of [top - 1, top - 2]) {
+      for (const [ox, oz] of [[0, 0], [0.28, 0], [-0.28, 0], [0, 0.28], [0, -0.28], [0.28, 0.28], [0.28, -0.28], [-0.28, 0.28], [-0.28, -0.28]]) {
+        const c = new Vec3(Math.floor(p.x + ox), y, Math.floor(p.z + oz))
+        if (bot.blockAt(c)?.boundingBox !== 'empty' || cells.some((k) => k.c.equals(c))) continue
+        const v = [...SIDES, new Vec3(0, -1, 0)].find((d) => bot.blockAt(c.plus(d))?.boundingBox === 'block')
+        if (v && c.offset(0.5, 0.5, 0.5).distanceTo(p.offset(0, this.eyeHeight(), 0)) < REACH) cells.push({ c, v })
+      }
+    }
+    if (!cells.length) return false
+    const { c, v } = cells[0]
+    this.nextBlock = this.tickN + 2
+    this.takeHand()
+    this.stats.blockClutches = (this.stats.blockClutches ?? 0) + 1
+    this.log('survival', `block clutch: ${stone.name} at ${c}, feet at ${p.y.toFixed(2)}`)
+    const place = () => bot._genericPlace(bot.blockAt(c.plus(v)), v.scaled(-1), { swingArm: 'right', forceLook: true })
+    if (bot.heldItem?.type === stone.type) place().catch(() => {})
+    else bot.equip(stone, 'hand').then(place).catch(() => {})
+    return true
   }
 
   debugClutch(ground) {

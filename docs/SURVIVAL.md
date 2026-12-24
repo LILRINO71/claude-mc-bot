@@ -47,6 +47,13 @@ sinks into a block that is still there, and the server puts it back.
 `node test/resync.js` causes the fault on purpose: without the fix the bot never
 gets free, with it in half a second.
 
+Pointed dripstone and bamboo look like the same fault but are not. The game
+shifts each of them sideways by an amount that follows from its x and z, and the
+block data the bot uses only has the shape for x 0, z 0. `src/reflex/shapes.js`
+applies the shift. `node test/spikes.js` walks into 16 of them from four sides,
+64 walks: without the shift (`OFF=1`) the server puts the bot back 170 times,
+with it never.
+
 In the Nether it also stays in closed rock. Open rooms cost extra in the plan,
 and when digging does open a hole into a room, the bot closes it with a block.
 Mobs then neither see it nor get in.
