@@ -557,7 +557,8 @@ export class Builder {
         const c = bot.reflex?.combat
         if (this.aloft() && c?.autoDefend && c.defenseTarget() && await this.retreat(where)) continue
 
-        const spot = await this.findStand(g.jobs.filter((j) => !here.includes(j)), where, near.filter((j) => !g.jobs.includes(j)))
+        // What did not work from here (it would lock us in, for one) may work from another place.
+        const spot = await this.findStand(g.jobs, where, near.filter((j) => !g.jobs.includes(j)))
         if (!spot) {
           if (this.stack.length) await this.climbDown(where)
           else blocked.add(g.id)
