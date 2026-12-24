@@ -14,8 +14,8 @@ that starts with part of the kit, goes on from where it is.
 
 | Stage | What it leaves the bot with |
 |---|---|
-| Wood | About 14 logs, a wooden pickaxe and sword |
-| Food | Eight pieces of meat, hunted by day before going under ground |
+| Wood | About 18 logs, a wooden pickaxe and sword |
+| Food | Ten pieces of meat, hunted by day before going under ground |
 | Stone tools | Two pickaxes, sword, axe, shovel, and stone for furnaces, all from the tunnel down |
 | Iron | Two pickaxes, sword, full armor, shield, bucket, flint and steel, smithing table, and the meat cooked |
 | Diamonds and gold | Diamond pickaxe after the first 3 diamonds, then the armor, two spare pickaxes, 21 diamonds for the template copies, 16 gold ingots and a gold helmet |

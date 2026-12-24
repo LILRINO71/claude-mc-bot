@@ -164,7 +164,7 @@ async function chain(S, h) {
     // Water is easiest to see from up here; the bucket comes later.
     const spot = () => { try { S.waterSeen = waterNear(S, 112)[0] ?? S.waterSeen } catch {} }
     if (!hasPick(2)) {
-      await h.attempt('wood', () => (plankEquiv(bot) >= 60 ? null : h.ensureWood(68)), 8)
+      await h.attempt('wood', () => (plankEquiv(bot) >= 76 ? null : h.ensureWood(84)), 8)
       mark('wood')
       spot()
       await h.attempt('first tools', async () => {
@@ -175,10 +175,11 @@ async function chain(S, h) {
     }
     // From the mine or by night only when starving: the surface is no place to be.
     const starving = bot.food <= (isNight(bot) ? 4 : 9) && !foodCount(bot)
-    if (starving || foodCount(bot) < 8 && exposed(bot) && !isNight(bot)) {
-      // the trip under ground is long, and nobody heals on an empty stomach
+    if (starving || foodCount(bot) < 10 && exposed(bot) && !isNight(bot)) {
+      // The trip under ground is long, and nobody heals on an empty stomach. The
+      // search for a template can take half an hour: one bot starved in it.
       const end = Date.now() + 150000
-      while (foodCount(bot) < 8 && Date.now() < end) {
+      while (foodCount(bot) < 10 && Date.now() < end) {
         try {
           if (!(await hunt(S, undefined, 48))) { if (foodCount(bot) >= 4) break; await seekGame(S) }
         } catch (err) { if (err instanceof Abort) throw err; await sleep(200) }
