@@ -180,7 +180,7 @@ async function runOne(t, server, id) {
       await sleep(1500)
     }
     for (const c of t.setup ?? []) await cmds(c)
-    if (t.act) await sleep(300) // the bot has to see the new blocks before it gets its order
+    if (t.setup) await sleep(500) // the bot sees what was built a tick or two later
     bot.deaths = 0
     const start = Date.now()
     if (foe) foe.api('/act', { action: 'fight', args: { target: name } }).catch(() => {})
