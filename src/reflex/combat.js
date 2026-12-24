@@ -1024,14 +1024,17 @@ export class CombatReflex {
   cornered(c) {
     const me = this.bot.entity.position
     if (c.position.distanceTo(me) > 5) return false
+    const creepers = Object.values(this.bot.entities).filter((e) => e.name === 'creeper' && e.isValid && e.position.distanceTo(me) < 8)
     for (let i = 0; i < 16; i++) {
       const dx = Math.sin(i * Math.PI / 8)
       const dz = Math.cos(i * Math.PI / 8)
       let s = 0
       while (s < 5 && this.footing(me.offset(dx * (s + 0.6), 0, dz * (s + 0.6))) && !this.solid(me.offset(dx * (s + 0.6), 0, dz * (s + 0.6))) && !this.solid(me.offset(dx * (s + 0.6), 1, dz * (s + 0.6)))) s += 0.5
-      // run past it only when it is not in the way
+      // A way that leads close by one of them is none: it stands in it, or its
+      // friend does, and we end up pressed against a lit fuse.
       const at = me.offset(dx * s, 0, dz * s)
-      const past = hdist(me.offset(dx * Math.min(s, 1.5), 0, dz * Math.min(s, 1.5)), c.position) < 1
+      let past = false
+      for (let t = 0.5; t <= s && !past; t += 0.5) past = creepers.some((e) => { const d = hdist(me.offset(dx * t, 0, dz * t), e.position); return d < 1.5 && d < hdist(me, e.position) })
       if (!past && hdist(at, c.position) > 5) return false
     }
     return true
@@ -1118,7 +1121,8 @@ export class CombatReflex {
       // in the way and we are still there when it goes off.
       const gap = hdist(boom.position, bot.entity.position)
       const late = this.fuses.get(boom.id) >= 14 && gap + Math.max(0, gap - this.boomFrom) * 0.8 < 5.5
-      const stuck = this.cornered(boom) && !this.wallOff(boom)
+      const trapped = this.cornered(boom) || late && !this.hasShield()
+      const stuck = trapped && !this.wallOff(boom)
       if ((late || stuck) && this.hasShield() && !bot.handBusy) {
         // Nowhere to run and no block: a shield that faces the blast takes it.
         bot.lookAt(boom.position.offset(0, (boom.height ?? 1.7) * 0.5, 0), true)
@@ -1128,12 +1132,18 @@ export class CombatReflex {
       }
       if (stuck && !bot.handBusy && !this.walling && hitboxDistance(bot, boom) < REACH) {
         // It stands in the only place for a block: knock it back, then there is room.
+        // The block is in the hand before the hit, and we back off: going after it
+        // takes the room away again.
         bot.lookAt(boom.position.offset(0, (boom.height ?? 1.7) * 0.6, 0), true)
-        this.drive({ forward: true, sprint: true })
+        this.drive({ back: true })
+        const item = bot.inventory.items().find((i) => WALL.has(i.name))
+        if (item && bot.heldItem?.type !== item.type) { bot.equip(item, 'hand').catch(() => {}); return }
         if (this.cd.charge() >= 0.5) { bot.attack(boom, true); this.cd.onAttack(); this.lastAttackTick = now; this.stats.swings++ }
         return
       }
-      this.flee(boom)
+      // The block is between us and there is nowhere to run: stay behind it.
+      if (trapped) this.drive({})
+      else this.flee(boom)
       return
     }
     this.fleeing = false

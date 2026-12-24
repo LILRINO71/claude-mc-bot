@@ -164,7 +164,7 @@ async function runOne(t, server, id) {
   // Lanes lie on a grid, 1200 blocks apart: no two bots in sight.
   const x = 1500 + (lane % 12) * 1200
   const z = -6000 + Math.floor(lane / 12) * 1200
-  const name = `F${id}`
+  const name = `F${BASE}_${id}` // two fleets on one server must not share names
   const tag = `f${id}`
   const bot = new Bot(server, name, BASE + id, path.join(logs, `${t.name}_${id}.log`))
   let foe = null
