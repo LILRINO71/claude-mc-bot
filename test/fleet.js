@@ -100,6 +100,9 @@ class Bot {
       for (const h of [184, 200, 216]) await in_(`fill ${x - 24} ${h} ${z - 24} ${x + 24} ${h + 12} ${z + 24} air`)
       await in_(`fill ${x - 15} 199 ${z - 15} ${x + 15} 199 ${z + 15} stone`)
       await in_(`tp ${this.name} ${x + 0.5} 200 ${z + 0.5}`) // it sank while it waited
+      // Ladders and torches of an earlier test drop as items when their wall goes.
+      await sleep(300)
+      await in_(`kill @e[type=item,x=${x - 40},z=${z - 40},y=${y - 60},dx=80,dy=120,dz=80]`)
     } else {
       const rock = where === 'rock' ? 'deepslate' : 'netherrack'
       await in_(`fill ${x - 15} ${y - 7} ${z - 15} ${x + 15} ${y + 7} ${z + 15} ${rock}`)
@@ -167,6 +170,7 @@ async function runOne(t, server, id) {
       await sleep(1500)
     }
     for (const c of t.setup ?? []) await cmds(c)
+    if (t.act) await sleep(300) // the bot has to see the new blocks before it gets its order
     bot.deaths = 0
     const start = Date.now()
     if (foe) foe.api('/act', { action: 'fight', args: { target: name } }).catch(() => {})
