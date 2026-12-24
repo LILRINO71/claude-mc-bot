@@ -21,6 +21,7 @@ const file = process.argv[2]
 const AT_ONCE = Number(process.argv[3] ?? 100)
 const PORTS = (process.env.PORTS ?? '25590,25591,25592').split(',').map(Number)
 const WILD = (process.env.WILD ?? String(PORTS[0])).split(',').map(Number)
+const DAYS = !!process.env.DAYS // let the nights come
 const only = process.env.ONLY?.split(',')
 const BASE = Number(process.env.CONTROL ?? 4100)
 const FREE = Number(process.env.FREE_GB ?? 4)
@@ -35,7 +36,7 @@ const servers = await Promise.all(PORTS.map(async (port) => {
   const cmd = (c) => { const p = tail.then(() => rcon.send(c)); tail = p.catch(() => {}); return p }
   return { port, cmd, rcon, lane: Number(process.env.LANE ?? 0), busy: 0, wild: WILD.includes(port), free: [] }
 }))
-for (const s of servers) for (const c of [`gamerule spawn_mobs ${s.wild}`, 'time set noon', 'gamerule advance_time false', 'gamerule advance_weather false', 'weather clear', 'gamerule spawn_radius 0']) await s.cmd(c).catch(() => {})
+for (const s of servers) for (const c of [`gamerule spawn_mobs ${s.wild}`, `time set ${DAYS ? 'day' : 'noon'}`, `gamerule advance_time ${DAYS}`, 'gamerule advance_weather false', 'weather clear', 'gamerule spawn_radius 0']) await s.cmd(c).catch(() => {})
 
 const GEAR = { leather: 'leather', iron: 'iron', diamond: 'diamond', netherite: 'netherite', nether: 'diamond' }
 const PARTS = { head: 'helmet', chest: 'chestplate', legs: 'leggings', feet: 'boots' }
