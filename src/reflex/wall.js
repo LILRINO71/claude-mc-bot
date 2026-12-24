@@ -8,6 +8,10 @@ import { Vec3 } from 'vec3'
 import { isHostile } from './combat.js'
 
 const HEAVY = /^(piglin_brute|hoglin|zoglin|ravager|wither_skeleton)$/
+const MELEE = /^(zombie|husk|zombie_villager|piglin_brute|zombified_piglin|wither_skeleton|vindicator|drowned)$/
+const TIER = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
+// swords: 4 to 8 damage, 1.6 hits a second; axes: 7 to 10 damage, about one
+const dps = (i) => { const t = TIER[i.name.split('_')[0]] ?? 0; return i.name.endsWith('_sword') ? (4 + t) * 1.6 : (t ? 9 : 7) * (t > 1 ? 0.9 : 0.8) }
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new Vec3(x, 0, z))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -28,7 +32,124 @@ export class WallReflex {
     const bot = this.bot
     if (!this.on || this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
     const from = this.threat()
-    if (from && this.open().length) this.close(from)
+    if (from && this.open().length) this.close(from).then((shut) => shut && this.on && this.fight())
+  }
+
+  // Walled in, with the enemy outside: open one side at foot height and crouch.
+  // We see and hit their legs. Their eyes are above the hole, and a block between
+  // us is thicker than they reach, so nothing comes back. Zombies, piglins and
+  // brutes; whatever shoots, blows up or fits through the hole gets no hole.
+  prey() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).filter((e) => e.isValid && MELEE.test(e.name ?? '') && (e.height ?? 1.9) > 1.3 && Math.abs(e.position.y - me.y) < 0.6 && e.position.distanceTo(me) < 4.5)
+  }
+
+  small() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).some((e) => e !== this.bot.entity && e.isValid && (e.name === 'creeper' && e.position.distanceTo(me) < 7 || isHostile(e) && (e.height ?? 1.9) <= 1.3 && e.position.distanceTo(me) < 5))
+  }
+
+  // The point of e to hit through the hole on side v, or null: the lowest strip
+  // of its near side, seen from the crouching eye under the edge of the block.
+  aim(e, v) {
+    const f = this.feet()
+    const eye = this.bot.entity.position.offset(0, 1.27, 0)
+    const w = (e.width ?? 0.6) / 2
+    const side = v.x ? 'x' : 'z'
+    const across = v.x ? 'z' : 'x'
+    const s = v.x || v.z
+    const wall = f[side] + (s > 0 ? 1 : 0) // the plane our cell ends at
+    const face = e.position[side] - s * w
+    const far = wall + s // the plane behind the hole
+    const lat = Math.max(e.position[across] - w + 0.05, Math.min(eye[across], e.position[across] + w - 0.05))
+    const p = eye.clone()
+    p[side] = face + s * 0.02
+    p[across] = lat
+    for (const h of [0.5, 0.35, 0.2, 0.08]) {
+      p.y = e.position.y + h
+      if (p.distanceTo(eye) > 2.95) continue
+      // where the line of sight is when it enters and leaves the hole
+      const ok = [wall, far].every((plane) => {
+        const t = (plane - eye[side]) / (p[side] - eye[side])
+        if (t >= 1) return true
+        const y = eye.y + (p.y - eye.y) * t
+        const a = eye[across] + (p[across] - eye[across]) * t
+        return y < f.y + 0.98 && y > f.y && a > f[across] + 0.02 && a < f[across] + 0.98
+      })
+      if (ok) return p.clone()
+    }
+    return null
+  }
+
+  async fight() {
+    const { bot, combat, survival } = this
+    if (this.busy || !this.prey().length || this.small() || bot.health <= 0) return
+    const sword = bot.inventory.items().filter((i) => /_(sword|axe)$/.test(i.name)).sort((a, b) => dps(b) - dps(a))[0]
+    if (!sword) return
+    this.busy = true
+    const t0 = Date.now()
+    const f = this.feet()
+    let hole = null
+    let hits = 0
+    let seen = Date.now()
+    let hp = bot.health
+    let stop = null
+    const shut = async () => {
+      if (!hole) return
+      const p = f.plus(hole)
+      for (let i = 0; i < 8 && bot.blockAt(p)?.boundingBox !== 'block' && bot.health > 0; i++) { if (!(await survival.fillCell(p))) await sleep(60) }
+      hole = null
+    }
+    try {
+      bot.handBusy = true
+      await this.centre()
+      while (Date.now() - t0 < 40000 && bot.health > 0) {
+        if (bot.hazard && bot.hazard !== 'siege') { stop = bot.hazard; break }
+        if (!this.feet().equals(f)) { stop = 'pushed out'; break }
+        if (this.small()) { stop = 'something small or a creeper'; break }
+        if (bot.health < hp - 0.5) { stop = 'hurt'; break }
+        hp = Math.max(hp, bot.health)
+        const foes = this.prey()
+        if (!foes.length && Date.now() - seen > 1500) break
+        const pick = foes.map((e) => ({ e, v: SIDES.reduce((a, b) => b.dot(e.position.minus(f.offset(0.5, 0, 0.5))) > a.dot(e.position.minus(f.offset(0.5, 0, 0.5))) ? b : a) }))
+        if (!hole && pick.length) {
+          // the side most of them stand on
+          const v = SIDES.map((s) => ({ s, n: pick.filter((q) => q.v === s).length })).sort((a, b) => b.n - a.n)[0].s
+          const p = f.plus(v)
+          const b = bot.blockAt(p)
+          const head = bot.blockAt(p.offset(0, 1, 0))
+          if (b?.boundingBox !== 'block' || !b.diggable || head?.boundingBox !== 'block' || /gravel|sand$/.test(head.name) || /chest|spawner|obsidian/.test(b.name) || SIDES.some((d) => /lava|water/.test(bot.blockAt(p.plus(d))?.name ?? ''))) { stop = 'no hole there'; break }
+          const tool = bot.pathfinder?.bestHarvestTool?.(b)
+          if (tool) await bot.equip(tool, 'hand')
+          await bot.dig(b, true)
+          hole = v
+          seen = Date.now()
+          await bot.equip(bot.inventory.items().find((i) => i.type === sword.type) ?? sword, 'hand')
+          bot.setControlState('sneak', true)
+          await sleep(60)
+          continue
+        }
+        const shot = hole && foes.map((e) => ({ e, p: this.aim(e, hole) })).find((q) => q.p)
+        if (shot) {
+          seen = Date.now()
+          bot.lookAt(shot.p, true)
+          if (combat.cd.ready() && combat.cd.tick - (combat.lastHurt.get(shot.e.id) ?? -100) >= 10) { bot.attack(shot.e); hits++; await sleep(50) }
+        } else if (hole && Date.now() - seen > 2500) {
+          // They stand on another side now, or nobody comes.
+          await shut()
+          if (!pick.length || hits === 0 && Date.now() - t0 > 12000) break
+          seen = Date.now()
+        }
+        await sleep(25)
+      }
+    } catch (err) { stop = err.message } finally {
+      try { await shut() } catch {}
+      bot.setControlState('sneak', false)
+      bot.handBusy = false
+      this.busy = false
+      this.after = Date.now() + 200
+      this.log('survival', `through the hole: ${hits} hits in ${((Date.now() - t0) / 1000).toFixed(1)} s, health ${bot.health.toFixed(1)}${stop ? `, ended by ${stop}` : ''}`)
+    }
   }
 
   // Who is worth hiding from: one of the heavy ones in sight, two of the others,

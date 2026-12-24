@@ -75,7 +75,7 @@ export async function dropJunk(bot, minFree = 5) {
     try { await bot.tossStack(it) } catch {}
   }
   // a second helmet or sword is dead weight; a second pickaxe is not
-  const seen = new Set()
+  const seen = new Set(bot.inventory.slots.slice(5, 9).filter(Boolean).map((i) => i.name)) // worn
   for (const it of bot.inventory.items()) {
     if (it.stackSize !== 1 || /_pickaxe$|bucket|potion|totem|enchanted_book|_bed$/.test(it.name) || bot.wanted?.(it.name)) continue
     if (seen.has(it.name)) { try { await bot.tossStack(it) } catch {} }
@@ -123,8 +123,12 @@ function cheapest(bot) {
   const stones = items.filter((i) => STONES.test(i.name))
   if (stones.length > 1) return stones[0]
   return items.find((i) => i.stackSize > 1 && !STONES.test(i.name) && !USEFUL.test(i.name) && !bot.registry.foodsByName[i.name]) ??
-    CHEAP.map((r) => items.find((i) => r.test(i.name))).find(Boolean)
+    CHEAP.map((r) => items.find((i) => r.test(i.name))).find(Boolean) ??
+    // Everything left is good for something. Late in a long trip that is no reason
+    // to stop: whatever is not part of the end goes, single things first.
+    (bot.bagKeeps ? items.filter((i) => !PRECIOUS.test(i.name) && !(bot.registry.foodsByName[i.name] && items.filter((o) => bot.registry.foodsByName[o.name]).length < 2) && !(STONES.test(i.name) && stones.length < 2)).sort((a, b) => /pickaxe/.test(a.name) - /pickaxe/.test(b.name) || a.count - b.count)[0] : undefined)
 }
+const PRECIOUS = /netherite|debris|^gold_(ingot|block)$|^diamond(_block)?$|^diamond_(helmet|chestplate|leggings|boots|sword|pickaxe)$|golden_apple|flint_and_steel|shield|totem|crafting_table/
 
 // One free slot at least, for what we came for. False when there is nothing we
 // could do without. `at`: what we want to pick up there, the rest is thrown the
@@ -358,16 +362,24 @@ export async function waitCombat(S, maxMs = 60000) {
 // Half dead with a mob on us: close the cell we stand in, heal in there and
 // come out again. A group of zombies kills a player without armour in five hits,
 // also one that runs. False when there are not enough stones for it.
+const POINTS = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1], iron: [2, 6, 5, 2], turtle: [2, 0, 0, 0], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3] }
+const armourPoints = (bot) => bot.inventory.slots.slice(5, 9).reduce((n, i, k) => n + (POINTS[i?.name.split('_')[0]]?.[k] ?? 0), 0)
 async function wallUp(S) {
   const bot = S.bot
   const wall = bot.reflex?.wall
-  if (!wall || wall.on || wall.busy || bot.health > 11 || bot.reflex.combat.explicit || Date.now() < (S.wallAfter ?? 0) || !canHeal(bot)) return false
-  const foe = hostiles(bot, 7).find((e) => e.name !== 'creeper')
+  if (!wall || wall.on || wall.busy || bot.reflex.combat.explicit || Date.now() < (S.wallAfter ?? 0)) return false
+  const near = hostiles(bot, 7).filter((e) => e.name !== 'creeper')
+  // Hurt, or a group that our armour does not hold up against: three on hard
+  // kill a player without any in five hits.
+  const group = near.filter((e) => bot.reflex.combat.canSee(e)).length >= (armourPoints(bot) < 10 ? 3 : armourPoints(bot) < 16 ? 4 : 99)
+  if (!group && (bot.health > 11 || !canHeal(bot))) return false
+  const foe = near[0]
   if (!foe || wall.survival.stones().reduce((n, i) => n + i.count, 0) <= wall.open().length) return false
   wall.on = true
   try {
     if (!(await wall.close(foe))) { S.wallAfter = Date.now() + 3000; return false }
     dropTarget(bot.reflex.combat)
+    await wall.fight()
     for (const end = Date.now() + 45000; bot.health < 18 && canHeal(bot) && !wall.open().length && Date.now() < end;) { check(S); await sleep(250) }
     return true
   } finally { wall.on = false }
@@ -921,7 +933,7 @@ async function resync(bot) { await Promise.race([bot._syncWindow(bot.inventory),
 async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
-  await dropJunk(bot, 3)
+  await makeRoom(bot, 3)
   const fits = bot.inventory.items().some((i) => i.type === resId && i.count + recipe.result.count <= i.stackSize)
   if (!fits && !bot.inventory.emptySlotCount()) throw new Error('the bag is full') // the result would fall on the floor
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)

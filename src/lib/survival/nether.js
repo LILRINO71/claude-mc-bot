@@ -460,7 +460,7 @@ export async function enterPortal(S, cell) {
 
 // ---------- bastion ----------
 
-const LOOT = /template|netherite|ancient_debris|diamond|gold_ingot|iron_ingot|golden_apple|golden_carrot|cooked_|^arrow$|crossbow|_block$/
+const LOOT = /template|netherite|ancient_debris|diamond|gold_ingot|iron_ingot|golden_apple|golden_carrot|cooked_|^arrow$|crossbow|^(gold|iron|diamond|netherite)_block$/
 
 // Chests of a bastion in the loaded chunks, nearest first.
 export function bastionChests(S) {
@@ -494,6 +494,8 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
     for (const it of loot.sort((a, b) => (b.name === item) - (a.name === item))) {
       const fits = w.slots.slice(w.inventoryStart, w.inventoryEnd).some((s) => !s || s.type === it.type && s.count + it.count <= s.stackSize)
       if (!fits && it.name !== item) continue
+      const left = w.slots.slice(w.inventoryStart, w.inventoryEnd).filter((s) => !s).length
+      if (left < 4 && it.name !== item && !/gold|netherite|debris|golden_apple/.test(it.name)) continue // room to craft with
       try { await w.withdraw(it.type, null, it.count); got[it.name] = (got[it.name] ?? 0) + it.count } catch (err) {
         S.log('survival', `loot ${it.name}: ${err.message}`)
         if (it.name === item) throw err // the chest is not done yet
