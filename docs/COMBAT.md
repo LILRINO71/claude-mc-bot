@@ -22,8 +22,17 @@ to fight. The reflex chooses every step, block and swing.
 | `fight` | `{target}` | Older action. It engages one target and keeps it. |
 | `defend` | `{on}` | Older action. It turns auto-defend on or off. |
 
-Auto-defend (on by default) engages a melee hostile within 6 blocks, a creeper
-within 8 blocks, or a ranged mob within 14 blocks that has line of sight to us.
+Auto-defend (on by default) engages:
+
+- a melee hostile within 6 blocks, or a creeper within 8 blocks, on about our
+  own level;
+- a ranged mob within 14 blocks that has line of sight to us. One that stands
+  more than 4 blocks above or below, flies, or throws a trident is engaged only
+  with a bow and arrows in the bag;
+- a player or neutral mob that has hit us twice in the last 10 seconds.
+
+It never fights wardens and creakings. `fight_group` gives up on a target that
+it has not hit for 30 seconds, or for 10 when the target hides close by.
 
 ## Techniques
 
@@ -125,6 +134,8 @@ and takes out the speed the arrow gets from its own movement.
 | Mob | Mechanic | Implementation | Source |
 |---|---|---|---|
 | Creeper | The fuse starts when we are within 3 blocks, centre to centre. Once it starts, it keeps counting until we are more than 7 blocks away. 30 ticks to explode. Blast power 3, so no damage at 6 blocks or more. | The reflex hits only from the 3.05 to 3.3 block band, which is inside our reach and outside the fuse trigger, then backs off to 4.6 while it recharges. If any creeper within 7.5 blocks is fusing (metadata `swell_dir` = 1 or `is_ignited`), it sprint-jumps away. This check is the first thing in each tick, so it beats the target, the combo chase, the shield, archer facing and eating. The run direction is scored over 16 headings: open ground, most distance gained from the creeper, and no other mob within 3.5 blocks of the spot 3 blocks ahead. | Vanilla `SwellGoal`, explosion formula. Measured: 0 blast hits (see results). |
+| Creeper in a dead end | Nowhere to run. | The bot puts a block between itself and the creeper. Without a block it turns its shield to the blast. | Measured: 5 of 5 survived in a tunnel |
+| Pillager, crossbow piglin, drowned with a trident, blaze, ghast | Each has its own delay between the raised weapon and the shot. A mob with a loaded crossbow waits another 20 to 40 ticks. | `shotLead()` holds the delay for each weapon, and the shield covers the time from the shot to the hit. | Vanilla AI |
 | Skeleton, stray, bogged | Bow cycle as above. | The reflex closes in with sprint and a short zig-zag strafe (4 to 10 ticks a side), sprint-jumping when more than 7 blocks away. It shields as above, then fights like a melee mob. | Measured |
 | Spider | Wider (1.4), so it reaches further. | The same spacing formula with its own width. | Measured |
 | Group | Creeper > whatever can hit us now > lowest health. | `threat()` tiers: 3 = creeper within 8, 2 = melee mob near its reach or ranged mob with line of sight, 1 = the rest by health. Picked targets are checked again every 5 ticks. The reflex switches only to a higher tier or to a target more than 1.5 blocks closer, so it does not flip between targets. A fusing creeper always wins. | Task brief. Measured: before hysteresis, the target changed every few ticks. |
@@ -137,9 +148,9 @@ to each nearby mob. A crit on the priority target does far more.
 
 | Technique | Implementation |
 |---|---|
-| Golden apple | At 10 HP or less, with the enemy more than 3.5 blocks away (or at 6 HP or less with it anywhere), the reflex sets `bot.handBusy`, eats, backs away while eating, then equips the sword again. |
+| Golden apple | At 10 HP or less, with the enemy more than 3.5 blocks away (or at 6 HP or less with it anywhere), the reflex sets `bot.handBusy`, eats, backs away while eating, then equips the sword again. After an apple it waits 5 seconds (20 after an enchanted one) before the next, unless it is at 4 HP or less: absorption does not show in the health. |
 | Totem | `survival.js` keeps the totem in the off hand. Combat never puts a shield there while a totem is in the inventory. The reflex logs our own totem pops (status 35) and the target's. |
-| Hand ownership | While survival owns the hand (water clutch, eating), combat releases the movement keys and leaves the look direction and the hand alone. The one exception is a fusing creeper: on the ground, the bot runs from it even while eating, at the eating pace. In the air (a water clutch) it leaves the camera alone. |
+| Hand ownership | While survival owns the hand (water clutch, eating), combat releases the movement keys and leaves the look direction and the hand alone. The one exception is a fusing creeper: on the ground, the bot lets go of a meal or a drawn bow and runs at full speed. In the air (a water clutch) it leaves the camera alone. |
 
 ## Measured results
 
@@ -178,6 +189,6 @@ equipment.
   up to 8 blocks away. That can interrupt other tasks. `set_combat` shrinks
   these radii or turns auto-defend off.
 - The bow is measured only on targets that stand still.
-- Not covered: crossbows, wind charges, water fights, opponent reach above 3,
+- Not covered: wind charges, opponent reach above 3,
   and lag above a few milliseconds. All tests ran on a local server. Real
   latency moves every timing window by the ping.
