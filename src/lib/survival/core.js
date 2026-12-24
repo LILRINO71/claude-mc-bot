@@ -1089,14 +1089,20 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
 export async function getTable(S, stack = []) {
   const bot = S.bot
   const id = bot.registry.blocksByName.crafting_table.id
-  let t = bot.findBlock({ matching: id, maxDistance: 20 })
+  // With one in the bag no walk is worth it, least of all across a lava pool.
+  let t = bot.findBlock({ matching: id, maxDistance: has(bot, 'crafting_table') ? 6 : 20 })
+  if (t && eyeDist(bot, t.position) > 4) {
+    try { await goto(S, new GoalReach(t.position, 3.5), { timeout: 15000, tries: 1 }) } catch (err) {
+      if (err instanceof Abort) throw err
+      t = null // out of reach: one of our own
+    }
+  }
   if (!t) {
     if (!has(bot, 'crafting_table')) await ensureItem(S, 'crafting_table', 1, 1, stack)
     t = await placeNear(S, 'crafting_table')
     S.placed.push(t.position)
     S.log('survival', `placed crafting table at ${t.position}`)
   }
-  if (eyeDist(bot, t.position) > 4) await goto(S, new GoalReach(t.position, 3.5), { timeout: 30000 })
   return bot.blockAt(t.position)
 }
 
