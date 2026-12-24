@@ -3,7 +3,7 @@
 
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import {
-  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk,
+  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk, makeRoom,
   goto, gotoAny, waitCombat, attacker, hostiles, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
@@ -561,6 +561,10 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
   const others = bot.wanted
   if (dropPred) bot.wanted = (nm) => dropPred(nm) || !!others?.(nm) // or dropJunk throws it out again
   const ids = spec.blocks.map((b) => bot.registry.blocksByName[b].id)
+  const pick = spec.blocks.some((b) => Object.keys(bot.registry.blocksByName[b].harvestTools ?? {}).some((id) => bot.registry.items[id].name.endsWith('_pickaxe')))
+  // Nothing is dug that we cannot carry: it would stay on the floor.
+  const room = () => !dropPred || bot.inventory.emptySlotCount() > 0 || bot.inventory.items().some((i) => dropPred(i.name) && i.count < i.stackSize)
+  const needRoom = async (p) => { if (!room() && !(await makeRoom(bot, 1, p))) throw new Error(`mine ${what}: the bag is full`) }
   const start = dropPred ? count(bot, dropPred) + credit() : 0
   let dug = 0
   const t0 = Date.now()
@@ -594,14 +598,12 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
     await sleep(50)
     if (Date.now() - t0 > maxMs) throw new Error(`mine ${what}: time budget spent, got ${got()}/${n}`)
     await dropJunk(bot)
-    // What we dig now would stay on the floor.
-    if (dropPred && !bot.inventory.emptySlotCount() && !bot.inventory.items().some((i) => dropPred(i.name) && i.count < i.stackSize)) throw new Error(`mine ${what}: the bag is full`)
     if (inWater(bot) && !(await escapeWater(S))) {
       if (!exposed(bot) || !(await roam(S))) await moveOn('stuck in water') // at sea: swim on until there is land
       continue
     }
     await toolUpkeep(S)
-    if (spec.tier > 0) await ensurePickaxe(S, spec.tier)
+    if (pick) await ensurePickaxe(S, spec.tier)
     trail(S)
     await maybeTorch(S)
     const me = bot.entity.position
@@ -643,10 +645,11 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
           tried = [p]
         }
         const had = got()
+        await needRoom(p) // the tunnel fills the bag as well
         if (await digAt(S, p)) dug++
         // Right next to us it comes by itself after half a second.
         if (there) for (let i = 0; i < 16 && got() === had; i++) await sleep(50)
-        if (!there || got() === had) await collectDrops(S, p, 5, 3000)
+        if (!there || got() === had) { await needRoom(p); await collectDrops(S, p, 5, 3000) }
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
           const q = p.offset(dx, dy, dz)
           if ((dx || dy || dz) && ids.includes(bot.blockAt(q)?.type)) vein.push(q)
@@ -656,7 +659,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
         if (what !== 'stone' || got() % 8 === 0) S.log('survival', `mine ${what}: ${got()}/${n} (y=${Math.floor(bot.entity.position.y)}${secs > 15 ? `, took ${secs} s` : ''})`)
         if (side) await side()
       } catch (err) {
-        if (err instanceof Abort) throw err
+        if (err instanceof Abort || /bag is full/.test(err.message)) throw err
         // a reflex (hazard, combat) interrupted us: not the block's fault
         if (/aborted|goal was changed/i.test(err.message) && ++fails <= 40) { await waitCombat(S); continue }
         for (const q of tried) S.bad.add(key(q))
@@ -975,6 +978,7 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   // Up to three passes: a mob or a late block update can refuse one block.
   for (const p of [...walls, ...walls, ...walls]) {
     check(S)
+    if (attacker(bot, 3.5)) await waitCombat(S) // no block goes where it stands
     if (isSolid(bot.blockAt(p))) continue
     if (placed) await sleep(150)
     const it = pickBuild(bot)

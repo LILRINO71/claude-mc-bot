@@ -48,7 +48,9 @@ export const plankEquiv = (bot) => count(bot, isLog) * 4 + count(bot, isPlanks)
 export const COBBLE = ['cobblestone', 'cobbled_deepslate', 'blackstone']
 export const cobbleCount = (bot) => count(bot, (n) => COBBLE.includes(n))
 const TIERS = ['wooden', 'stone', 'iron', 'diamond', 'netherite']
-export const tierOf = (name) => TIERS.findIndex((t) => name.startsWith(t + '_'))
+// Copper mines what stone mines, gold what wood mines.
+const LIKE = { copper: 'stone', golden: 'wooden' }
+export const tierOf = (name) => { const t = name.split('_')[0]; return TIERS.indexOf(LIKE[t] ?? t) }
 
 export function bestTool(bot, kind) {
   let best = null
@@ -66,7 +68,7 @@ const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel:
 const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
-  const better = bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name))
+  const better = bot.inventory.items().some((i) => /^(stone|copper|iron|diamond|netherite)_pickaxe$/.test(i.name))
   for (const it of bot.inventory.items()) {
     if (!LITTER.test(it.name) || it.name === 'wooden_pickaxe' && !better || bot.wanted?.(it.name)) continue
     if (it.name.endsWith('_wool') && it.count >= 3) continue // enough for a bed
@@ -98,6 +100,38 @@ export async function dropJunk(bot, minFree = 5) {
     if (bot.bagKeeps.test(it.name) || bot.registry.foodsByName[it.name] || bot.wanted?.(it.name)) continue
     try { await bot.tossStack(it) } catch {}
   }
+}
+
+// Of a full bag of useful things a player throws away the least useful stack:
+// a second one of stones first, the last stones never, we wall ourselves in
+// with them. Then what we neither fight, dig, build nor eat with.
+const STONES = /^(cobblestone|cobbled_deepslate|blackstone|netherrack)$/
+const USEFUL = /_(pickaxe|axe|sword|shovel|hoe|helmet|chestplate|leggings|boots|bed|log|stem|planks|table|template|book|box|head|skull)$|bucket|shield|bow$|arrow|trident|mace|wind_charge|totem|potion|pearl|ender_|elytra|firework|netherite|debris|diamond|emerald|gold|iron|coal|torch|stick|obsidian|flint_and_steel|blaze|furnace|chest|anvil|beacon|clock|compass|hopper|saddle/
+const CHEAP = [/^(flint|raw_copper)$/, /^(wooden|stone)_/, /_(log|stem|planks)$/, /^iron_(nugget|ingot|block)$/, /^coal(_block)?$/, /^raw_/]
+function cheapest(bot) {
+  const best = bestTool(bot, 'pickaxe')
+  const items = bot.inventory.items().filter((i) => i !== best && !bot.wanted?.(i.name)).sort((a, b) => a.count - b.count)
+  const stones = items.filter((i) => STONES.test(i.name))
+  if (stones.length > 1) return stones[0]
+  return items.find((i) => i.stackSize > 1 && !STONES.test(i.name) && !USEFUL.test(i.name) && !bot.registry.foodsByName[i.name]) ??
+    CHEAP.map((r) => items.find((i) => r.test(i.name))).find(Boolean)
+}
+
+// One free slot at least, for what we came for. False when there is nothing we
+// could do without. `at`: what we want to pick up there, the rest is thrown the
+// other way. Not while a window is open: tossing closes it.
+export async function makeRoom(bot, minFree, at = null) {
+  await dropJunk(bot, minFree)
+  if (bot.inventory.emptySlotCount()) return true
+  const it = cheapest(bot)
+  if (!it) return false
+  if (at) {
+    const p = bot.entity.position
+    await bot.look(Math.atan2(at.x + 0.5 - p.x, at.z + 0.5 - p.z), 0, true)
+    await sleep(100) // the server throws where it last saw us look
+  }
+  try { await bot.tossStack(it) } catch {}
+  return bot.inventory.emptySlotCount() > 0
 }
 
 // ---------- movement ----------
@@ -259,7 +293,12 @@ export async function waitCombat(S, maxMs = 60000) {
   const bot = S.bot
   if (bears(bot, 8).length) await flee(S)
   const c = bot.reflex?.combat
-  if (!c?.target) { await S.recover?.(); return }
+  // The reflex picks its target only while the hands are free, a few ticks later.
+  const foes = async () => {
+    if (c?.enabled && !c.target && !bot.handBusy && !passBy(S) && attacker(bot)) for (let i = 0; i < 12 && !c.target; i++) await sleep(50)
+    return !!c?.target
+  }
+  if (!(await foes())) { await S.recover?.(); return }
   if (passBy(S)) { dropTarget(c); return }
   const end = Date.now() + maxMs
   S.bot.pathfinder.setGoal(null)
@@ -268,7 +307,7 @@ export async function waitCombat(S, maxMs = 60000) {
   let near = 0
   let hurt = 0
   let gainAt = 0
-  while (c.target && Date.now() < end) {
+  while (await foes() && Date.now() < end) {
     check(S)
     if (passBy(S)) break
     if (outmatched(bot) && !bot.reflex?.wall?.on) { await flee(S); break }
@@ -485,6 +524,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
       continue
     }
     if (why === 'timeout' || why === 'no progress') lastErr = new Error(`path ${why}`)
+    if (dig && await digDownPillar(S)) i--
   }
   const secs = Math.round((Date.now() - t00) / 1000)
   if (secs >= 10) S.log('survival', `slow goto failed after ${secs} s: ${lastErr?.message}`)
@@ -502,6 +542,42 @@ export async function gotoAny(S, places, opts) {
 }
 
 // ---------- blocks ----------
+
+// How far down it goes at column p (feet level): 0 for level ground, Infinity
+// for no ground we know, or nothing but lava, water and the like.
+function dropAt(bot, p, most = 64) {
+  if (bot.blockAt(p)?.boundingBox !== 'empty') return bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty' && bot.blockAt(p.offset(0, 2, 0))?.boundingBox === 'empty' ? 0 : Infinity // a step up, or a wall
+  for (let d = 0; d <= most; d++) {
+    const b = bot.blockAt(p.offset(0, -d - 1, 0))
+    if (!b || ['lava', 'water', 'magma_block', 'pointed_dripstone'].includes(b.name)) return Infinity
+    if (b.boundingBox === 'block') return d
+  }
+  return Infinity
+}
+
+// Alone on top of a pillar, with a drop on every side: dig it away under our own
+// feet, block by block, as long as there is firm ground below. False when we do
+// not stand like that, or it is not safe.
+async function digDownPillar(S) {
+  const { bot } = S
+  const start = bot.entity.position.y
+  const stranded = () => {
+    const f = bot.entity.position.offset(0, 0.2, 0).floored()
+    return bot.entity.onGround && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([x, z]) => dropAt(bot, f.offset(x, 0, z), 3) > 2) ? f : null // the path search drops two
+  }
+  for (let f = stranded(), i = 0; f && i < 64; f = stranded(), i++) {
+    const p = f.offset(0, -1, 0)
+    const b = bot.blockAt(p)
+    if (b?.boundingBox !== 'block' || !b.diggable || S.keep?.(p) || liquidNear(bot, p, ['lava', 'water']) || dropAt(bot, p) > 3) break
+    if (!i) S.log('survival', 'on a pillar with no other way down: digging it away')
+    await waitCombat(S)
+    bot.handBusy = true
+    try { await equipFor(S, b); if (!(await digBlock(S, b))) break } finally { bot.handBusy = false }
+    for (let k = 0; k < 20 && (bot.entity.position.y > p.y + 0.1 || !bot.entity.onGround); k++) await sleep(50)
+    if (bot.entity.position.y > p.y + 0.5) break
+  }
+  return bot.entity.position.y < start - 0.5
+}
 
 const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]
 
@@ -1034,7 +1110,11 @@ export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, pe
   for (const f of furnaces) {
     if (left <= 0) break
     const k = Math.min(perFurnace, left)
+    if (!S.placed.some((p) => p.equals(f.position))) await makeRoom(bot, 1)
     await withFurnace(S, f, async (fw) => {
+      // Something from an earlier smelt that was stopped: into the bag with it.
+      if (fw.outputItem()) await fw.takeOutput()
+      if (fw.inputItem() && fw.inputItem().type !== inputId) await fw.takeInput()
       await loadFuel(S, fw, k, input, fuel)
       await fw.putInput(inputId, null, k)
     })
