@@ -415,7 +415,12 @@ export const canHeal = (bot) => bot.food >= 18 || bot.inventory.items().some((i)
 function outmatched(bot) {
   const armed = bot.inventory.items().some((i) => /_(sword|axe)$/.test(i.name))
   const mobs = hostiles(bot, 16)
-  if (!mobs.length || mobs.some((e) => e.name === 'creeper')) return false // the reflex does run from those
+  if (!mobs.length) return false
+  // The reflex does run from a creeper, but not from who comes with it: with bare
+  // hands we went back and forth before one while a husk hit us from behind.
+  // Only once it is out of reach: a flight starts too slowly for a lit one.
+  const creeper = mobs.find((e) => e.name === 'creeper')
+  if (creeper && (armed || mobs.length < 2 || creeper.position.distanceTo(bot.entity.position) < 5)) return false
   // One zombie loses to a sword, and it hits us in the back when we run.
   const pack = mobs.length > 1 || RANGED.test(mobs[0].name)
   if (bot.health <= 6) return !armed || pack

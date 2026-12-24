@@ -108,11 +108,33 @@ class Bot {
     const in_ = (c) => cmd(`execute in ${dim} run ${c}`)
     await in_(`kill @e[type=!player,x=${x - 40},z=${z - 40},y=${where === 'surface' ? 40 : y - 60},dx=80,dy=120,dz=80]`) // from an earlier test
     if (where === 'surface') {
-      // dry land near by
-      for (let i = 0; i < 12; i++) {
-        const [a, b] = this.spot = [x + (i % 4) * 12, z + Math.floor(i / 4) * 12]
-        if (/passed/.test(await cmd(`execute in overworld positioned ${a} 0 ${b} positioned over motion_blocking_no_leaves unless block ~ ~-1 ~ water unless block ~ ~-1 ~ lava`))) break
+      // Dry land near by, as a world spawn is: not the middle of a sea, and not the
+      // bottom of a ravine or a ledge on a cliff. Only on chunks the server has
+      // loaded in its own time: asked for at once they stop it for seconds.
+      const height = async (a, b) => {
+        const m = await cmd(`execute in overworld positioned ${a} 0 ${b} positioned over motion_blocking_no_leaves summon marker run data get entity @s Pos[1]`)
+        return Number(m.match(/(-?[\d.]+)d?\s*$/)?.[1] ?? NaN)
       }
+      const ring = []
+      for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) ring.push([i * 20, j * 20])
+      ring.sort((p, q) => Math.hypot(...p) - Math.hypot(...q))
+      let found = false
+      for (const [ox, oz] of [[0, 0], [220, 0], [-220, 0], [0, 220], [0, -220]]) {
+        await in_(`tp ${this.name} ${x + ox} 200 ${z + oz}`)
+        const there = (a, b) => cmd(`execute in overworld if loaded ${a} 0 ${b}`).then((m) => /passed/.test(m))
+        for (let i = 0; i < 40 && !(await Promise.all([there(x + ox, z + oz), there(x + ox + 48, z + oz + 48), there(x + ox - 48, z + oz - 48)])).every(Boolean); i++) await sleep(500)
+        for (const [dx, dz] of ring) {
+          const [a, b] = [x + ox + dx, z + oz + dz]
+          if (!/passed/.test(await cmd(`execute in overworld positioned ${a} 0 ${b} if loaded ~10 ~ ~10 if loaded ~-10 ~ ~-10 positioned over motion_blocking_no_leaves unless block ~ ~-1 ~ water unless block ~ ~-1 ~ lava unless block ~ ~-1 ~ #minecraft:logs`))) continue
+          this.spot = [a, b]
+          const h = await height(a, b)
+          const round = await Promise.all([[10, 0], [-10, 0], [0, 10], [0, -10]].map(([p, q]) => height(a + p, b + q)))
+          if (round.every((r) => Math.abs(r - h) <= 8)) { found = true; break }
+        }
+        await cmd('kill @e[type=marker]')
+        if (found) break
+      }
+      if (!found) throw new Error('no fair ground near')
     } else if (where === 'sky') {
       for (const h of [184, 200, 216]) await in_(`fill ${x - 24} ${h} ${z - 24} ${x + 24} ${h + 12} ${z + 24} air`)
       await in_(`fill ${x - 15} 199 ${z - 15} ${x + 15} 199 ${z + 15} stone`)

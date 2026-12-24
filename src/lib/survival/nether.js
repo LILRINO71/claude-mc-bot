@@ -215,6 +215,21 @@ async function digDry(S, here, need) {
         !/lava|magma/.test(SIDES.map(([dx, dz]) => name(bot, p.x + dx, p.y, p.z + dz) + name(bot, p.x + dx, p.y + 1, p.z + dz)).join() + name(bot, p.x, p.y - 1, p.z)))
       .sort((a, b) => Math.hypot(a.x + 0.5 - me.x, a.z + 0.5 - me.z) - Math.hypot(b.x + 0.5 - me.x, b.z + 0.5 - me.z))[0]
   }
+  // Straight into the hole beside us, whose floor and sides we know: the planner
+  // now and then finds no way down one block, and ten drops stayed behind.
+  const stepIn = async (p) => {
+    const off = () => Math.hypot(p.x + 0.5 - bot.entity.position.x, p.z + 0.5 - bot.entity.position.z)
+    if (off() > 2.2 || SIDES.some(([dx, dz]) => name(bot, p.x + dx, p.y, p.z + dz) === 'lava')) return false
+    try {
+      for (let i = 0; i < 40 && off() > 0.35 && !bot.hazard; i++) {
+        check(S)
+        await bot.look(Math.atan2(bot.entity.position.x - p.x - 0.5, bot.entity.position.z - p.z - 0.5), 0, true)
+        bot.setControlState('forward', true)
+        await sleep(25)
+      }
+    } finally { bot.setControlState('forward', false) }
+    return off() <= 0.6
+  }
   for (let wait = 0; need() > 0;) {
     check(S)
     await waitCombat(S)
@@ -239,7 +254,7 @@ async function digDry(S, here, need) {
     } catch { if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
     for (let i = 0; i < 8 && count(bot, 'obsidian') === had; i++) await sleep(50)
     if (count(bot, 'obsidian') === had && !(await refused(S, p))) {
-      try { await goto(S, new goals.GoalBlock(p.x, p.y, p.z), { timeout: 3000, tries: 1, dig: false, place: false }) } catch (err) { if (err instanceof Abort) throw err }
+      if (!(await stepIn(p))) try { await goto(S, new goals.GoalBlock(p.x, p.y, p.z), { timeout: 3000, tries: 1, dig: false, place: false }) } catch (err) { if (err instanceof Abort) throw err }
       for (let i = 0; i < 6 && count(bot, 'obsidian') === had; i++) await sleep(50)
     }
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `dry obsidian ${p}: have ${count(bot, 'obsidian')}`)

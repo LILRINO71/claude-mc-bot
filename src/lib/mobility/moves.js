@@ -99,6 +99,11 @@ export async function bridge(bot, task, { direction = 'east', length = 10 }, sta
   const chased = () => { const e = combat?.autoDefend ? combat.defenseTarget() : null; return !!e && e.position.distanceTo(bot.entity.position) < 5 }
   let ignoreUntil = 0
   let placed = 0
+  let walls = 0
+  const clear = new Set() // what was open when we set out
+  for (let i = 1, S = footing(bot); i <= n + 16; i++) {
+    for (const y of [0, 1, 2]) { const p = S.offset(dx * i, y, dz * i); if (bot.blockAt(p)?.boundingBox === 'empty') clear.add(String(p)) }
+  }
   try {
     bot.setControlState('sneak', true)
     await bot.look(yaw, -1.2, true)
@@ -119,7 +124,16 @@ export async function bridge(bot, task, { direction = 'east', length = 10 }, sta
         const T = S.offset(dx, 0, dz)
         const tb = bot.blockAt(T)
         if (!tb) throw new Error('next block not loaded')
+        if (tb.boundingBox === 'block' && clear.delete(String(T))) placed++ // a piece of our own cover
         const head = [bot.blockAt(T.offset(0, 1, 0)), bot.blockAt(T.offset(0, 2, 0))]
+        const shut = head.filter((b) => b?.boundingBox === 'block')
+        // The cover we put up against an archer on the way stands in our own way.
+        if (shut.length && shut.every((b) => clear.has(String(b.position))) && walls++ < 24) {
+          bot.setControlState('sneak', true)
+          for (const b of shut) await bot.dig(b, true)
+          step--
+          continue
+        }
         if (head.some((b) => !b || b.boundingBox === 'block')) throw new Error(`blocked at ${T.offset(0, 1, 0)}`)
         if (tb.boundingBox !== 'block') {
           await holdItem(bot)
@@ -138,6 +152,7 @@ export async function bridge(bot, task, { direction = 'east', length = 10 }, sta
               await holdItem(bot)
               await bot.placeBlock(bot.blockAt(S), new Vec3(dx, 0, dz))
               ok = true
+              clear.delete(String(T))
             } catch (err) {
               const now = bot.blockAt(T)
               if (now && now.boundingBox === 'block') ok = true
