@@ -18,6 +18,7 @@
 import { Bow } from './bow.js'
 import { Vec3 } from 'vec3'
 import { smashSlotForHit } from './mace.js'
+import { enchantLevel } from '../lib/enchants.js'
 
 const REACH = 3.0
 const HOSTILE = new Set([
@@ -104,7 +105,7 @@ const shotLead = (e) => {
 const FIGHT_ITEM = /sword|mace|bow|trident|shield|totem|apple|pearl|bucket|potion|wind_charge/
 
 // Vanilla numbers: attack damage of what is in the hand, armor points, and what
-// is left of a hit after them.
+// is left of a hit after them. `guard`: levels of Protection on all four pieces.
 const MATERIALS = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
 function weaponDamage(name = '') {
   const m = MATERIALS.findIndex((x) => name.startsWith(x))
@@ -117,9 +118,9 @@ function armorPoints(name = '') {
   const of = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], copper: [2, 4, 3, 1], chainmail: [2, 5, 4, 1], iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2] }
   return of[name.split('_')[0]]?.[part] ?? 0
 }
-function hurtOf(damage, armor, items) {
+function hurtOf(damage, armor, items, guard) {
   const tough = items.reduce((n, i) => n + (/^diamond/.test(i?.name) ? 2 : /^netherite/.test(i?.name) ? 3 : 0), 0)
-  return damage * (1 - Math.min(20, Math.max(armor / 5, armor - 4 * damage / (tough + 8))) / 25)
+  return damage * (1 - Math.min(20, Math.max(armor / 5, armor - 4 * damage / (tough + 8))) / 25) * (1 - Math.min(20, guard) / 25)
 }
 
 const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
@@ -352,8 +353,11 @@ export class CombatReflex {
     const mine = slots.slice(5, 9)
     const his = (t.equipment ?? []).slice(2, 6)
     const ours = this.chooseWeapon({ target: t, kind: 'player' })
-    const need = this.healthOf(t) / hurtOf(weaponDamage(ours?.name), armor(his), his)
-    const needs = this.bot.health / hurtOf(weaponDamage(t.equipment?.[0]?.name), armor(mine), mine)
+    const level = (i, name) => enchantLevel(this.bot, i, name)
+    const hit = (i) => { const s = level(i, 'sharpness'); return weaponDamage(i?.name) + (s ? 0.5 * s + 0.5 : 0) }
+    const guard = (items) => items.reduce((n, i) => n + level(i, 'protection'), 0)
+    const need = this.healthOf(t) / hurtOf(hit(ours), armor(his), his, guard(his))
+    const needs = this.bot.health / hurtOf(hit(t.equipment?.[0]), armor(mine), mine, guard(mine))
     return need > needs * 2
   }
 
@@ -1267,10 +1271,11 @@ export class CombatReflex {
     }
 
     // Someone who attacks us and is far stronger: we win nothing by hitting back,
-    // every swing opens the shield. Keep behind it, or run when it is gone.
+    // every swing opens the shield. Keep behind it, or run when it is gone or
+    // when his axe would knock it away.
     // Unless he stands there and does nothing: then every hit is free.
     if (kind === 'player' && !this.explicit && this.outmatched(t) && (bot.health <= 8 || now - Math.max(this.lastSwing.get(t.id) ?? -100, this.hitsBy.get(t.id)?.hit ?? -100) < 30)) {
-      if (!this.hasShield()) { this.flee(t, 10); return }
+      if (!this.hasShield() || /_axe$/.test(t.equipment?.[0]?.name ?? '')) { this.flee(t, 10); return }
       if (hd < 6) this.hitsBy.get(t.id).at = now // he only waits for the shield to drop
       this.raiseShield()
       this.drive({ back: true })

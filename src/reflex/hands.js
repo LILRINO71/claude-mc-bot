@@ -10,7 +10,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 export function safeHands(bot, log) {
   const equip = bot.equip
   const right = (type) => bot.heldItem?.type === type
-  bot.equip = async (item, destination) => {
+  // One at a time: a sword on its way to the hand while a meal is put there ends
+  // the meal, and the next try the same way. One that hangs holds up the others
+  // for a second only.
+  let last = Promise.resolve()
+  bot.equip = (item, destination) => {
+    const turn = Promise.race([last, sleep(1000)]).then(() => move(item, destination))
+    last = turn.catch(() => {})
+    return turn
+  }
+  async function move(item, destination) {
     if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch {} }
     const type = typeof item === 'number' ? item : item?.type
     if (destination && destination !== 'hand') return equip(item, destination)

@@ -337,7 +337,8 @@ export async function waitCombat(S, maxMs = 60000) {
     if (await wallUp(S)) break
     if (outmatched(bot) && !bot.reflex?.wall?.on) { await flee(S); break }
     const d = c.target.position.distanceTo(S.bot.entity.position)
-    if (d > 10 && !c.explicit) {
+    const him = c.target.type === 'player' // we run from one who is too strong: far is good then
+    if (d > (him ? 24 : 10) && !c.explicit) {
       farSince ??= Date.now()
       if (Date.now() - farSince > 2000) { dropTarget(c); break }
     } else farSince = null
@@ -352,7 +353,7 @@ export async function waitCombat(S, maxMs = 60000) {
       hpThen = bot.health
     } else if (!c.explicit && RANGED.test(foe.name) && bot.health < hpThen && Date.now() - gainAt > 1200 && await takeCover(S, foe)) {
       break
-    } else if (!c.explicit && Date.now() - gainAt > 5000) {
+    } else if (!c.explicit && !him && Date.now() - gainAt > 5000) {
       S.log('survival', `cannot get at the ${foe.name}: going on`)
       c.ignored?.set(foe.id, Date.now() + 30000)
       break
@@ -402,8 +403,8 @@ async function wallUp(S) {
   const group = wall.group()
   if (!group && (bot.health > 11 || !canHeal(bot))) return false
   const foe = group ?? hostiles(bot, 7).find((e) => e.name !== 'creeper')
-  // A player digs through our wall in a second. Only to eat, when it is that or dying.
-  if (foe?.type === 'player' && bot.health > 7) return false
+  // A player digs through our wall in a second, and hits us while we build it.
+  if (foe?.type === 'player') return false
   if (!foe || wall.survival.stones().reduce((n, i) => n + i.count, 0) <= wall.open().length) return false
   wall.on = true
   try {
@@ -777,12 +778,16 @@ async function cutBamboo(S, wedged) {
   }
 }
 
+// Nothing there to dig: air, water, grass. Cane and pressure plates let us through
+// as well, but those we do want to dig.
+const nothing = (b) => !b || b.boundingBox === 'empty' && !/_log$|^sugar_cane$|_pressure_plate$/.test(b.name)
+
 // Walk next to a block and dig it. Returns true if it was broken.
 export async function digAt(S, pos, { reach = false } = {}) {
   const bot = S.bot
   check(S)
   let block = bot.blockAt(pos)
-  if (!block || block.name === 'air' || block.name === 'cave_air' || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return false
+  if (nothing(block)) return false
   if (liquidNear(bot, pos)) throw new Error(`lava next to ${block.name} at ${pos}`)
   const t0 = Date.now()
   if (eyeDist(bot, pos) > (reach ? 4.4 : 1.9) || !reach && !new GoalAdjacent(pos).isEnd(bot.entity.position.offset(0, 0.2, 0).floored())) {
@@ -793,7 +798,7 @@ export async function digAt(S, pos, { reach = false } = {}) {
   for (let k = 0; ; k++) {
     await waitCombat(S)
     block = bot.blockAt(pos)
-    if (!block || block.boundingBox === 'empty' && !block.name.endsWith('_log')) return true
+    if (nothing(block)) return true
     if (eyeDist(bot, pos) > 5) {
       if (k > 5) throw new Error(`${block.name} out of reach`)
       // a fight moved us away

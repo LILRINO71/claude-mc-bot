@@ -11,6 +11,7 @@ import { roam, travelToAny } from './surface.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { getObsidian, findWater } from './nether.js'
 import { diamondSet, gatherOres, findPool, KEEPS } from './netherite.js'
+import { enchantsOf } from '../enchants.js'
 
 const LEATHER = ['cow', 'mooshroom', 'horse', 'donkey', 'mule', 'llama']
 // The pickaxe comes last: with Silk Touch it would mine no experience any more.
@@ -24,13 +25,6 @@ const at = (bot, p) => bot.blockAt(p)?.name
 const key = (p) => `${p.x},${p.y},${p.z}`
 
 // [{ name, level }] of an item, read from its components.
-export function enchantsOf(bot, item) {
-  let data
-  try { data = item?.enchants } catch { return [] }
-  const list = Array.isArray(data) ? data : data?.enchantments ?? data?.levels ?? []
-  if (!Array.isArray(list)) return Object.entries(list).map(([n, level]) => ({ name: n.replace('minecraft:', ''), level }))
-  return list.map((e) => ({ name: e.name ?? bot.registry.enchantments?.[e.id]?.name ?? String(e.id), level: e.level ?? e.lvl }))
-}
 const pieceOf = (bot, kind) => [...bot.inventory.slots.slice(5, 9), ...bot.inventory.items()].find((i) => i?.name === `diamond_${kind}` || i?.name === `netherite_${kind}`)
 export const plain = (bot) => ORDER.filter((k) => { const i = pieceOf(bot, k); return i && !enchantsOf(bot, i).length })
 

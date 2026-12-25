@@ -223,6 +223,9 @@ export class SurvivalReflex {
   // Is there an enemy that can be on us before a meal is over?
   enemyClose() {
     const { bot, combat } = this
+    // A player who is after us comes round the corner in a second or two.
+    const t = combat.target
+    if (t?.type === 'player' && t.isValid && t.position.distanceTo(bot.entity.position) < 16) return true
     return Object.values(bot.entities).some((e) => e !== bot.entity && e.isValid && (e === combat.target || isHostile(e) && !(combat.ignored.get(e.id) > Date.now())) &&
       e.position.distanceTo(bot.entity.position) < (shoots(e) ? 16 : 6) && combat.canSee(e))
   }
