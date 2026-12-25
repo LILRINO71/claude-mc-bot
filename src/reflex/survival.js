@@ -907,6 +907,9 @@ export class SurvivalReflex {
     const me = bot.entity
     if (!this.onFire() || me.isInWater) return null
     if (this.hasFireResistance()) return null
+    // The bucket would knock a meal out of our hand. And in a fight with a player
+    // the flames cost less than turning our back on him: water comes after.
+    if (this.eating || this.combat.eatingGapple || this.combat.target?.type === 'player') return null
     if (!this.fireSince) { this.fireSince = this.tickN; this.stats.fireOut++ }
     // A water bucket at our feet puts it out at once.
     if (!this.water && this.waterBucket() && me.onGround) {
@@ -927,7 +930,7 @@ export class SurvivalReflex {
 
   hasFireResistance() {
     const eff = this.bot.entity.effects ?? {}
-    const id = this.bot.registry.effectsByName?.fire_resistance?.id
+    const id = this.bot.registry.effectsByName?.FireResistance?.id // the data has these names in camel case
     return id !== undefined && !!eff[id]
   }
 

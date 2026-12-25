@@ -357,25 +357,40 @@ export function canFight(bot, e, holding = false) {
   const me = bot.entity.position
   const d = e.position.distanceTo(me)
   if (d <= 3.6) return true
-  if (d < 30 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e)) return true
+  if (d < 30 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e) && (e.type !== 'player' || bot.reflex.combat.bow.mayShoot())) return true
   if (d > (holding ? 14 : 10)) return false
   if (!bot.entity.onGround && !bot.entity.isInWater) return holding
   return !!walkLine(bot, me, groundBelow(bot, e.position))
 }
 
 // Chase one target and fight it wherever the ground allows, until it is dead.
-export async function hunt(bot, task, ref, stats, log) {
+export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
   const combat = bot.reflex.combat
   let dead = false
   let last = ref.get()
   const onDead = (e) => { if (e === last || e === ref.get()) dead = true }
   bot.on('entityDead', onDead)
+  // While we run after a player: eat first when low, pearl over a wide gap, and
+  // shoot when four seconds of running have not brought us any nearer.
+  let best = Infinity
+  let bestAt = Date.now()
+  const chasing = (e) => {
+    if (e.type !== 'player') return
+    const d = e.position.distanceTo(bot.entity.position)
+    if (d < best - 3) { best = d; bestAt = Date.now() }
+    if (d > 8 && combat.maybeGapple(null, d)) return
+    const pearled = d > 10 && d < 40 && bot.health > 10 && combat.pearls.to(e)
+    const stuck = d > 6 && Date.now() - bestAt > 4000
+    if (stuck && !pearled) combat.bow.allow()
+    if (stuck || pearled) { best = d; bestAt = Date.now() }
+  }
+  combat.hunting = true
   // A mob that cut in goes first, except when an enemy player is close enough to
   // hit us: the reflex does not turn to a player before he has hit us twice.
   const turn = (e) => !combat.target || (e.type === 'player' && e.position.distanceTo(bot.entity.position) < 6)
   try {
     while (!task.aborted && !dead) {
-      await pursue(bot, task, ref, { range: 2, until: (e) => dead || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) }, stats, log)
+      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (e) chasing(e); return dead || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
       const e = ref.get()
       if (task.aborted || dead || !e) continue
       last = e
@@ -390,6 +405,48 @@ export async function hunt(bot, task, ref, stats, log) {
     }
     return dead ? 'target dead' : 'stopped'
   } finally {
+    combat.hunting = false
     bot.removeListener('entityDead', onDead)
+  }
+}
+
+// Go after a player who attacked us, in or out of the water and out of sight for
+// a while, until one of us is dead or he has left us alone for 45 seconds. Not
+// after one we have no chance against.
+export async function fightBack(bot, task, name, log, maxMs = 180000) {
+  const combat = bot.reflex.combat
+  const ref = playerRef(bot, name)
+  let { id } = ref.get()
+  const grudge = combat.hitsBy.get(id)
+  const end = Date.now() + maxMs
+  let seenAt = Date.now()
+  let settled = false // one of us died: he is no enemy when he comes back
+  const onDead = (e) => { if (e.id === id || e === bot.entity) settled = true }
+  const onDeath = () => { settled = true }
+  bot.on('entityDead', onDead)
+  bot.on('death', onDeath)
+  const over = () => {
+    const e = ref.get()
+    if (settled || Date.now() > end) return true
+    if (!e) return Date.now() - seenAt > 20000
+    seenAt = Date.now()
+    // Out of view the reflex forgets him.
+    if (e.id !== id || !combat.hitsBy.has(e.id)) { id = e.id; combat.hitsBy.set(id, grudge) }
+    return !combat.attackedBy(e) || combat.outmatched(e, 20)
+  }
+  combat.fightBack = true
+  try {
+    return await hunt(bot, { get aborted() { return task.aborted || over() } }, ref, bot.mobility.stats, log, { searchMs: 20000 })
+  } catch (err) {
+    log('combat', `${name} got away: ${err.message}`)
+    return 'got away'
+  } finally {
+    bot.removeListener('entityDead', onDead)
+    bot.removeListener('death', onDeath)
+    combat.fightBack = false
+    if (!task.aborted) {
+      bot.pathfinder.setGoal(null)
+      if (combat.explicit) combat.dropTarget()
+    }
   }
 }

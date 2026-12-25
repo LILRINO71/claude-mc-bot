@@ -6,7 +6,7 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { makeRng } from '../reflex/combat.js'
-import { canFight, hunt, playerRef } from '../lib/mobility/track.js'
+import { canFight, fightBack, hunt, playerRef } from '../lib/mobility/track.js'
 import { makeMovements } from '../lib/mobility/movements.js'
 
 const { goals } = pathfinderPkg
@@ -53,6 +53,18 @@ export function install(bot, log) {
   const ORDER = 'Chases over any ground, and searches for a player that gets out of sight. args: {target} = player name, mob type, or "nearest_hostile"'
   actions.register('fight', `Hunt down one player or mob and fight it to the end. ${ORDER}`, order)
   actions.register('duel', `The same as fight. ${ORDER}`, order)
+
+  // Attacked with nothing else to do: go after him. During a survival task
+  // waitCombat() does that. An order to stop fighting must not come back as this.
+  setInterval(() => {
+    const t = combat.target
+    if (actions.task || t?.type !== 'player' || combat.explicit || combat.group || !combat.attackedBy(t) || combat.outmatched(t, 20)) return
+    const grudge = combat.hitsBy.get(t.id)
+    actions.startTask(`fight back ${t.username}`, (task) => {
+      combat.hitsBy.set(t.id, grudge) // startTask cleared it
+      return fightBack(bot, task, t.username, log)
+    })
+  }, 250)
 
   actions.register('fight_group', 'Clear all hostile mobs within a radius, creepers first, then whatever can hit us, then the weakest. args: {radius?=16}', ({ radius = 16 } = {}) => {
     // startTask stops the old task (and combat) first, so arm the group inside it.

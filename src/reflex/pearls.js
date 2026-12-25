@@ -1,0 +1,107 @@
+// Ender pearls in a fight with a player: away from him when we are low, and up
+// to him when he keeps out of reach.
+
+import { Vec3 } from 'vec3'
+import { enchantLevel } from '../lib/enchants.js'
+import { solvePitch, PEARL } from '../lib/mobility/pearl.js'
+
+const COOLDOWN = 20 // ticks, by the server
+const BAD_GROUND = /lava|fire|magma|cactus|campfire|berry|dripstone|powder_snow|cobweb/
+
+export class Pearls {
+  constructor(combat) {
+    this.c = combat
+    this.bot = combat.bot
+    this.nextAt = 0
+    this.thrown = 0
+  }
+
+  // What the landing costs: 5 health, less with Feather Falling and Protection.
+  cost() {
+    const worn = this.bot.inventory.slots.slice(5, 9)
+    const level = (i, name) => enchantLevel(this.bot, i, name)
+    const guard = 3 * level(worn[3], 'feather_falling') + worn.reduce((n, i) => n + level(i, 'protection'), 0)
+    return 5 * (1 - Math.min(20, guard) / 25)
+  }
+
+  ready() {
+    const { bot } = this
+    return !bot.handBusy && this.c.cd.tick >= this.nextAt && bot.health > this.cost() + 1 && bot.inventory.items().some((i) => i.name === 'ender_pearl') &&
+      !this.c.wet(this.eye())
+  }
+
+  eye() { return this.bot.entity.position.offset(0, 1.62, 0) }
+
+  // The top of the ground in this column near our level, or null.
+  ground(x, z) {
+    const y0 = Math.floor(this.bot.entity.position.y)
+    for (let y = y0 + 6; y >= y0 - 10; y--) {
+      const at = (dy) => this.bot.blockAt(new Vec3(x, y + dy, z).floored())
+      const floor = at(-1)
+      if (floor?.boundingBox !== 'block') continue
+      if (BAD_GROUND.test(floor.name)) return null
+      return [0, 1].every((dy) => at(dy)?.boundingBox === 'empty' && !BAD_GROUND.test(at(dy).name) && !this.c.wet(new Vec3(x, y + dy, z))) ? new Vec3(x, y, z) : null
+    }
+    return null
+  }
+
+  // Nothing in the way of the throw, looked at from our eyes to above the spot.
+  open(spot) {
+    const eye = this.eye()
+    const to = spot.offset(0, 2, 0).minus(eye)
+    const len = to.norm()
+    return !this.bot.world.raycast(eye, to.normalize(), len)
+  }
+
+  // Away from `t`, as far as we find ground for it.
+  away(t) {
+    if (!this.ready()) return false
+    const me = this.bot.entity.position
+    const back = Math.atan2(me.x - t.position.x, me.z - t.position.z)
+    for (const d of [26, 20, 14]) {
+      for (const off of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
+        const spot = this.ground(me.x + Math.sin(back + off) * d, me.z + Math.cos(back + off) * d)
+        if (spot && this.open(spot)) return this.throwAt(spot, 'getting away')
+      }
+    }
+    this.nextAt = this.c.cd.tick + 10 // no such place from here: do not search every tick
+    return false
+  }
+
+  // To where `t` will be when the pearl lands.
+  to(t) {
+    if (!this.ready() || !this.c.canSee(t)) return false
+    const me = this.bot.entity.position
+    const v = this.bot.reflex?.mace?.tracker.velocity(t) ?? { x: 0, z: 0 }
+    const ticks = Math.hypot(t.position.x - me.x, t.position.z - me.z) / 1.3
+    const x = t.position.x + v.x * ticks
+    const z = t.position.z + v.z * ticks
+    const spot = this.ground(x, z) ?? this.ground(t.position.x, t.position.z)
+    if (!spot || !this.open(spot)) { this.nextAt = this.c.cd.tick + 10; return false }
+    return this.throwAt(spot, 'closing in')
+  }
+
+  throwAt(spot, why) {
+    const { bot } = this
+    const eye = this.eye()
+    const dist = Math.hypot(spot.x - eye.x, spot.z - eye.z)
+    const aim = solvePitch(dist, spot.y - (eye.y - PEARL.spawnBelowEye))
+    if (!aim) { this.nextAt = this.c.cd.tick + 10; return false }
+    this.nextAt = this.c.cd.tick + COOLDOWN + aim.ticks
+    this.c.lowerShield()
+    bot.handBusy = true
+    ;(async () => {
+      try {
+        await bot.equip(bot.inventory.items().find((i) => i.name === 'ender_pearl'), 'hand')
+        bot.look(Math.atan2(-(spot.x - eye.x), -(spot.z - eye.z)), aim.pitch, true)
+        bot.activateItem() // carries the rotation itself
+        this.thrown++
+        this.c.log('combat', `pearl, ${why}: ${dist.toFixed(0)} blocks, at hp ${bot.health.toFixed(1)}`)
+      } catch (err) { this.c.log('combat', `pearl failed: ${err.message}`) } finally {
+        bot.handBusy = false
+        this.c.ensureWeapon()
+      }
+    })()
+    return true
+  }
+}

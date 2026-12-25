@@ -16,6 +16,7 @@
 //  - no sprint and 1/5 movement while the shield is raised, no swing with it raised
 
 import { Bow } from './bow.js'
+import { Pearls } from './pearls.js'
 import { Vec3 } from 'vec3'
 import { smashSlotForHit } from './mace.js'
 import { enchantLevel } from '../lib/enchants.js'
@@ -172,6 +173,11 @@ export class CombatReflex {
     this.sent = { y: null, prevY: null, onGround: true, falling: false }
     this.swapping = false
     this.bow = new Bow(this)
+    this.pearls = new Pearls(this)
+    this.hunting = false // hunt() runs: it brings us to the target when we lose touch
+    this.fightBack = false // that hunt is our own idea, not an order
+    this.awaySince = null // tick we began to get clear of a player to eat
+    this.awayAfter = 0
     this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0, stuns: 0, blastHits: 0, blastDamage: 0 }
     this.targetY = new Map() // entity id -> [y last tick, ticks it has not moved vertically]
     this.owned = false // true while we drive the movement controls
@@ -347,7 +353,7 @@ export class CombatReflex {
   }
 
   // Would this player kill us with less than half the hits that we need for him?
-  outmatched(t) {
+  outmatched(t, health = this.bot.health) {
     const armor = (items) => items.reduce((n, i) => n + armorPoints(i?.name), 0)
     const { slots } = this.bot.inventory
     const mine = slots.slice(5, 9)
@@ -357,7 +363,7 @@ export class CombatReflex {
     const hit = (i) => { const s = level(i, 'sharpness'); return weaponDamage(i?.name) + (s ? 0.5 * s + 0.5 : 0) }
     const guard = (items) => items.reduce((n, i) => n + level(i, 'protection'), 0)
     const need = this.healthOf(t) / hurtOf(hit(ours), armor(his), his, guard(his))
-    const needs = this.bot.health / hurtOf(hit(t.equipment?.[0]), armor(mine), mine, guard(mine))
+    const needs = health / hurtOf(hit(t.equipment?.[0]), armor(mine), mine, guard(mine))
     return need > needs * 2
   }
 
@@ -729,6 +735,25 @@ export class CombatReflex {
     this.retreatSince ??= now
     if (now - this.retreatSince > 120) return false
     this.flee(near, 10)
+    return true
+  }
+
+  // The same from a player, who hits us right through an apple when we stand
+  // there. With a pearl if there is one, else on foot; he is as fast as we are,
+  // so not for ever. An apple that still works needs the time as well.
+  breakAway(t, hd) {
+    const { bot } = this
+    const now = this.cd.tick
+    const his = this.healthOf(t)
+    const finish = his <= 4 && his < bot.health && hd < 4
+    const low = bot.health <= (this.awaySince === null ? 8 : 10)
+    if (!low || finish || !this.cfg.gapple || now < this.awayAfter || !bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))) { this.awaySince = null; return false }
+    if (this.eatingGapple) return false
+    this.awaySince ??= now
+    if (hd >= (now < this.gappleAfter ? 14 : 8)) return false
+    if (now - this.awaySince > 100) { this.awaySince = null; this.awayAfter = now + 60; return false }
+    if (hd < 7 && this.pearls.away(t)) return true
+    this.flee(t, 10)
     return true
   }
 
@@ -1219,7 +1244,7 @@ export class CombatReflex {
     if (hd > 32 || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
     if (this.bow.heal()) return
-    if (this.retreat()) return
+    if (t.type === 'player' ? this.breakAway(t, hd) : this.retreat()) return
     if (!this.bow.drawn && this.maybeGapple(t, hd)) return
     if (this.eatingGapple) {
       bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.7, 0), true)
@@ -1274,7 +1299,7 @@ export class CombatReflex {
     // every swing opens the shield. Keep behind it, or run when it is gone or
     // when his axe would knock it away.
     // Unless he stands there and does nothing: then every hit is free.
-    if (kind === 'player' && !this.explicit && this.outmatched(t) && (bot.health <= 8 || now - Math.max(this.lastSwing.get(t.id) ?? -100, this.hitsBy.get(t.id)?.hit ?? -100) < 30)) {
+    if (kind === 'player' && (!this.explicit || this.fightBack) && this.outmatched(t, this.fightBack ? 20 : undefined) && (bot.health <= 8 || now - Math.max(this.lastSwing.get(t.id) ?? -100, this.hitsBy.get(t.id)?.hit ?? -100) < 30)) {
       if (!this.hasShield() || /_axe$/.test(t.equipment?.[0]?.name ?? '')) { this.flee(t, 10); return }
       if (hd < 6) this.hitsBy.get(t.id).at = now // he only waits for the shield to drop
       this.raiseShield()

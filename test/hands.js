@@ -92,6 +92,69 @@ const tests = {
     for (const n of ['sugar_cane', 'stone_pressure_plate']) assert.deepEqual(await run(n), [true, true], n)
     for (const n of ['short_grass', 'water']) assert.deepEqual(await run(n), [false, false], n)
   },
+  async 'fire: no bucket while we eat, fight a player or cannot burn'() {
+    const run = async (setup) => {
+      const bot = fakeBot({ items: [item('water_bucket')] })
+      bot.blockAt = (p) => ({ name: p.y < 64 ? 'stone' : 'air', boundingBox: p.y < 64 ? 'block' : 'empty', position: p })
+      bot.findBlocks = () => []
+      bot.entity.metadata = [1] // burning
+      const c = new CombatReflex(bot, cooldown, () => {})
+      const s = new SurvivalReflex(bot, c, () => {})
+      setup(bot, c)
+      s.fire()
+      await sleep(60)
+      return bot.heldItem?.name ?? null
+    }
+    assert.equal(await run(() => {}), 'water_bucket')
+    assert.equal(await run((bot, c) => { c.eatingGapple = true }), null, 'eating')
+    assert.equal(await run((bot, c) => { c.target = foe([]) }), null, 'fighting')
+    assert.equal(await run((bot) => { bot.entity.effects = { [reg.effectsByName.FireResistance.id]: {} } }), null, 'fire resistance')
+  },
+  async 'low on health next to a player: run, eat when clear of him'() {
+    const run = (health, d) => {
+      const bot = fakeBot({ health, items: [item('netherite_sword'), item('golden_apple')] })
+      bot.lookAt = bot.look = () => {}
+      const c = new CombatReflex(bot, cooldown, () => {})
+      let did = 'fight'
+      c.flee = () => { did = 'run' }
+      c.maybeGapple = () => { if (bot.health <= 10 && d >= 3.5) did = 'eat'; return did === 'eat' }
+      c.target = foe([item('netherite_sword')], d)
+      c.explicit = true
+      c.step()
+      return did
+    }
+    assert.equal(run(20, 3), 'fight')
+    assert.equal(run(6, 3), 'run')
+    assert.equal(run(6, 9), 'eat')
+  },
+  async 'the bow works in water as long as our head is out of it'() {
+    const run = (deep) => {
+      const bot = fakeBot({ items: [item('bow'), item('arrow')] })
+      bot.entity.isInWater = true
+      bot.blockAt = (p) => ({ name: p.y < (deep ? 67 : 65) ? 'water' : 'air', boundingBox: 'empty', getProperties: () => ({}) })
+      const c = new CombatReflex(bot, cooldown, () => {})
+      return c.bow.wanted(foe([], 15), 15)
+    }
+    assert.equal(run(false), true)
+    assert.equal(run(true), false)
+  },
+  async 'a pearl goes away from him when we are low, up to him when he is far, never when it kills us'() {
+    const run = async (how, health, d) => {
+      const bot = fakeBot({ health, items: [item('ender_pearl'), item('netherite_sword')] })
+      bot.blockAt = (p) => ({ name: p.y < 64 ? 'stone' : 'air', boundingBox: p.y < 64 ? 'block' : 'empty', position: p, getProperties: () => ({}) })
+      let yaw = null
+      bot.look = (y) => { yaw = y }
+      let used = 0
+      bot.activateItem = () => { if (bot.heldItem?.name === 'ender_pearl') used++ }
+      const c = new CombatReflex(bot, cooldown, () => {})
+      c.pearls[how](foe([], d))
+      await sleep(120)
+      return used ? Math.round(-Math.sin(yaw)) : null // +1: toward him, he stands at +x
+    }
+    assert.equal(await run('away', 8, 3), -1)
+    assert.equal(await run('to', 20, 20), 1)
+    assert.equal(await run('away', 5, 3), null)
+  },
 }
 
 let failed = 0

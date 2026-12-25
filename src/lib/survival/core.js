@@ -10,6 +10,7 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+import { fightBack } from '../mobility/track.js'
 import { wholeBlocks } from './path.js'
 import { isHostile } from '../../reflex/combat.js'
 import { armourPoints } from '../../reflex/wall.js'
@@ -325,6 +326,14 @@ export async function waitCombat(S, maxMs = 60000) {
   if (passBy(S)) { dropTarget(c); return }
   const end = Date.now() + maxMs
   S.bot.pathfinder.setGoal(null)
+  // A player who attacks us does not go away when we wait: go after him.
+  if (c.target.type === 'player' && !c.explicit && !c.outmatched(c.target, 20)) {
+    const stopped = () => { try { check(S); return false } catch { return true } }
+    await fightBack(bot, { get aborted() { return stopped() } }, c.target.username, S.log)
+    check(S)
+    await S.recover?.()
+    return
+  }
   let farSince = null
   let foe = null // whom we fight, and when that last got us anywhere
   let near = 0
@@ -522,7 +531,7 @@ export async function waitHazard(S, maxMs = 20000) {
 
 const combatNear = (bot) => {
   const t = bot.reflex?.combat?.target
-  return !!t && t.position.distanceTo(bot.entity.position) <= 10
+  return !!t && t.position.distanceTo(bot.entity.position) <= (t.type === 'player' ? 24 : 10)
 }
 
 // What the pathfinder did during one goto, for the DEBUG_PATH log.

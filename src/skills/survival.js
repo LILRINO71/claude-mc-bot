@@ -665,7 +665,9 @@ export async function install(bot, log) {
       try { await stockUp() } finally { S.foraging = false; S.foraged = Date.now() }
       return
     }
-    if (!hostiles(bot, 32).length) return // no need to hide
+    const foes = hostiles(bot, 32)
+    if (!foes.length) return // no need to hide
+    if (foes.some((e) => e.type === 'player')) return // he digs us out
     if (S.recoverFailed && Date.now() - S.recoverFailed < 30000) return
     const up = exposed(bot)
     if (!up && cobbleCount(bot) < 9) return

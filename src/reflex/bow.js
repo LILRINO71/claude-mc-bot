@@ -41,7 +41,13 @@ export class Bow {
     this.shots = 0
     this.tracks = new Map() // entity id -> last positions, one a tick
     this.nextAt = 0
+    this.allowUntil = 0 // hunting a player: until this tick we may stand off and shoot
   }
+
+  // Running after him did not get us nearer: a few shots, then run again.
+  allow() { this.allowUntil = this.c.cd.tick + 90 }
+
+  mayShoot() { return !this.c.hunting || !!this.drawn || this.c.cd.tick < this.allowUntil }
 
   item(pred) { return this.bot.inventory.items().find((i) => pred(i.name)) }
 
@@ -83,11 +89,15 @@ export class Bow {
   // the sword has not reached it for two seconds: it stands where we cannot go.
   wanted(t, hd) {
     if (!this.c.cfg.bow || this.c.shieldUp && !this.drawn) return false
+    const player = t.type === 'player'
+    if (player && !this.mayShoot()) return false
+    // Swimming with the head out is fine for a shot. Mobs are left alone then.
+    const wet = player ? this.c.wet(this.bot.entity.position.offset(0, 1.52, 0)) : this.bot.entity.isInWater
     const dy = Math.abs(t.position.y - this.bot.entity.position.y)
     if (this.c.cd.tick - this.c.lastAttackTick < 5 || this.last !== t.id) this.reachedAt = this.c.cd.tick
     this.last = t.id
     const stuck = this.c.cd.tick - this.reachedAt > 40 && hd + dy > 4
-    return (hd > (this.drawn ? 5.5 : 9) || dy > 3.5 || stuck) && hd < 48 && this.armed(t) && !this.bot.entity.isInWater && this.c.canSee(t)
+    return (hd > (this.drawn ? 5.5 : 9) || dy > 3.5 || stuck) && hd < 48 && this.armed(t) && !wet && this.c.canSee(t)
   }
 
   // Returns true while it owns this tick.
