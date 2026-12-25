@@ -357,7 +357,7 @@ export function canFight(bot, e, holding = false) {
   const me = bot.entity.position
   const d = e.position.distanceTo(me)
   if (d <= 3.6) return true
-  if (d < 30 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e) && (e.type !== 'player' || bot.reflex.combat.bow.mayShoot())) return true
+  if (d < 46 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e) && (e.type !== 'player' || bot.reflex.combat.bow.mayShoot())) return true
   if (d > (holding ? 14 : 10)) return false
   if (!bot.entity.onGround && !bot.entity.isInWater) return holding
   return !!walkLine(bot, me, groundBelow(bot, e.position))
@@ -375,12 +375,12 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
   let best = Infinity
   let bestAt = Date.now()
   const chasing = (e) => {
-    if (e.type !== 'player') return
+    if (e.type !== 'player' || combat.target && combat.target !== e) return // a mob that bites goes first
     const d = e.position.distanceTo(bot.entity.position)
     if (d < best - 3) { best = d; bestAt = Date.now() }
     if (d > 8 && combat.maybeGapple(null, d)) return
     if (d > 10 && combat.tricks.canDive(e, d)) { combat.engage(e); return } // through the air, that saves the pearl
-    const pearled = d > 10 && d < 40 && bot.health > 10 && combat.pearls.to(e)
+    const pearled = d > 10 && d < 90 && bot.health > 10 && combat.pearls.to(e)
     const stuck = d > 4 && Date.now() - bestAt > 4000
     if (stuck && !pearled) combat.bow.allow()
     if (stuck || pearled) { best = d; bestAt = Date.now() }
@@ -415,20 +415,25 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
   const turn = (e) => !combat.target || (e.type === 'player' && e.position.distanceTo(bot.entity.position) < 6)
   try {
     while (!task.aborted && !dead) {
-      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (e) chasing(e); return dead || perched(e) || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
+      if (combat.running) { await sleep(100); continue } // from a warden, see step()
+      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (combat.running) return true; if (e) chasing(e); return dead || perched(e) || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
       const e = ref.get()
-      if (task.aborted || dead || !e) continue
+      if (task.aborted || dead || !e || combat.running) continue
       last = e
       if (noShot(e)) { await standOff(e); if (!canFight(bot, e)) { await sleep(100); continue } }
       combat.engage(e)
       let blockedAt = null
       while (!task.aborted && !dead && combat.target === e && e.isValid) {
         if (noShot(e)) { combat.dropTarget(); break }
+        // He keeps his distance and a zombie bites us: that one first, it is quick.
+        const biter = !combat.tricks.busy && e.position.distanceTo(bot.entity.position) > 6 && combat.biter()
+        if (biter) { combat.bow.stop(); combat.dropTarget(); combat.engage(biter, { explicit: false }); break }
         if (combat.tricks.busy || canFight(bot, e, true)) blockedAt = null
         else if (!blockedAt) blockedAt = Date.now()
         else if (Date.now() - blockedAt > (bot.entity.isInWater ? 1500 : 400)) { combat.dropTarget(); break }
         await sleep(50)
       }
+      await sleep(50) // the reflex must get its turn, or two targets swap for ever
     }
     return dead ? 'target dead' : 'stopped'
   } finally {
@@ -440,7 +445,7 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
 // Go after a player who attacked us, in or out of the water and out of sight for
 // a while, until one of us is dead or he has left us alone for 45 seconds. Not
 // after one we have no chance against.
-export async function fightBack(bot, task, name, log, maxMs = 180000) {
+export async function fightBack(bot, task, name, log, maxMs = Infinity) {
   const combat = bot.reflex.combat
   const ref = playerRef(bot, name)
   let { id } = ref.get()
@@ -459,7 +464,7 @@ export async function fightBack(bot, task, name, log, maxMs = 180000) {
     seenAt = Date.now()
     // Out of view the reflex forgets him.
     if (e.id !== id || !combat.hitsBy.has(e.id)) { id = e.id; combat.hitsBy.set(id, grudge) }
-    return !combat.attackedBy(e) || combat.outmatched(e, 20)
+    return !combat.attackedBy(e) || combat.outmatched(e, 20) || combat.guarded(e)
   }
   combat.fightBack = true
   try {

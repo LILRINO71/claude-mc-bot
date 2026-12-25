@@ -38,9 +38,14 @@ export class Tricks {
 
   canDive(t, hd) {
     const { bot } = this
-    return this.can(t) && this.c.cd.tick >= this.nextAt.dive && hd > 6 && hd < 40 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
-      !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(40)
+    // Far off it is the way to get to him, close up only the opening.
+    return this.can(t) && this.c.cd.tick >= this.nextAt.dive - (hd > 18 ? 800 : 0) && hd > 6 && hd < 90 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
+      !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(20 + this.height(t, hd) + Math.max(0, t.position.y - bot.entity.position.y))
   }
+
+  // How far above him the free fall starts. The climb leans over by at most 53
+  // degrees, which carries 38 blocks with 20: from further off we go up higher.
+  height(t, hd) { return Math.min(60, 20 + Math.max(0, hd - 38) * 0.75) }
 
   // Returns true when a move has begun.
   tick(t, hd) {
@@ -51,7 +56,7 @@ export class Tricks {
     const maced = mace?.smashOnce && this.has('mace')
     if (this.canDive(t, hd)) {
       return this.run('dive', 900, async (task) => {
-        const r = await mace.elytraStrike(task, t, 20, 'drop', { land: false })
+        const r = await mace.elytraStrike(task, t, this.height(t, hd), 'drop', { land: false })
         if (!r?.struck) return
         this.stats.diveHits++
         await this.chain(task, t, mace)

@@ -412,7 +412,7 @@ export function install(bot, log) {
     let recovery = null
     let home = bot.entity.position.clone()
     try {
-      await approach(task, t, 24)
+      await approach(task, t, 36 + (altitude - 20) / 0.75) // as far as the climb carries
       home = bot.entity.position.clone()
       for (let n = 1; ; n++) {
         result = null

@@ -56,14 +56,19 @@ export function install(bot, log) {
 
   // Attacked with nothing else to do: go after him. During a survival task
   // waitCombat() does that. An order to stop fighting must not come back as this.
+  let gaveUp = -1
   bot.once('end', () => clearInterval(timer))
   const timer = setInterval(() => {
-    const t = combat.target
-    if (actions.task || t?.type !== 'player' || combat.explicit || combat.group || !combat.attackedBy(t) || combat.outmatched(t, 20)) return
+    if (actions.task || combat.explicit || combat.group || combat.running || !combat.autoDefend || !bot.entity) return
+    const t = combat.enemy()
+    // One that got away has to hit us again, or we would start over at once.
+    if (!t || combat.hitsBy.get(t.id).hit <= gaveUp) return
     const grudge = combat.hitsBy.get(t.id)
-    actions.startTask(`fight back ${t.username}`, (task) => {
+    actions.startTask(`fight back ${t.username}`, async (task) => {
       combat.hitsBy.set(t.id, grudge) // startTask cleared it
-      return fightBack(bot, task, t.username, log)
+      const r = await fightBack(bot, task, t.username, log)
+      if (r === 'got away') gaveUp = combat.cd.tick
+      return r
     })
   }, 250)
 

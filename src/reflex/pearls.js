@@ -32,9 +32,9 @@ export class Pearls {
 
   eye() { return this.bot.entity.position.offset(0, 1.62, 0) }
 
-  // The top of the ground in this column near our level, or null.
-  ground(x, z) {
-    const y0 = Math.floor(this.bot.entity.position.y)
+  // The top of the ground in this column near level `y`, or null.
+  ground(x, z, y = this.bot.entity.position.y) {
+    const y0 = Math.floor(y)
     for (let y = y0 + 6; y >= y0 - 10; y--) {
       const at = (dy) => this.bot.blockAt(new Vec3(x, y + dy, z).floored())
       const floor = at(-1)
@@ -76,9 +76,14 @@ export class Pearls {
     const ticks = Math.hypot(t.position.x - me.x, t.position.z - me.z) / 1.3
     const x = t.position.x + v.x * ticks
     const z = t.position.z + v.z * ticks
-    const spot = this.ground(x, z) ?? this.ground(t.position.x, t.position.z)
-    if (!spot || !this.open(spot)) { this.nextAt = this.c.cd.tick + 10; return false }
-    return this.throwAt(spot, 'closing in')
+    const spots = [this.ground(x, z, t.position.y), this.ground(t.position.x, t.position.z, t.position.y)]
+    // Too far for one throw: dry ground on the way to him.
+    const far = Math.hypot(t.position.x - me.x, t.position.z - me.z)
+    const yaw = Math.atan2(t.position.x - me.x, t.position.z - me.z)
+    for (const d of [32, 26, 20]) if (far > d + 6) for (const off of [0, 0.3, -0.3]) spots.push(this.ground(me.x + Math.sin(yaw + off) * d, me.z + Math.cos(yaw + off) * d))
+    for (const spot of spots) if (spot && this.open(spot) && this.throwAt(spot, 'closing in')) return true
+    this.nextAt = this.c.cd.tick + 10
+    return false
   }
 
   throwAt(spot, why) {

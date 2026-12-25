@@ -158,7 +158,7 @@ export async function install(bot, log) {
 
   R('walls', 'Close ourselves in with blocks when piglin brutes or several monsters come at us, and heal behind them. args: {on: true}',
     ({ on = true }) => { bot.reflex.wall.on = !!on; return `walls ${on ? 'on' : 'off'}` })
-  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"|"everything" (diamond_max, then netherite)}',
+  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"|"everything" (diamond_max, then a base, emeralds and a trading hall, then netherite)}',
     ({ goal = 'iron_gear' }) => task(`progress ${goal}`, async () => {
       S.planning = true
       // A plan that fails is no reason to stand around: from the top, with what we
@@ -180,12 +180,12 @@ export async function install(bot, log) {
       if (goal !== 'everything') return progress(goal)
       const out = inNether(bot) ? {} : await diamondMax(S, h)
       await side('base', () => buildBase(S))
+      await side('emeralds', () => gatherEmeralds(S, 32))
+      await side('hall', () => tradingHall(S, { cells: 4 }))
       out.netherite = await netheriteArmour(S, h)
       S.nether = 'done'
       await side('home', async () => { await buildBase(S); await tendField(S) })
       await side('loot', () => lootPlaces(S, { minutes: 15, chests: 12 }))
-      await side('emeralds', () => gatherEmeralds(S, 32))
-      await side('hall', () => tradingHall(S, { cells: 4 }))
       await side('store', () => store(S))
       return { ...out, home: S.home, sides: S.sides }
   }

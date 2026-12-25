@@ -354,8 +354,39 @@ export class CombatReflex {
     return Object.values(this.bot.entities).find((e) => e.type === 'player' && this.cd.tick - (this.hitsBy.get(e.id)?.at ?? -100) < 60 && hdist(e.position, this.bot.entity.position) < 6)
   }
 
+  // The nearest player who attacked us and whom we can take on, however far off:
+  // a bow reaches much further than we look for a fight. Not one with a warden by him.
+  enemy() {
+    const me = this.bot.entity.position
+    let best = null
+    for (const e of Object.values(this.bot.entities)) {
+      if (e.type !== 'player' || e === this.bot.entity || !this.alive(e) || !this.attackedBy(e) || this.outmatched(e, 20) || this.guarded(e)) continue
+      if (!best || e.position.distanceTo(me) < best.position.distanceTo(me)) best = e
+    }
+    return best
+  }
+
+  guarded(p) { return Object.values(this.bot.entities).some((e) => e.name === 'warden' && this.alive(e) && e.position.distanceTo(p.position) < 24) }
+
+  // A mob that stands on top of us and hits us while we are after a player.
+  biter() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).find((e) => isHostile(e) && e.name !== 'creeper' && !RUN_FROM.has(e.name) && this.alive(e) &&
+      hdist(e.position, me) < this.mobReach(e) + 0.8 && Math.abs(e.position.y - me.y) < 2.5 && this.canSee(e)) ?? null
+  }
+
+  // A warden near us: no fight is worth it, not with a player either. A survival
+  // task has its own way to run, over a path.
+  beast() {
+    if (this.bot.actions?.task && !this.hunting) return null
+    const me = this.bot.entity.position
+    const range = this.running ? 48 : 20
+    return Object.values(this.bot.entities).find((e) => e.name === 'warden' && this.alive(e) && e.position.distanceTo(me) < range) ?? null
+  }
+
   // Would this player kill us with less than half the hits that we need for him?
   outmatched(t, health = this.bot.health) {
+    if (this.tricks.busy) return false // the elytra is on for a moment, where the chestplate was
     const armor = (items) => items.reduce((n, i) => n + armorPoints(i?.name), 0)
     const { slots } = this.bot.inventory
     const mine = slots.slice(5, 9)
@@ -491,6 +522,7 @@ export class CombatReflex {
       const hd = hdist(e.position, me)
       const dy = Math.abs(e.position.y - me.y)
       if (dy > 14) continue
+      if (this.fightBack && e.type !== 'player' && hd > 4) continue // a player is after us: only what bites us now
       if (this.ignored.get(e.id) > Date.now() && e.position.distanceTo(me) > 3.5) continue
       const sniper = shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)
       // On foot we only get at what stands about level with us. For one up on a
@@ -749,11 +781,13 @@ export class CombatReflex {
     const his = this.healthOf(t)
     const finish = his <= 4 && his < bot.health && hd < 4
     const low = bot.health <= (this.awaySince === null ? 8 : 10)
-    if (!low || finish || !this.cfg.gapple || now < this.awayAfter || !bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))) { this.awaySince = null; return false }
+    if (!low || finish || !this.cfg.gapple || now < this.awayAfter) { this.awaySince = null; return false }
     if (this.eatingGapple) return false
     this.awaySince ??= now
-    if (hd >= (now < this.gappleAfter ? 14 : 8)) return false
-    if (now - this.awaySince > 100) { this.awaySince = null; this.awayAfter = now + 60; return false }
+    // With no apple left it takes longer: the health has to come back by itself.
+    const apple = bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))
+    if (hd >= (!apple ? 24 : now < this.gappleAfter ? 14 : 8)) return false
+    if (now - this.awaySince > (apple ? 100 : 300)) { this.awaySince = null; this.awayAfter = now + 60; return false }
     if (hd < 7 && this.pearls.away(t)) return true
     this.flee(t, 10)
     return true
@@ -1039,7 +1073,7 @@ export class CombatReflex {
   flee(c, look = 0) {
     const me = this.bot.entity.position
     const away = Math.atan2(me.x - c.position.x, me.z - c.position.z)
-    const others = Object.values(this.bot.entities).filter((e) => e !== c && e.isValid && isHostile(e) && e.position.distanceTo(me) < 10)
+    const others = Object.values(this.bot.entities).filter((e) => e !== c && e.isValid && e !== this.bot.entity && (isHostile(e) || this.attackedBy(e)) && e.position.distanceTo(me) < 10)
     let dirYaw = away
     let bestScore = -Infinity
     for (let i = 0; i < 16; i++) {
@@ -1201,6 +1235,18 @@ export class CombatReflex {
     this.fleeing = false
     this.boomId = null
 
+    const beast = this.beast()
+    if (beast && (!bot.handBusy || this.eatingGapple || this.bow.drawn)) {
+      if (!this.running) { this.running = true; this.stats.fled++; this.log('combat', 'warden: running') }
+      if (this.bow.drawn) this.bow.stop()
+      else if (this.eatingGapple && bot.usingHeldItem) this.bow.letGo()
+      if (this.target) this.dropTarget()
+      if (!bot.handBusy && beast.position.distanceTo(bot.entity.position) < 18 && this.pearls.away(beast)) return
+      this.flee(beast, 10)
+      return
+    }
+    if (!beast) this.running = false
+
     // In our own tunnel or shaft there is nowhere to run, and no room to knock it
     // back: shut a creeper out before its fuse burns. Six blocks each, then fight.
     if (!this.explicit && !this.group && !bot.handBusy && bot.entity.onGround) {
@@ -1249,7 +1295,7 @@ export class CombatReflex {
     const me = bot.entity
     const hd = hdist(t.position, me.position)
     const dist = hitboxDistance(bot, t)
-    if (hd > 32 || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
+    if (hd > (t.type === 'player' && this.explicit ? 90 : 32) || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
     if (this.bow.heal()) return
     if (t.type === 'player' ? this.breakAway(t, hd) : this.retreat()) return
