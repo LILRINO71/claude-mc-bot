@@ -1,0 +1,138 @@
+// Who may steer the bot, what survives a lost connection, and which gear it
+// throws away. No server needed.
+// Usage: node test/safety.js
+
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import registry from 'prismarine-registry'
+import { startControl } from '../src/control.js'
+import { Actions } from '../src/actions.js'
+import { Vec3 } from 'vec3'
+import { remember } from '../src/lib/survival/remember.js'
+import { dropJunk } from '../src/lib/survival/core.js'
+
+const reg = registry('1.21.11')
+const quiet = () => {}
+const later = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function ask(port, headers, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/act', method: 'POST', headers }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+const tests = {
+  async 'a web page cannot steer the bot'() {
+    let ran = 0
+    const bot = { entity: {}, actions: { run: () => { ran++; return 'ok' } } }
+    const server = startControl({ port: 0, getBot: () => bot, events: [], log: quiet })
+    await new Promise((r) => server.once('listening', r))
+    const { port } = server.address()
+    const body = '{"action":"say","args":{"text":"hi"}}'
+    assert.equal(await ask(port, { 'content-type': 'text/plain' }, body), 415)
+    assert.equal(await ask(port, { 'content-type': 'application/json', host: 'evil.example' }, body), 403)
+    assert.equal(ran, 0)
+    assert.equal(await ask(port, { 'content-type': 'application/json' }, body), 200)
+    assert.equal(ran, 1)
+    server.close()
+  },
+  async 'say talks, it never runs a command'() {
+    const said = []
+    const a = new Actions({ chat: (t) => said.push(t) }, quiet)
+    assert.equal(await a.run('say', { text: 'hello' }), 'sent')
+    await assert.rejects(a.run('say', { text: '/op somebody' }))
+    await assert.rejects(a.run('say', { text: '  /op somebody' }))
+    assert.deepEqual(said, ['hello'])
+  },
+  async 'the order is known until its task ends'() {
+    const a = new Actions({ pathfinder: { setGoal() {} } }, quiet)
+    a.register('dig', '', () => a.startTask('dig', () => later(30)))
+    await a.run('dig', { block: 'stone' })
+    assert.deepEqual(a.order, { name: 'dig', args: { block: 'stone' } })
+    await later(60)
+    assert.equal(a.order, null)
+    await a.run('dig', {})
+    a.stop()
+    assert.equal(a.order, null)
+  },
+  async 'collect counts only what it really dug'() {
+    const run = async (reach) => {
+      const said = []
+      const stone = reg.blocksByName.stone.id
+      const world = new Map([0, 1, 2].map((x) => [x, stone]))
+      const at = (p) => ({ type: world.get(p.x) ?? 0, position: p })
+      const bot = {
+        registry: reg, pathfinder: { setGoal() {} }, blockAt: at,
+        findBlocks: ({ count }) => [...world.keys()].filter((x) => world.get(x) === stone).slice(0, count).map((x) => new Vec3(x, 0, 0)),
+        collectBlock: { collect: async (list) => { for (const b of list) if (reach) world.set(b.position.x, 0) } },
+      }
+      await new Actions(bot, (_, t) => said.push(t)).run('collect', { block: 'stone', count: 2 })
+      await later(20)
+      return said.at(-1)
+    }
+    assert.match(await run(true), /^done: .*dug 2/)
+    assert.match(await run(false), /^failed: .*0 of 2 done/)
+  },
+  async 'of two the same the enchanted one stays, worn when it is armor'() {
+    const item = (name, slot, lvl = 0) => ({ name, slot, type: reg.itemsByName[name].id, count: 1, stackSize: 1, enchants: lvl ? { enchantments: [{ id: 1, level: lvl }], showTooltip: true } : [] })
+    const slots = Array(46).fill(null)
+    const put = (i) => { slots[i.slot] = i; return i }
+    const plainHelmet = put(item('diamond_helmet', 5))
+    const goodHelmet = put(item('diamond_helmet', 20, 4))
+    const plainSword = put(item('diamond_sword', 21))
+    const goodSword = put(item('diamond_sword', 22, 5))
+    const oldSword = put(item('iron_sword', 23, 5)) // enchanted: stays beside a better one
+    const tossed = []
+    const bot = {
+      registry: reg,
+      inventory: { slots, items: () => slots.slice(9, 45).filter(Boolean), emptySlotCount: () => 0 },
+      equip: async (i) => { const from = i.slot; const old = slots[5]; slots[5] = i; i.slot = 5; slots[from] = old; old.slot = from },
+      tossStack: async (i) => { tossed.push(i); slots[i.slot] = null },
+      toss: async () => {},
+    }
+    await dropJunk(bot)
+    assert.equal(slots[5], goodHelmet)
+    assert.deepEqual(new Set(tossed), new Set([plainHelmet, plainSword]))
+    assert.ok(bot.inventory.items().includes(goodSword) && bot.inventory.items().includes(oldSword))
+  },
+  async 'what it knows outlives a restart, but not a new world'() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-memory-'))
+    const start = (age, worldId = 'seed1') => {
+      const bot = Object.assign(new EventEmitter(), { username: 'Bot', worldId, time: { age }, places: { kinds: new Map(), chests: new Map() } })
+      const S = { bot, log: quiet, bad: new Set(), placed: [], graves: [] }
+      remember(S, dir)
+      return S
+    }
+    const a = start(1000)
+    assert.equal(a.home, undefined)
+    a.home = new Vec3(4, 70, -3)
+    a.field = Object.assign(new Vec3(9, 69, 0), { size: 2 })
+    a.hall = { cells: [new Vec3(1, 2, 3)], closed: new Set([1]) }
+    a.bad.add('chest (1, 2, 3)').add('12,5,9')
+    a.bot.places.kinds.set('3,4', ['village'])
+    a.bot.emit('end')
+    const b = start(1500)
+    assert.ok(b.home.equals(new Vec3(4, 70, -3)))
+    assert.equal(b.field.size, 2)
+    assert.ok(b.hall.cells[0].offset(1, 0, 0).equals(new Vec3(2, 2, 3)) && b.hall.closed.has(1))
+    assert.deepEqual([...b.bad], ['chest (1, 2, 3)'])
+    assert.deepEqual(b.bot.places.kinds.get('3,4'), ['village'])
+    b.bot.emit('end')
+    assert.equal(start(20).home, undefined, 'the same seed, made anew')
+    assert.equal(start(1500, 'seed2').home, undefined, 'another world')
+    fs.rmSync(dir, { recursive: true })
+  },
+}
+
+let failed = 0
+for (const [name, fn] of Object.entries(tests)) {
+  try { await fn(); console.log(`ok   ${name}`) } catch (err) { failed++; console.log(`FAIL ${name}: ${err.message.split('\n')[0]}`) }
+}
+console.log(`${Object.keys(tests).length - failed} of ${Object.keys(tests).length} passed`)
+process.exit(failed ? 1 : 0)

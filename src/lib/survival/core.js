@@ -10,6 +10,7 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+import { enchantsOf } from '../enchants.js'
 import { fightBack } from '../mobility/track.js'
 import { wholeBlocks } from './path.js'
 import { isHostile } from '../../reflex/combat.js'
@@ -84,8 +85,15 @@ export async function dropJunk(bot, minFree = 5) {
     try { await bot.tossStack(it) } catch {}
   }
   // a second helmet or sword is dead weight; a second pickaxe is not
+  // Of two the same the better enchanted one stays, on us when it is armor.
+  const magic = (i) => enchantsOf(bot, i).reduce((n, e) => n + e.level, 0)
+  for (const [k, part] of ['head', 'torso', 'legs', 'feet'].entries()) {
+    const worn = bot.inventory.slots[5 + k]
+    const best = worn && bot.inventory.items().filter((i) => i.name === worn.name && magic(i) > magic(worn)).sort((a, b) => magic(b) - magic(a))[0]
+    if (best) try { await bot.equip(best, part) } catch {}
+  }
   const seen = new Set(bot.inventory.slots.slice(5, 9).filter(Boolean).map((i) => i.name)) // worn
-  for (const it of bot.inventory.items()) {
+  for (const it of bot.inventory.items().sort((a, b) => magic(b) - magic(a))) {
     if (it.stackSize !== 1 || /_pickaxe$|bucket|potion|totem|enchanted_book|_bed$/.test(it.name) || bot.wanted?.(it.name)) continue
     if (seen.has(it.name)) { try { await bot.tossStack(it) } catch {} }
     seen.add(it.name)
@@ -96,7 +104,7 @@ export async function dropJunk(bot, minFree = 5) {
   const all = () => [...bot.inventory.items(), ...bot.inventory.slots.slice(5, 9)].filter(Boolean)
   for (const it of bot.inventory.items()) {
     const kind = KIND.exec(it.name)?.[0]
-    if (!kind || it.name.startsWith('golden_') || it.enchants?.length || bot.wanted?.(it.name)) continue
+    if (!kind || it.name.startsWith('golden_') || magic(it) || bot.wanted?.(it.name)) continue
     if (all().some((o) => KIND.exec(o.name)?.[0] === kind && tierOf(o.name) > tierOf(it.name))) try { await bot.tossStack(it) } catch {}
   }
   for (const [name, keep] of Object.entries(JUNK)) {

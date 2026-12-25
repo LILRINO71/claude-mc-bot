@@ -15,6 +15,10 @@ export function startControl({ port, getBot, events, log }) {
       res.end(JSON.stringify(obj))
     }
     try {
+      // Any web page open in the browser can send requests to this port. It cannot
+      // name our host, nor send JSON without asking first.
+      if (!/^(127\.0\.0\.1|localhost)(:|$)/.test(req.headers.host ?? '')) return send(403, { ok: false, error: 'local only' })
+      if (req.method === 'POST' && !/^application\/json/.test(req.headers['content-type'] ?? '')) return send(415, { ok: false, error: 'send application/json' })
       const bot = getBot()
       const ready = !!(bot && bot.entity && bot.actions)
       if (req.method === 'GET' && url.pathname === '/health') return send(200, { ok: true, connected: ready })

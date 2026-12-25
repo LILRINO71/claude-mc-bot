@@ -9,9 +9,10 @@ export class Actions {
     this.bot = bot
     this.log = log
     this.task = null // { name, abort }
+    this.order = null // what started it: { name, args }
     this.registry = {
       state: { desc: 'Full status: health, food, position, inventory, nearby entities, current task.', run: () => this.state() },
-      say: { desc: 'Send a chat message. args: {text}', run: (a) => { this.bot.chat(String(a.text).slice(0, 256)); return 'sent' } },
+      say: { desc: 'Send a chat message. args: {text}', run: (a) => this.say(String(a.text)) },
       defend: { desc: 'Turn auto-defend on/off (attack hostiles within reach). args: {on}', run: (a) => { this.bot.reflex.combat.autoDefend = !!a.on; return `autoDefend=${!!a.on}` } },
       collect: { desc: 'Mine/collect blocks. args: {block, count?}', run: (a) => this.collect(a) },
       equip: { desc: 'Equip an item. args: {item, dest?: hand|off-hand|head|torso|legs|feet}', run: (a) => this.equip(a) },
@@ -30,7 +31,16 @@ export class Actions {
   async run(name, args = {}) {
     const a = this.registry[name]
     if (!a) throw new Error(`unknown action "${name}". Known: ${Object.keys(this.registry).join(', ')}`)
-    return a.run(args)
+    const result = await a.run(args)
+    if (this.task && String(result).startsWith('started')) this.order = { name, args }
+    return result
+  }
+
+  // Talk only: with a slash in front the server would run it as a command.
+  say(text) {
+    if (/^\s*\//.test(text)) throw new Error('say does not run commands')
+    this.bot.chat(text.slice(0, 256))
+    return 'sent'
   }
 
   state() {
@@ -72,13 +82,13 @@ export class Actions {
     promiseFactory(task)
       .then((r) => { if (!task.aborted) this.log('task', `done: ${name}${r ? ` (${r})` : ''}`) })
       .catch((err) => { if (!task.aborted) this.log('task', `failed: ${name}: ${err.message}`) })
-      .finally(() => { if (this.task === task) this.task = null })
+      .finally(() => { if (this.task === task) this.task = this.order = null })
     return `started ${name}`
   }
 
   stop(quiet = false) {
     if (this.task) { this.task.aborted = true; if (!quiet) this.log('task', `stopped: ${this.task.name}`) }
-    this.task = null
+    this.task = this.order = null
     this.bot.pathfinder.setGoal(null)
     this.bot.reflex?.combat.stop()
     try { this.bot.collectBlock?.cancelTask?.() } catch {}
@@ -107,9 +117,11 @@ export class Actions {
         if (!targets.length) throw new Error(`no ${block} within 64 blocks`)
         const blocks = targets.map((p) => this.bot.blockAt(p)).filter(Boolean)
         await this.bot.collectBlock.collect(blocks, { ignoreNoPath: true })
-        got += blocks.length
+        const dug = blocks.filter((b) => this.bot.blockAt(b.position)?.type !== type.id).length
+        if (!dug && !task.aborted) throw new Error(`cannot get at the ${block} here, ${got} of ${count} done`)
+        got += dug
       }
-      return `collected ~${got}`
+      return `dug ${got}`
     })
   }
 

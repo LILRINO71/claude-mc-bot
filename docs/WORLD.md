@@ -11,6 +11,10 @@ done again, also after a death. Each part has its own action too.
   they are worth it, less than 20 minutes old and within 1000 blocks. It walks,
   swims or digs to the place and picks up every piece it can see. Then the plan
   starts over from what is in the bag.
+- **A restart does not lose the base.** `src/lib/survival/remember.js` writes the
+  home, field, trading hall, portals, graves, villages and chests to a file every
+  5 seconds when something changed. The file belongs to one world seed. When the
+  world is younger than the file, the bot ignores it.
 - **A gift changes a plan.** Items that nobody mined, picked up, crafted or took
   from a chest came from `/give` or a hand. Armor goes on at once, and the plan
   is made again from the new bag.

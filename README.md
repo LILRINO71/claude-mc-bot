@@ -37,6 +37,11 @@ npm install
    it may ask Claude in an hour). It thinks only when something happens: a task
    ends, someone chats, the bot dies, or it has nothing to do.
 
+   The bot keeps what it knows of a world (home, trading hall, portals, graves,
+   villages, chests) in the folder `memory`, one file per world. `--memory off`
+   turns that off, `--memory <folder>` puts it somewhere else. A kicked or
+   disconnected bot comes back and goes on with the order it had.
+
 In game, chat to the bot and it answers. `goal: find diamonds` gives it a new
 goal.
 
@@ -57,6 +62,7 @@ claude mcp add minecraft-bot -- node src/mcp.js
 | Fighting | `fight`, `duel`, `fight_group`, `defend`, `set_combat` | [docs/COMBAT.md](docs/COMBAT.md) |
 | Mace and elytra | `mace_attack`, `elytra_strike`, `set_mace` | [docs/MACE.md](docs/MACE.md) |
 | Movement and finding players | `travel`, `goto`, `follow`, `track`, `bridge`, `pillar`, `escape`, `pearl` | [docs/MOBILITY.md](docs/MOBILITY.md) |
+| Loot, villagers and a base | `progress` with `goal: "everything"` | [docs/WORLD.md](docs/WORLD.md) |
 | Building | `build`, `build_plan`, `build_materials`, `walk` | [docs/BUILDING.md](docs/BUILDING.md) |
 | Getting through the night | `sleep`, `shelter`, `go_back` | `src/skills/survival.js` |
 
@@ -85,7 +91,7 @@ Read from the test server, not from the bot's own counters.
 
 ## Known limits
 
-- It attacks players only when told to (`fight`, `duel`).
+- It attacks players when told to (`fight`, `duel`) and when they hit it first.
 - An opponent with an axe is the hardest one, because the axe disables the
   shield for 5 seconds.
 - A mace smash does nothing to a raised shield unless the axe stuns it first.
@@ -95,11 +101,14 @@ Read from the test server, not from the bot's own counters.
   trees, and on the distance to a bastion in the Nether.
 - Starting in or beside open water is slow.
 - It can lose a player who runs over steep hills or near the sea.
-- Not tested: farming, trading, the End, and any server with real network delay.
+- Not tested: the End, and any server with real network delay.
+- The control port listens on this computer only, but every program on it can
+  steer the bot. `say` never runs a server command.
 
 ## Tests
 
-Each needs a local server on port 25570 with RCON on 25575 (see `test/lib.js`).
+`node test/hands.js` and `node test/safety.js` need no server. Each of the others
+needs a local server on port 25570 with RCON on 25575 (see `test/lib.js`).
 They teleport the bot, change the time and build arenas, so never point them at
 a world you care about. Run one test program per server at a time: they share the
 server console. `MC_PORT` and `CONTROL` pick another server and control port.

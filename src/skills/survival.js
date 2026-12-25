@@ -17,6 +17,7 @@ import { fillBucket, findWater, getObsidian, buildPortal, lootBastion, upgrade, 
 import { netheriteArmour, gatherOres, netherWood } from '../lib/survival/netherite.js'
 import { diamondMax, buildLibrary, enchantPiece, gatherLevels, gatherBooks, plain } from '../lib/survival/enchant.js'
 import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
+import { remember } from '../lib/survival/remember.js'
 import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo } from '../lib/survival/villagers.js'
 import { buildBase, goHome, leaveNether, store, tendField } from '../lib/survival/base.js'
 import { armourPoints } from '../reflex/wall.js'
@@ -643,6 +644,7 @@ export async function install(bot, log) {
     if (S.busy) S.restart = 'died'
     else if (!bot.actions.task && grave(S)) setTimeout(() => { if (!bot.actions.task) task('get our things back', () => fetchLoot(S)) }, 1500)
   })
+  remember(S, bot.memoryDir)
   // Something handed to us: wear it, say so, and plan again from what we hold.
   watchGifts(S, async (gifts) => {
     log('gift', Object.entries(gifts).map(([n, c]) => `${c} ${n}`).join(', '))

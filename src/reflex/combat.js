@@ -495,10 +495,10 @@ export class CombatReflex {
       const sniper = shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)
       // On foot we only get at what stands about level with us. For one up on a
       // ledge, in the air or with a trident down the beach it takes a bow, and
-      // a bow is no use in or under water.
+      // for that our head must get out of the water.
       const ok = dy <= 4 && (hd < this.cfg.defendRadius || e.name === 'creeper' && hd < this.cfg.creeperRadius || e.name === 'evoker' && hd < 16 && this.canSee(e) ||
           sniper && (RANGED.has(e.name) || e.equipment?.[0]?.name === 'crossbow') && e.name !== 'ghast' || attacker && hd < 24 && this.canSee(e)) ||
-        sniper && !this.bot.entity.isInWater && !this.wet(e.position.offset(0, 1, 0)) && this.bow.armed(e)
+        sniper && !(this.bot.entity.isInWater && this.wet(me.offset(0, 2.6, 0))) && !this.wet(e.position.offset(0, 1, 0)) && this.bow.armed(e)
       if (!ok) continue
       // Behind our own walls: what we cannot see cannot hit us.
       if (this.bot.reflex?.wall?.on && !this.canSee(e)) continue

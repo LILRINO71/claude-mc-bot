@@ -56,7 +56,8 @@ export function install(bot, log) {
 
   // Attacked with nothing else to do: go after him. During a survival task
   // waitCombat() does that. An order to stop fighting must not come back as this.
-  setInterval(() => {
+  bot.once('end', () => clearInterval(timer))
+  const timer = setInterval(() => {
     const t = combat.target
     if (actions.task || t?.type !== 'player' || combat.explicit || combat.group || !combat.attackedBy(t) || combat.outmatched(t, 20)) return
     const grudge = combat.hitsBy.get(t.id)

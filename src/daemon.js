@@ -33,10 +33,11 @@ const cfg = {
   username: args.name ?? process.env.MC_NAME ?? 'ClaudeBot',
   control: Number(args.control ?? process.env.BOT_CONTROL_PORT ?? 3070),
   version: args.version ?? '1.21.11',
+  memory: args.memory ?? process.env.BOT_MEMORY ?? 'memory', // a folder, or off
 }
 
 const events = []
-let seq = 0
+let seq = Date.now() // higher than any number of an earlier run, or listeners wait for ever
 export function log(kind, text) {
   const e = { seq: ++seq, t: Date.now(), kind, text }
   events.push(e)
@@ -63,6 +64,7 @@ async function loadSkills(bot) {
 
 let bot
 let reconnectDelay = 2000
+let unfinished = null // the order a lost connection cut off
 
 function createBot() {
   bot = mineflayer.createBot({
@@ -75,6 +77,8 @@ function createBot() {
   })
   // Biome names in the server's order; mineflayer only gives their numbers.
   const me = bot
+  bot.memoryDir = cfg.memory === 'off' ? null : cfg.memory
+  bot._client.on('login', (p) => { me.worldId = String(p.worldState?.hashedSeed ?? '').replace(/[^\w-]+/g, '_') })
   bot._client.on('registry_data', (p) => { if (p.id === 'minecraft:worldgen/biome') me.biomeNames = p.entries.map((e) => e.key.replace('minecraft:', '')) })
   bot.loadPlugin(pathfinder)
   bot.loadPlugin(collectBlockPkg.plugin)
@@ -108,7 +112,14 @@ function createBot() {
     const wall = new WallReflex(bot, combat, survival, log)
     bot.reflex = { cooldown, combat, survival, wall }
     bot.actions = new Actions(bot, log)
-    loadSkills(bot).then(() => log('status', `spawned as ${bot.username} at ${bot.entity.position.floored()} on ${cfg.host}:${cfg.port}`))
+    loadSkills(bot).then(() => {
+      log('status', `spawned as ${bot.username} at ${bot.entity.position.floored()} on ${cfg.host}:${cfg.port}`)
+      if (!unfinished) return
+      const { name, args } = unfinished
+      unfinished = null
+      log('status', `going on with ${name} after the lost connection`)
+      return bot.actions.run(name, args)
+    }).catch((err) => log('error', err.message))
   })
   bot.on('chat', (username, message) => {
     if (username === bot.username) return
@@ -118,6 +129,8 @@ function createBot() {
   bot.on('kicked', (reason) => log('status', `kicked: ${typeof reason === 'string' ? reason : JSON.stringify(reason)}`))
   bot.on('error', (err) => log('error', err.message))
   bot.on('end', (reason) => {
+    unfinished = me.actions?.order ?? unfinished
+    if (me.actions?.task) me.actions.task.aborted = true // or it goes on with a dead connection
     log('status', `disconnected (${reason}); reconnecting in ${reconnectDelay / 1000}s`)
     setTimeout(createBot, reconnectDelay)
     reconnectDelay = Math.min(reconnectDelay * 2, 60000)

@@ -51,8 +51,10 @@ export class Tricks {
     const maced = mace?.smashOnce && this.has('mace')
     if (this.canDive(t, hd)) {
       return this.run('dive', 900, async (task) => {
-        const r = await mace.elytraStrike(task, t, 20)
-        if (r?.struck) this.stats.diveHits++
+        const r = await mace.elytraStrike(task, t, 20, 'drop', { land: false })
+        if (!r?.struck) return
+        this.stats.diveHits++
+        await this.chain(task, t, mace)
       })
     }
     if (maced && ready('smash') && hd < 10 && this.has('wind_charge') && this.sky(10)) return this.run('smash', 140, (task) => this.smash(task, t, mace))
@@ -61,12 +63,20 @@ export class Tricks {
   }
 
   async smash(task, t, mace) {
-    let r = await mace.smashOnce(task, t, 'wind')
-    for (let i = 1; r?.struck; i++) {
-      this.stats.smashHits++
+    const r = await mace.smashOnce(task, t, 'wind')
+    if (!r?.struck) return
+    this.stats.smashHits++
+    await this.chain(task, t, mace)
+  }
+
+  // After a hit: the next ones, as long as a Wind Burst throws us up.
+  async chain(task, t, mace) {
+    for (let i = 1; i < CHAIN; i++) {
       const burst = enchantLevel(this.bot, mace.maceItem(), 'wind_burst')
-      if (i >= CHAIN || !burst || task.aborted || !(await this.until(() => this.bot.entity.velocity.y > 0.3, 8))) return
-      r = await mace.smashOnce(task, t, 'drop')
+      if (!burst || task.aborted || !(await this.until(() => this.bot.entity.velocity.y > 0.3, 8))) return
+      const r = await mace.smashOnce(task, t, 'drop')
+      if (!r?.struck) return
+      this.stats.smashHits++
     }
   }
 

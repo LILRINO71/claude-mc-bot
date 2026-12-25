@@ -123,7 +123,8 @@ export function watchGifts(S, onGift) {
   bot.on('spawn', () => { seen = null; ours = Date.now() + 4000 })
   let seen = null // name -> [count, when]: the most we held in the last seconds
   const sums = () => { const m = {}; for (const i of [...all(bot), bot.inventory.selectedItem].filter(Boolean)) m[i.name] = (m[i.name] ?? 0) + i.count; return m }
-  setInterval(() => {
+  bot.once('end', () => clearInterval(timer))
+  const timer = setInterval(() => {
     if (!bot.entity || !(bot.health > 0)) return
     const now = Date.now()
     const have = sums()

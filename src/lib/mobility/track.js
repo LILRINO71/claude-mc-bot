@@ -385,22 +385,48 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
     if (stuck && !pearled) combat.bow.allow()
     if (stuck || pearled) { best = d; bestAt = Date.now() }
   }
+  // He stands on something we cannot climb, and we are right below: no shot from
+  // there. Back off until we see him, then a pearl up to him or the bow, in turns.
+  // Standing means his height stays the same: e.onGround is always true for others.
+  let below = null // { y, at }
+  let perches = 0
+  const perched = (e) => {
+    const y = e?.position.y
+    if (e?.type !== 'player' || !(y - bot.entity.position.y > 3) || flat(e.position, bot.entity.position) >= 7 || combat.tricks.busy) below = null
+    else if (!below || Math.abs(y - below.y) > 0.1) below = { y, at: Date.now() }
+    return !!below && Date.now() - below.at > 1000
+  }
+  const noShot = (e) => perched(e) && !(combat.bow.armed(e) && combat.bow.mayShoot() && combat.canSee(e))
+  const standOff = async (e) => {
+    log('combat', `${e.username ?? e.name} stands out of reach above us, backing off for a shot`)
+    for (const from = Date.now(); Date.now() - from < 5000 && !task.aborted && !dead && e.isValid && !bot.hazard && !bot.handBusy;) {
+      if (flat(e.position, bot.entity.position) > 8 && combat.canSee(e) && !combat.wet(bot.entity.position.offset(0, 1.62, 0))) break
+      combat.flee(e, 10)
+      if (bot.entity.isInWater) bot.setControlState('jump', true)
+      await sleep(50)
+    }
+    below = null
+    if (perches++ % 2 === 0 && bot.health > 10 && combat.pearls.to(e)) return
+    combat.bow.allow(200)
+  }
   combat.hunting = true
   // A mob that cut in goes first, except when an enemy player is close enough to
   // hit us: the reflex does not turn to a player before he has hit us twice.
   const turn = (e) => !combat.target || (e.type === 'player' && e.position.distanceTo(bot.entity.position) < 6)
   try {
     while (!task.aborted && !dead) {
-      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (e) chasing(e); return dead || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
+      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (e) chasing(e); return dead || perched(e) || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
       const e = ref.get()
       if (task.aborted || dead || !e) continue
       last = e
+      if (noShot(e)) { await standOff(e); if (!canFight(bot, e)) { await sleep(100); continue } }
       combat.engage(e)
       let blockedAt = null
       while (!task.aborted && !dead && combat.target === e && e.isValid) {
+        if (noShot(e)) { combat.dropTarget(); break }
         if (combat.tricks.busy || canFight(bot, e, true)) blockedAt = null
         else if (!blockedAt) blockedAt = Date.now()
-        else if (Date.now() - blockedAt > 400) { combat.dropTarget(); break }
+        else if (Date.now() - blockedAt > (bot.entity.isInWater ? 1500 : 400)) { combat.dropTarget(); break }
         await sleep(50)
       }
     }

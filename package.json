@@ -7,7 +7,7 @@
   "scripts": {
     "bot": "node src/daemon.js",
     "mcp": "node src/mcp.js",
-    "test": "node test/hands.js && node test/combat.js"
+    "test": "node test/hands.js && node test/safety.js && node test/combat.js"
   },
   "license": "MIT",
   "engines": {

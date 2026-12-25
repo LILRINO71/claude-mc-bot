@@ -61,6 +61,8 @@ function askClaude(prompt) {
     ], { env, shell: false })
     let out = ''
     let err = ''
+    child.on('error', (e) => { clearTimeout(timer); reject(new Error(`cannot start claude: ${e.message}`)) })
+    child.stdin.on('error', () => {}) // it went away before it read everything
     child.stdout.on('data', (d) => { out += d })
     child.stderr.on('data', (d) => { err += d })
     const timer = setTimeout(() => { child.kill(); reject(new Error('claude -p timed out')) }, 120000)
@@ -119,7 +121,7 @@ async function main() {
   let idleSince = Date.now()
   let lastThink = 0
   console.error(`brain online. goal: ${goal}`)
-  await think('just started', [])
+  try { await think('just started', []) } catch (err) { console.error(`brain error: ${err.message}`) }
   for (;;) {
     await sleep(500)
     let ev

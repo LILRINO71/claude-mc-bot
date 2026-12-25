@@ -395,7 +395,8 @@ export function install(bot, log) {
     if (!bot.entity.elytraFlying) throw new Error('lost the glide while climbing')
   }
 
-  async function elytraStrike(task, t, altitude, style = 'drop') {
+  // land: false leaves us in the air after a hit, for the next one off the Wind Burst.
+  async function elytraStrike(task, t, altitude, style = 'drop', { land = true } = {}) {
     if (await toHotbar('mace') < 0) throw new Error('no mace')
     const torso = bot.inventory.slots[6]
     const oldChest = torso && torso.name !== 'elytra' ? torso.name : null
@@ -461,9 +462,11 @@ export function install(bot, log) {
       }
       if (process.env.MACE_DEBUG) log('debug', `after strike: y ${bot.entity.position.y.toFixed(2)} gliding ${bot.entity.elytraFlying} fall ${mace.fall.toFixed(2)} ${JSON.stringify(result)}`)
       mace.diving = false
-      await ticks(2)
-      recovery = await recover(task, home)
-      await until(() => bot.entity.onGround || bot.entity.isInWater, 200)
+      if (land || !result?.struck) {
+        await ticks(2)
+        recovery = await recover(task, home)
+        await until(() => bot.entity.onGround || bot.entity.isInWater, 200)
+      }
     } finally {
       mace.diving = false
       release()

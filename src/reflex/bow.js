@@ -33,6 +33,8 @@ export function solve(d, h, speed = SPEED) {
   return { pitch: hi, t: fly(hi).t }
 }
 
+const SHOOTS = /skeleton$|stray|bogged|parched|pillager|drowned/
+
 export class Bow {
   constructor(combat) {
     this.c = combat
@@ -45,7 +47,7 @@ export class Bow {
   }
 
   // Running after him did not get us nearer: a few shots, then run again.
-  allow() { this.allowUntil = this.c.cd.tick + 90 }
+  allow(ticks = 90) { this.allowUntil = this.c.cd.tick + ticks }
 
   mayShoot() { return !this.c.hunting || !!this.drawn || this.c.cd.tick < this.allowUntil }
 
@@ -91,8 +93,9 @@ export class Bow {
     if (!this.c.cfg.bow || this.c.shieldUp && !this.drawn) return false
     const player = t.type === 'player'
     if (player && !this.mayShoot()) return false
-    // Swimming with the head out is fine for a shot. Mobs are left alone then.
-    const wet = player ? this.c.wet(this.bot.entity.position.offset(0, 1.52, 0)) : this.bot.entity.isInWater
+    // Swimming with the head out is fine for a shot at one who shoots at us. The
+    // other mobs are left alone then: they come to us.
+    const wet = player || SHOOTS.test(t.name) ? this.c.wet(this.bot.entity.position.offset(0, 1.52, 0)) : this.bot.entity.isInWater
     const dy = Math.abs(t.position.y - this.bot.entity.position.y)
     if (this.c.cd.tick - this.c.lastAttackTick < 5 || this.last !== t.id) this.reachedAt = this.c.cd.tick
     this.last = t.id
@@ -112,7 +115,7 @@ export class Bow {
         this.equipping = true
         bot.equip(this.item((n) => n === 'bow'), 'hand').catch(() => {}).finally(() => { this.equipping = false })
       }
-      this.c.drive({ ...this.c.strafe(6, 8) })
+      this.stand()
       return true
     }
     if (!this.drawn) {
@@ -124,7 +127,7 @@ export class Bow {
     const aim = this.aim(t)
     if (!aim) { this.stop(); return false }
     bot.look(aim.yaw, aim.pitch, true)
-    this.c.drive({ ...this.c.strafe(6, 8) })
+    this.stand()
     if (now - this.drawn >= DRAW) {
       this.drawn = 0
       this.nextAt = now + 2
@@ -135,6 +138,11 @@ export class Bow {
       setTimeout(() => { if (bot.handBusy && !this.drawn) { bot.removeListener('move', fire); fire() } }, 60)
     }
     return true
+  }
+
+  // Side to side while we draw. In water: up, or the head goes under.
+  stand() {
+    this.c.drive(this.bot.entity.isInWater ? { ...this.c.strafe(6, 8), jump: true } : { ...this.c.strafe(6, 8) })
   }
 
   aim(t) {
