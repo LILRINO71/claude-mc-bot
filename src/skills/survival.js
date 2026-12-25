@@ -6,16 +6,21 @@
 // through events; helpers live in src/lib/survival/.
 
 import {
-  Abort, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
+  Abort, Restart, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
   attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
 import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { roam } from '../lib/survival/surface.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
-import { findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
+import { fillBucket, findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
 import { netheriteArmour, gatherOres, netherWood } from '../lib/survival/netherite.js'
 import { diamondMax, buildLibrary, enchantPiece, gatherLevels, gatherBooks, plain } from '../lib/survival/enchant.js'
+import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
+import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo } from '../lib/survival/villagers.js'
+import { buildBase, goHome, leaveNether, store, tendField } from '../lib/survival/base.js'
+import { armourPoints } from '../reflex/wall.js'
+import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
@@ -54,6 +59,7 @@ export async function install(bot, log) {
     }
   }
 
+  watchPlaces(bot)
   if (bot.reflex.wall) bot.reflex.wall.auto = () => S.busy
   patchPathfinder(S)
 
@@ -77,8 +83,22 @@ export async function install(bot, log) {
     const prevBest = bot.pathfinder.bestHarvestTool
     bot.pathfinder.bestHarvestTool = (block) => plainStoneTool(bot, block, prevBest.call(bot.pathfinder, block))
     try {
-      const r = await fn()
-      return typeof r === 'string' ? r : JSON.stringify(r)
+      for (let died = false; ;) {
+        try {
+          if (died) await fetchLoot(S)
+          died = false
+          const r = await fn()
+          return typeof r === 'string' ? r : JSON.stringify(r)
+        } catch (err) {
+          if (!(err instanceof Restart) || t.aborted) throw err
+          died = err.why === 'died' || died
+          log('survival', died ? `${name}: died, starting over from what is left` : `${name}: got something, looking at the bag again`)
+          Object.assign(S, { restart: null, cookingUntil: 0, tunnelStop: null, roamStop: null, ironJob: null, hurry: false, guarding: false, recovering: false, byHand: false, lightTunnels: false, nightShift: false, foraging: false })
+          bot.handBusy = false
+          bot.pathfinder.setGoal(null)
+          for (const c of ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']) bot.setControlState(c, false)
+        }
+      }
     } catch (err) {
       if (err instanceof Abort) return 'aborted'
       throw err
@@ -86,6 +106,8 @@ export async function install(bot, log) {
       bot.handBusy = false
       bot.wanted = null
       S.busy = false
+      S.planning = false
+      S.restart = null
       stopWatch()
       if (!t.aborted && S.task === t) bot.pathfinder.setGoal(null) // done means standing still
       // our digging, no-parkour movements must not leak into other skills
@@ -135,8 +157,50 @@ export async function install(bot, log) {
 
   R('walls', 'Close ourselves in with blocks when piglin brutes or several monsters come at us, and heal behind them. args: {on: true}',
     ({ on = true }) => { bot.reflex.wall.on = !!on; return `walls ${on ? 'on' : 'off'}` })
-  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"}',
-    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, () => (goal === 'netherite_armor' ? netheriteArmour(S, { attempt, ensureWood, wearArmor }) : goal === 'diamond_max' ? diamondMax(S, { attempt, ensureWood, wearArmor }) : progress(goal))))
+  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"|"everything" (diamond_max, then netherite)}',
+    ({ goal = 'iron_gear' }) => task(`progress ${goal}`, async () => {
+      S.planning = true
+      // A plan that fails is no reason to stand around: from the top, with what we
+      // hold now. Somebody who watches can still stop it.
+      for (let again = 0; ; again++) {
+        try { return await towards(goal) } catch (err) {
+          if (err instanceof Abort || again >= 30) throw err
+          log('survival', `${goal}: ${err.message}. Starting over with what we have`)
+          S.bad.clear?.()
+          await sleep(3000)
+          if (again % 3 === 2) await relocate(S).catch((e) => { if (e instanceof Abort) throw e })
+        }
+      }
+    }))
+  const towards = async (goal) => {
+      const h = { attempt, ensureWood, wearArmor }
+      if (goal === 'netherite_armor') return netheriteArmour(S, h)
+      if (goal === 'diamond_max') return diamondMax(S, h)
+      if (goal !== 'everything') return progress(goal)
+      const first = inNether(bot) ? {} : await diamondMax(S, h)
+      return { ...first, netherite: await netheriteArmour(S, h) }
+  }
+
+  R('find_place', 'Walk until we find a place of this kind and go to it. args: {kind: village|ruined_portal|desert_pyramid|jungle_temple|mineshaft|dungeon|stronghold, minutes?=25}',
+    ({ kind = 'village', minutes = 25 }) => task(`find ${kind}`, () => findPlace(S, kind, { minutes: Number(minutes) })))
+  R('loot_places', 'Empty the chests of villages, temples, ruined portals, mines, dungeons and wrecks, and look for more of them. args: {minutes?=20, kind?, chests?}',
+    ({ minutes = 20, kind = null, chests = Infinity }) => task('loot places', () => lootPlaces(S, { minutes: Number(minutes), kind, chests: Number(chests) })))
+  R('emeralds', 'Earn emeralds: hay, crops, sticks, coal and whatever else the villagers of the nearest village buy. args: {count?=32}',
+    ({ count: n = 32 }) => task(`emeralds ${n}`, () => gatherEmeralds(S, Number(n))))
+  R('trades', 'What the villagers near by want and sell, as far as we have seen. args: {}',
+    () => ({ villagers: villagers(bot).map((v) => ({ ...villagerOf(v), at: v.position.floored() })), offers: [...(S.offers?.values() ?? [])] }))
+  R('sell', 'Sell what we can spare to every villager near by. args: {}',
+    () => task('sell', async () => { let n = 0; for (const v of villagers(bot)) if (!['none', 'nitwit'].includes(villagerOf(v).job)) { try { n += await sellTo(S, v) } catch (err) { if (err instanceof Abort) throw err; log('trade', err.message) } } return `${n} emeralds` }))
+  R('buy', 'Buy an item from a villager near by, for emeralds. args: {item, count?=1, max?=64: the highest price}',
+    ({ item, count: n = 1, max = 64 }) => task(`buy ${item}`, async () => `bought ${await buy(S, item, Number(n), { max: Number(max) })} ${item}`))
+  R('trading_hall', 'Build a trading hall in the nearest village: a row of cells, a work station in front of each, and shut a villager into every one of them. args: {cells?=4}',
+    ({ cells = 4 }) => task('trading hall', () => tradingHall(S, { cells: Number(cells) })))
+
+  R('base', 'Build a house to live in, with chests, a furnace, a workbench and a bed, lights round it and a field, from what grows and lies near by. Again: plant and store. args: {}',
+    () => task('base', () => buildBase(S)))
+  R('go_home', 'Go back to our base, out of the Nether too. args: {}', () => task('go home', async () => { await goHome(S); return 'home' }))
+  R('store', 'Put everything we do not need on us into the chests of the base. args: {}', () => task('store', () => store(S)))
+  R('farm', 'Harvest the field of the base and plant it again. args: {}', () => task('farm', async () => `${await tendField(S)} harvested`))
 
   R('gather_ores', 'Mine several ores in one trip, always the quickest to reach, until we hold the numbers given. args: {wants: {diamond?, raw_gold?, raw_iron?, coal?, redstone?, lapis_lazuli?, ancient_debris?}, range?=48}',
     ({ wants, range = 48 }) => task('gather_ores', () => {
@@ -463,15 +527,17 @@ export async function install(bot, log) {
   // Before surface work at night: sleep if we can, otherwise hide. This never
   // ends a run: when nothing works we carry on, away from the mobs.
   async function nightGuard() {
-    if (!isNight(bot) || !exposed(bot) || S.guarding) return
+    if (!isNight(bot) || !exposed(bot) || S.guarding || S.fetching || S.nightShift || nightReady()) return
     if (S.guardFailed && Date.now() - S.guardFailed < 60000) return
     if (inWater(bot) && !(await escapeWater(S))) { S.guardFailed = Date.now(); return } // at sea: keep swimming
-    // armed and healthy with a tree close by: quicker to just get the wood
+    // Healthy with a tree close by, and armed or nobody about: quicker to just
+    // get the wood. Without any we could not even make a pickaxe.
     const sword = bestTool(bot, 'sword')
-    if (sword && tierOf(sword.name) >= 1 && bot.health >= 14) {
-      const tree = bot.findBlock({ matching: (b) => isLog(b.name), maxDistance: 16 })
+    if (bot.health >= 14 && (sword && tierOf(sword.name) >= 1 || !hostiles(bot, 20).length)) {
+      const tree = bot.findBlock({ matching: (b) => isLog(b.name), maxDistance: sword ? 16 : 28 })
       if (tree) return
     }
+    if (await workBelow()) return
     S.guarding = true
     try {
       log('survival', 'night on the surface')
@@ -493,6 +559,49 @@ export async function install(bot, log) {
   }
   S.nightGuard = nightGuard
 
+  // Good armour and a good sword: the night is no reason to stop.
+  const nightReady = () => bot.health >= 12 && armourPoints(bot) >= 14 && tierOf(bestTool(bot, 'sword')?.name ?? '') >= 2
+  S.nightReady = nightReady
+
+  // The night is for mining, not for sitting in a hole. False when there is
+  // nothing to dig with, or nothing left to dig for.
+  async function workBelow() {
+    const tier = tierOf(bestTool(bot, 'pickaxe')?.name ?? '')
+    if (S.nightShift || tier < 1 || inNether(bot) || Date.now() - (S.shiftFailed ?? 0) < 120000) return false
+    const more = (n, k) => count(bot, n) + k
+    const wants = tier < 2 ? { raw_iron: more('raw_iron', 32), coal: more('coal', 16) } : { diamond: more('diamond', 24), raw_iron: more('raw_iron', 16), coal: more('coal', 16) }
+    S.nightShift = true
+    log('survival', 'night: mining until the morning')
+    try {
+      await gatherOres(S, wants, { extra: ['coal'], enough: () => !isNight(bot) })
+      return true
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      S.shiftFailed = Date.now()
+      log('survival', `night shift: ${err.message}`)
+      return false
+    } finally { S.nightShift = false }
+  }
+  S.workBelow = workBelow
+  S.wearArmor = wearArmor
+
+  watchDeaths(S, () => {
+    if (S.busy) S.restart = 'died'
+    else if (!bot.actions.task && grave(S)) setTimeout(() => { if (!bot.actions.task) task('get our things back', () => fetchLoot(S)) }, 1500)
+  })
+  // Something handed to us: wear it, say so, and plan again from what we hold.
+  watchGifts(S, async (gifts) => {
+    log('gift', Object.entries(gifts).map(([n, c]) => `${c} ${n}`).join(', '))
+    bot.chat(`Thanks for the ${Object.keys(gifts).slice(0, 3).map((n) => n.replace(/_/g, ' ')).join(', ')}!`)
+    const names = Object.keys(gifts)
+    if (names.some((n) => /_(helmet|chestplate|leggings|boots)$|^shield$/.test(n))) {
+      for (let i = 0; i < 50 && (bot.handBusy || bot.currentWindow || bot.hazard); i++) await sleep(100)
+      await wearArmor()
+    }
+    if (S.planning && names.some((n) => !/^(dirt|cobble\w*|stone|sand|gravel|torch|arrow|snowball|egg)$|_egg$|seeds$/.test(n))) S.restart ??= 'gift'
+    else if (!bot.actions.task && names.includes('bucket') && !has(bot, 'water_bucket')) task('fill the bucket', async () => { await fillBucket(S, 64); return 'filled' })
+  })
+
   // Badly hurt with mobs about: wall ourselves in and heal before going on.
   async function recover() {
     if (S.recovering || S.guarding || S.hurry || bot.health > 10 || inWater(bot)) return
@@ -508,7 +617,7 @@ export async function install(bot, log) {
     if (!up && cobbleCount(bot) < 9) return
     S.recovering = true
     log('survival', `hurt (${bot.health.toFixed(0)} HP): hiding to heal`)
-    const healed = () => (bot.health >= 18 || !canHeal(bot)) && !(up && isNight(bot))
+    const healed = () => (bot.health >= 18 || !canHeal(bot)) && (!(up && isNight(bot)) || !!S.fetching)
     const opts = { force: true, until: healed }
     try {
       try { await (up ? burrow : shelter)(S, opts) } catch (err) {

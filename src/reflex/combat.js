@@ -191,7 +191,10 @@ export class CombatReflex {
         this.fruitless.delete(source.id) // it can get at us after all
         if (source.type === 'player' && source !== bot.entity) {
           const h = this.hitsBy.get(source.id)
-          this.hitsBy.set(source.id, { n: h && this.cd.tick - h.at <= 200 ? h.n + 1 : 1, at: this.cd.tick })
+          // While we fight a mob beside him, one hit can be meant for the mob.
+          const t = this.target
+          const astray = t && t.type !== 'player' && hdist(t.position, source.position) < 5
+          this.hitsBy.set(source.id, { n: (h && this.cd.tick - h.at <= 200 ? h.n : 0) + (astray ? 1 : 2), at: this.cd.tick, hit: this.cd.tick })
         }
       }
       if (e === bot.entity && this.debug) {
@@ -328,11 +331,13 @@ export class CombatReflex {
 
   alive(e) { return e.isValid && !this.dead.has(e.id) }
 
-  // A player who is after us. One hit can be an accident in a fight side by side,
-  // the second one is not. Over when nothing came for ten seconds.
+  // A player who hit us. Standing still afterwards does not make him a friend: it
+  // is over when one of us is dead or gone, or 45 seconds after the last hit of
+  // either side. Nobody can hurt a player in creative mode.
   attackedBy(e) {
     const h = this.hitsBy.get(e.id)
-    return !!h && h.n >= 2 && this.cd.tick - h.at <= 200
+    if (!h || h.n < 2 || [1, 3].includes(this.bot.players[e.username]?.gamemode)) return false
+    return this.cd.tick - Math.max(h.at, this.lastHurt.get(e.id) ?? -1000) <= 900
   }
 
   // One hit by a player: no fight yet, but the shield goes up for the next one.
@@ -480,7 +485,7 @@ export class CombatReflex {
       // ledge, in the air or with a trident down the beach it takes a bow, and
       // a bow is no use in or under water.
       const ok = dy <= 4 && (hd < this.cfg.defendRadius || e.name === 'creeper' && hd < this.cfg.creeperRadius || e.name === 'evoker' && hd < 16 && this.canSee(e) ||
-          sniper && (RANGED.has(e.name) || e.equipment?.[0]?.name === 'crossbow') && e.name !== 'ghast' || attacker && hd < 16 && this.canSee(e)) ||
+          sniper && (RANGED.has(e.name) || e.equipment?.[0]?.name === 'crossbow') && e.name !== 'ghast' || attacker && hd < 24 && this.canSee(e)) ||
         sniper && !this.bot.entity.isInWater && !this.wet(e.position.offset(0, 1, 0)) && this.bow.armed(e)
       if (!ok) continue
       // Behind our own walls: what we cannot see cannot hit us.
@@ -1263,7 +1268,8 @@ export class CombatReflex {
 
     // Someone who attacks us and is far stronger: we win nothing by hitting back,
     // every swing opens the shield. Keep behind it, or run when it is gone.
-    if (kind === 'player' && !this.explicit && this.outmatched(t)) {
+    // Unless he stands there and does nothing: then every hit is free.
+    if (kind === 'player' && !this.explicit && this.outmatched(t) && (bot.health <= 8 || now - Math.max(this.lastSwing.get(t.id) ?? -100, this.hitsBy.get(t.id)?.hit ?? -100) < 30)) {
       if (!this.hasShield()) { this.flee(t, 10); return }
       if (hd < 6) this.hitsBy.get(t.id).at = now // he only waits for the shield to drop
       this.raiseShield()

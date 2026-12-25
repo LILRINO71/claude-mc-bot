@@ -63,7 +63,9 @@ function wayOut(bot, max = 6000) {
 // Searching for trees down there finds nothing.
 async function climb(S) {
   const bot = S.bot
-  if (isNight(bot) && !S.guarding) { // the mine is the safer place to wait for the morning
+  if (isNight(bot) && !S.guarding && !S.fetching && !S.nightReady?.()) { // the mine is the safer place to wait for the morning
+    if (S.nightShift) throw new Error('night: not going up now')
+    if (await S.workBelow?.()) return climb(S)
     S.log('survival', 'night: staying under ground until the morning')
     try { await shelter(S) } catch (err) { if (err instanceof Abort) throw err }
   }
@@ -170,9 +172,10 @@ export async function gatherWood(S, n) {
     const score = (p) => Math.hypot(p.x - me.x, p.z - me.z) + 2 * Math.max(0, p.y - me.y - 3) + 0.5 * Math.abs(p.y - me.y)
     const near = inWater(bot) ? [] : bot.findBlocks({ matching: ids, maxDistance: 20, count: 120 }).filter(good)
       .map((p) => ({ p, s: score(p) })).sort((a, b) => a.s - b.s).map((o) => o.p)
-    // pick up once per tree, or as soon as enough logs lie there
-    if (pending && (count(bot, isLog) + cut >= target || !near.some((p) => Math.hypot(pending.x - p.x, pending.z - p.z) <= 3))) {
-      await collectDrops(S, pending, 8, 6000)
+    // pick up once per tree, or as soon as enough logs lie there, with time for
+    // each of them: six seconds for any number left half of a grove on the ground
+    if (pending && (count(bot, isLog) + cut >= target || cut >= 10 || !near.some((p) => Math.hypot(pending.x - p.x, pending.z - p.z) <= 3))) {
+      await collectDrops(S, pending, 10, 3000 + 1200 * cut)
       pending = null
       cut = 0
       continue
@@ -211,7 +214,7 @@ export async function gatherWood(S, n) {
     }
   }
   // grab anything that fell nearby
-  await collectDrops(S, pending ?? bot.entity.position, 8, 4000)
+  await collectDrops(S, pending ?? bot.entity.position, 10, 4000 + 1200 * cut)
   return count(bot, isLog)
 }
 

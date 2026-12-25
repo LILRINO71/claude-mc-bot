@@ -28,11 +28,7 @@ export function install(bot, log) {
     let ended
     running = new Promise((resolve) => { ended = resolve })
     await Promise.race([before, new Promise((r) => setTimeout(r, 8000))])
-    const S = { bot, log, task: t, placed: [], bad: new Set() }
-    S.calm = () => waitCombat(S, 20000)
-    S.goNear = (plan) => goNear(S, plan)
-    S.climbOut = (plan, been) => climbOut(S, plan, been)
-    S.getDirt = (plan, n) => getDirt(S, plan, n)
+    const S = ready({ bot, log, task: t, placed: [], bad: new Set() })
     const stopWatch = watchMobs(S)
     const moves = bot.pathfinder.movements
     try {
@@ -51,6 +47,17 @@ export function install(bot, log) {
       ended()
     }
   })
+
+  const ready = (S) => Object.assign(S, {
+    calm: () => waitCombat(S, 20000),
+    goNear: (plan) => goNear(S, plan),
+    climbOut: (plan, been) => climbOut(S, plan, been),
+    getDirt: (plan, n) => getDirt(S, plan, n),
+  })
+  // Build as a part of another task: on top of its context, so that it stops with it.
+  bot.raise = async (S, a) => JSON.parse(await start(a, ready(Object.assign(Object.create(S), { litter: [] }))))
+
+  bot.buildNeeds = (a) => materials(read(a))
 
   const carried = () => {
     const have = {}
@@ -96,7 +103,7 @@ export function install(bot, log) {
 
   const list = (o) => Object.entries(o).map(([k, n]) => `${n} ${k}${FAMILIES[k] ? ' (any kind)' : ''}`).join(', ')
 
-  function start(a) {
+  function start(a, inside = null) {
     const p = read(a)
     const at = xyz(a.at, 'at')
     const enough = () => {
@@ -105,7 +112,7 @@ export function install(bot, log) {
     }
     const away = p.origin && !loaded(p) // what is left to build shows only when we are there
     if (!away) enough()
-    return task(`build ${p.name}`, async (S) => {
+    const run = async (S) => {
       const t0 = Date.now()
       const { w, d, h } = size(p.cells)
       const wanted = new Set(p.cells.flatMap((c) => c.names ?? []))
@@ -145,7 +152,8 @@ export function install(bot, log) {
       }
       const r = await b.run()
       return JSON.stringify({ ...r, seconds: Math.round((Date.now() - t0) / 1000), origin: p.origin, ...(p.furniture.size && { furniture: [...new Set(p.cells.filter((c) => c.names?.some((n) => p.furniture.has(n))).map((c) => c.item))] }) })
-    })
+    }
+    return inside ? run(inside) : task(`build ${p.name}`, run)
   }
 
   A.register('build', 'Build a ready-made design, about where you say (it looks for level ground nearby). Calling it again with the same args goes on with the same building and repairs it. Returns {placed, wrong, missing, seconds, origin}. args: {design: house|tower|wall, at?: {x, z}, facing?: side of the door, default south, width?, depth?, height?, material?: wall block or family (planks, any_stone, cobblestone...), window?: glass_pane|fence|none, roof?: stairs|stepped, radius?: how far from at it may look for level ground, default 6 and then 40, partial?: build with what is carried, origin?: {x, y, z} exact corner from an earlier result}',

@@ -72,7 +72,9 @@ function house(put, a, carries) {
   if (w >= 7) put(mid + 1, 2, 1, 'wall_torch[facing=south]')
   // Furniture along the back wall; the middle column stays free.
   if (carries('bed')) put(1, 1, 2, 'bed[facing=north]')
-  if (carries('chest')) put(w - 2, 1, 1, 'chest[facing=west]')
+  // chests: a row of them along the back wall instead of one in the corner.
+  if (a.chests) for (let i = 0; i < Math.min(a.chests, w - 4); i++) put(2 + i, 1, 1, 'chest[facing=south]')
+  else if (carries('chest')) put(w - 2, 1, 1, 'chest[facing=west]')
   if (carries('furnace')) put(w - 2, 1, 2, 'furnace[facing=west]')
   if (carries('crafting_table')) put(w - 2, 1, 3, 'crafting_table')
   return true

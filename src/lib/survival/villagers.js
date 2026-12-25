@@ -1,0 +1,349 @@
+// Villagers: what they want, what they sell, and how to keep them in one place.
+//
+// The hall makes use of how they pick a job. A villager without one walks to the
+// nearest free work station and stays beside it. Each cell has its station in
+// front and is open at the back, so the only place to stand beside the station
+// is inside. When he is in, the back is closed. Nobody has to be pushed around.
+// Until then two blocks stand before each station, or he would come to the front.
+//
+// From the side, back to the left, with v where the villager ends up:
+//   ####      roof
+//   .. x      we look in over the station
+//   .vSx      S the station, x the blocks that go when he is in
+
+import { Vec3 } from 'vec3'
+import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
+import { exposed, isNight, gatherWood, mine } from './gather.js'
+import { harvestCrops } from './extra.js'
+import { findPlace, nearestPlace, walkNear } from './places.js'
+
+const JOBS = ['none', 'armorer', 'butcher', 'cartographer', 'cleric', 'farmer', 'fisherman', 'fletcher', 'leatherworker', 'librarian', 'mason', 'nitwit', 'shepherd', 'toolsmith', 'weaponsmith']
+export const STATIONS = {
+  blast_furnace: 'armorer', smoker: 'butcher', cartography_table: 'cartographer', brewing_stand: 'cleric', composter: 'farmer', barrel: 'fisherman',
+  fletching_table: 'fletcher', cauldron: 'leatherworker', lectern: 'librarian', stonecutter: 'mason', loom: 'shepherd', smithing_table: 'toolsmith', grindstone: 'weaponsmith',
+}
+
+const wool = (n) => n.endsWith('_wool')
+// What we hold on to when a villager would buy it: name -> how many stay.
+const RESERVE = [[/^diamond|netherite|^emerald/, Infinity], [/^iron_ingot$/, 12], [/^gold_ingot$/, 12], [/^coal$/, 16], [/^stick$/, 8], [/^flint$/, 1], [/^(bread|cooked_|baked)/, 24],
+  [/^arrow$/, 64], [/_(pickaxe|sword|axe|shovel|helmet|chestplate|leggings|boots)$|shield|bow$|bucket|totem/, Infinity], [/^(cobblestone|cobbled_deepslate)$/, 64], [/^(book|leather|paper)$/, 0]]
+const spare = (bot, name) => (bot.wanted?.(name) ? 0 : Math.max(0, count(bot, name) - (RESERVE.find(([r]) => r.test(name))?.[1] ?? 0)))
+
+// { job, level, baby } of a villager.
+export function villagerOf(e) {
+  const d = Object.values(e.metadata ?? {}).find((m) => m && typeof m === 'object' && 'level' in m && ('villagerProfession' in m || 'profession' in m))
+  const p = d?.villagerProfession ?? d?.profession
+  return { job: typeof p === 'number' ? JOBS[p] : p ? String(p).replace('minecraft:', '') : 'none', level: d?.level ?? 1, baby: e.metadata?.[16] === true }
+}
+
+export const villagers = (bot, range = 64) => Object.values(bot.entities)
+  .filter((e) => e.name === 'villager' && e.isValid && !villagerOf(e).baby && e.position.distanceTo(bot.entity.position) < range)
+  .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+
+// ---------- the trade window ----------
+
+export async function openTrades(S, v) {
+  const { bot } = S
+  const eye = () => bot.entity.position.offset(0, 1.62, 0)
+  const near = () => v.position.offset(0, 1, 0).distanceTo(eye()) < 2.9
+  for (let i = 0; i < 4 && !near(); i++) {
+    check(S)
+    await waitCombat(S)
+    const cell = S.hall?.cells.find((c) => inCell(c, v))
+    const at = cell ? cell.plus(S.hall.front) : null
+    await goto(S, at ? new goals.GoalBlock(at.x, at.y, at.z) : new goals.GoalNear(v.position.x, v.position.y, v.position.z, 1.6), { timeout: 15000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+  }
+  if (!near()) throw new Error('cannot get to the villager')
+  bot.handBusy = true
+  let w = null
+  try {
+    for (const c of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) bot.setControlState(c, false)
+    // Food or a bucket in the hand is no matter, a name tag or a lead would be.
+    w = await Promise.race([bot.openVillager(v), sleep(2500).then(() => { throw new Error('the villager does not trade now') })])
+    return w
+  } catch (err) {
+    bot.handBusy = false
+    if (bot.currentWindow) bot.closeWindow(bot.currentWindow)
+    throw err
+  }
+}
+async function closeTrades(S, w) {
+  try { S.bot.closeWindow(w) } catch {}
+  await sleep(250)
+  S.bot.handBusy = false
+}
+
+const inBag = (w, name) => w.slots.slice(w.inventoryStart, w.inventoryEnd).reduce((n, i) => n + (i?.name === name ? i.count : 0), 0)
+const usesLeft = (t) => (t.tradeDisabled ? 0 : t.maximumNbTradeUses - t.nbTradeUses)
+const show = (t) => `${t.realPrice} ${t.inputItem1.name}${t.hasItem2 ? ` + ${t.inputItem2.count} ${t.inputItem2.name}` : ''} -> ${t.outputItem.count} ${t.outputItem.name}`
+
+// Trade number i up to `n` times. Choosing it makes the server lay out the price
+// by itself. A shift click on the result then trades for as long as it lasts.
+async function deal(S, w, i, n) {
+  const { bot } = S
+  const t = w.trades[i]
+  let done = 0
+  n = Math.min(n, usesLeft(t))
+  while (done < n) {
+    // What an earlier choice laid out still counts: the server puts it back first.
+    const hold = (name) => inBag(w, name) + [0, 1].reduce((k, j) => k + (w.slots[j]?.name === name ? w.slots[j].count : 0), 0)
+    const can = Math.min(Math.floor(hold(t.inputItem1.name) / t.realPrice), t.hasItem2 ? Math.floor(hold(t.inputItem2.name) / t.inputItem2.count) : Infinity)
+    if (can < 1) break
+    if (!w.slots.slice(w.inventoryStart, w.inventoryEnd).some((s) => !s || s.name === t.outputItem.name && s.count + t.outputItem.count <= s.stackSize)) break
+    const had = inBag(w, t.outputItem.name)
+    w.selectedTrade = t // the library reads it at every click
+    bot._client.write('select_trade', { slot: i })
+    for (let k = 0; k < 20 && w.slots[2]?.name !== t.outputItem.name; k++) await sleep(25)
+    if (w.slots[2]?.name !== t.outputItem.name) break
+    // One by one when we want fewer than the price that lies there would buy.
+    const lies = Math.floor((w.slots[0]?.count ?? 0) / t.realPrice)
+    if (n - done >= lies) await bot.clickWindow(2, 0, 1)
+    else {
+      await bot.clickWindow(2, 0, 0)
+      let to = w.slots.findIndex((s, k) => k >= w.inventoryStart && k < w.inventoryEnd && s?.name === t.outputItem.name && s.count + t.outputItem.count <= s.stackSize)
+      if (to < 0) to = w.slots.findIndex((s, k) => k >= w.inventoryStart && k < w.inventoryEnd && !s)
+      await bot.clickWindow(to, 0, 0)
+    }
+    for (let k = 0; k < 12 && inBag(w, t.outputItem.name) <= had; k++) await sleep(25)
+    await sleep(60)
+    const got = Math.round((inBag(w, t.outputItem.name) - had) / t.outputItem.count)
+    if (got < 1) break
+    done += got
+  }
+  t.nbTradeUses += done
+  if (done) S.log('trade', `${done} x ${show(t)}`)
+  return done
+}
+
+// ---------- selling and buying ----------
+
+// Sell this villager everything he pays emeralds for that we can spare. He rises
+// a level while we do, and has new offers when we open the window again.
+export async function sellTo(S, v) {
+  const { bot } = S
+  const before = count(bot, 'emerald')
+  for (let round = 0; round < 4; round++) {
+    const w = await openTrades(S, v)
+    let sold = 0
+    try {
+      S.offers ??= new Map()
+      S.offers.set(v.uuid ?? v.id, { ...villagerOf(v), at: v.position.clone(), trades: w.trades.map(show), left: w.trades.map(usesLeft) })
+      for (const [i, t] of w.trades.entries()) {
+        if (t.outputItem.name !== 'emerald' || t.hasItem2) continue
+        sold += await deal(S, w, i, Math.floor(spare(bot, t.inputItem1.name) / t.realPrice))
+      }
+    } finally { await closeTrades(S, w) }
+    if (!sold) break
+    await sleep(2500) // the new level shows a moment after the window is closed
+  }
+  return count(bot, 'emerald') - before
+}
+
+// Buy `n` of an item (a name or a test) from whoever has it, for emeralds.
+export async function buy(S, item, n = 1, { max = 64 } = {}) {
+  const { bot } = S
+  const fits = typeof item === 'string' ? (t) => t.outputItem.name === item : item
+  const start = count(bot, (k) => k === item)
+  let got = 0
+  for (const v of villagers(bot)) {
+    if (got >= n) break
+    if (['none', 'nitwit'].includes(villagerOf(v).job)) continue
+    let w
+    try { w = await openTrades(S, v) } catch (err) { if (err instanceof Abort) throw err; continue }
+    try {
+      for (const [i, t] of w.trades.entries()) if (got < n && fits(t) && t.realPrice <= max) got += await deal(S, w, i, Math.ceil((n - got) / t.outputItem.count)) * t.outputItem.count
+    } finally { await closeTrades(S, w) }
+  }
+  if (!got) throw new Error(`nobody here sells ${typeof item === 'string' ? item : 'that'}, or we are short of emeralds (${count(bot, 'emerald')})`)
+  return typeof item === 'string' ? count(bot, (k) => k === item) - start : got
+}
+
+// ---------- emeralds ----------
+
+async function toVillage(S) {
+  const { bot } = S
+  if (villagers(bot, 48).length) return
+  if (S.hall) { await walkNear(S, S.hall.cells[0], 8); if (villagers(bot, 48).length) return }
+  await findPlace(S, 'village', { skip: (p) => S.bad.has(`empty ${p.x},${p.z}`) })
+  for (let i = 0; i < 20 && !villagers(bot, 64).length; i++) await sleep(250)
+  if (villagers(bot, 64).length) return
+  const p = nearestPlace(bot, 'village')
+  if (p) S.bad.add(`empty ${p.x},${p.z}`)
+  throw new Error('nobody lives here')
+}
+
+// Hay bales are nine wheat each, and a village has dozens of them.
+async function takeHay(S, n = 24) {
+  const { bot } = S
+  const id = bot.registry.blocksByName.hay_block.id
+  let took = 0
+  for (const p of bot.findBlocks({ matching: id, maxDistance: 48, count: n })) {
+    check(S)
+    if (S.bad.has(`hay ${p}`)) continue
+    S.bad.add(`hay ${p}`)
+    try { await waitCombat(S); await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 12000, tries: 1, dig: false }); await digAt(S, p); took++ } catch (err) { if (err instanceof Abort) throw err }
+    if (took % 6 === 5) await collectDrops(S, bot.entity.position.clone(), 7, 4000)
+  }
+  if (took) await collectDrops(S, bot.entity.position.clone(), 8, 5000)
+  const hay = count(bot, 'hay_block')
+  if (hay) await ensureItem(S, 'wheat', count(bot, 'wheat') + hay * 9).catch((err) => { if (err instanceof Abort) throw err })
+  return took
+}
+
+// The day begins at 0; they trade from when they get up until they go to bed.
+const awake = (bot) => { const t = bot.time.timeOfDay; return t < 11800 || t > 23900 }
+
+export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
+  const { bot } = S
+  const end = Date.now() + minutes * 60000
+  let idle = 0
+  while (count(bot, 'emerald') < want) {
+    check(S)
+    if (Date.now() > end) throw new Error(`emeralds: ${count(bot, 'emerald')} of ${want} in ${minutes} minutes`)
+    await waitCombat(S)
+    if (!awake(bot)) { await S.nightGuard?.(); if (isNight(bot) && !exposed(bot)) await S.workBelow?.(); await sleep(1000); if (!awake(bot)) continue }
+    await toVillage(S)
+    await dropJunk(bot, 6)
+    const before = count(bot, 'emerald')
+    if (idle === 0) { await takeHay(S); await harvestCrops(S, 48) }
+    const jobs = new Set()
+    for (const v of villagers(bot)) {
+      if (count(bot, 'emerald') >= want) break
+      const { job } = villagerOf(v)
+      jobs.add(job)
+      if (['none', 'nitwit'].includes(job)) continue
+      try { await sellTo(S, v) } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `${job}: ${err.message}`) }
+    }
+    const made = count(bot, 'emerald') - before
+    S.log('trade', `emeralds: ${count(bot, 'emerald')} of ${want}`)
+    if (count(bot, 'emerald') >= want) break
+    idle = made ? 1 : idle + 1
+    await earn(S, jobs, want - count(bot, 'emerald'))
+    if (idle > 6) throw new Error('nobody buys anything from us')
+  }
+  return count(bot, 'emerald')
+}
+
+// Something to sell that we can always make: sticks for the fletcher, else what
+// the offers we have seen ask for.
+async function earn(S, jobs, short) {
+  const { bot } = S
+  const asks = [...(S.offers?.values() ?? [])].flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
+  const buys = (n) => asks.some((o) => new RegExp(`^\\d+ ${n} `).test(o.t))
+  if (!jobs.has('fletcher') && jobs.has('none')) {
+    // Give one of those without work a job.
+    try {
+      if (!has(bot, 'fletching_table')) await ensureItem(S, 'fletching_table', 1)
+      const v = villagers(bot).find((e) => villagerOf(e).job === 'none')
+      const p = v?.position.floored()
+      const spot = p && [[2, 0], [-2, 0], [0, 2], [0, -2]].map(([x, z]) => p.offset(x, 0, z)).find((q) => bot.blockAt(q)?.name === 'air' && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
+      if (spot) { await placeAt(S, 'fletching_table', spot); await sleep(6000); return }
+    } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
+  }
+  if (jobs.has('fletcher') && buys('stick')) {
+    const sticks = Math.min(short, 16) * 32
+    const logs = Math.ceil(sticks / 8)
+    if (plankEquiv(bot) < logs * 4) await gatherWood(S, Math.min(32, Math.ceil(logs - plankEquiv(bot) / 4)))
+    for (let left = Math.min(sticks, plankEquiv(bot) * 2); left > 0; left -= 64) await ensureItem(S, 'stick', count(bot, 'stick') + Math.min(64, left))
+    return
+  }
+  if (buys('coal')) { await mine(S, 'coal', 30); return }
+  if (buys('iron_ingot')) { await mine(S, 'iron', 16); await ensureItem(S, 'iron_ingot', count(bot, 'iron_ingot') + 12); return }
+  S.log('trade', 'waiting for them to restock')
+  for (const end = Date.now() + 60000; Date.now() < end;) { check(S); await waitCombat(S); await sleep(500) }
+}
+
+// ---------- the hall ----------
+
+// Take the work stations of the village: that sets their owners free, and the
+// hall needs them anyway. Whoever has traded keeps his job.
+async function takeStations(S, n) {
+  const { bot } = S
+  const ids = Object.keys(STATIONS).map((k) => bot.registry.blocksByName[k].id)
+  const mineToo = (p) => S.placed.some((q) => q.equals(p))
+  const found = bot.findBlocks({ matching: ids, maxDistance: 64, count: 40 }).filter((p) => !mineToo(p))
+  for (const p of found) {
+    check(S)
+    const name = bot.blockAt(p)?.name
+    try {
+      await waitCombat(S)
+      await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 20000, tries: 1 })
+      await digAt(S, p)
+      await collectDrops(S, p, 5, 2500)
+      S.log('hall', `took the ${name} at ${p}`)
+    } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `${name} at ${p}: ${err.message}`) }
+  }
+  return held(bot).slice(0, n)
+}
+const held = (bot) => Object.keys(STATIONS).flatMap((k) => Array(count(bot, k)).fill(k))
+
+// n cells in a row, the front to the south: see the top of this file.
+export function hallPlan(stations) {
+  const n = stations.length
+  const row = (f) => Array.from({ length: 2 * n + 1 }, (_, x) => (x % 2 ? f((x - 1) / 2) : '#')).join('')
+  const blank = ' '.repeat(2 * n + 1)
+  const open = row(() => '.')
+  const roof = '#'.repeat(2 * n + 1)
+  const key = { '#': 'any_stone' }
+  const signs = 'abcdefghijkl'
+  stations.forEach((s, i) => { key[signs[i]] = s === 'grindstone' ? 'grindstone[face=floor]' : s })
+  const front = row(() => '#').replace(/^#|#$/g, ' ')
+  const aside = open.replace(/#/g, ' ')
+  return { key, layers: [[aside, open, open, row((i) => signs[i]), front], [aside, open, open, open, front], [blank, roof, roof, roof, blank]] }
+}
+
+const inCell = (c, v) => { const p = v.position.floored(); return p.x === c.x && p.y === c.y && (p.z === c.z || p.z === c.z - 1) }
+
+export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
+  const { bot } = S
+  cells = Math.max(1, Math.min(10, cells))
+  await toVillage(S)
+  const folk = villagers(bot, 64).filter((v) => villagerOf(v).job !== 'nitwit')
+  if (!S.hall) {
+    cells = Math.min(cells, Math.max(1, folk.length))
+    // ones he has traded with keep their work and never come
+    let list = await takeStations(S, cells)
+    for (const k of ['fletching_table', 'composter', 'smithing_table', 'barrel']) {
+      if (list.length >= cells) break
+      try { await ensureItem(S, k, 1); list = [...list, k] } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `${k}: ${err.message}`) }
+    }
+    if (!list.length) throw new Error('no work stations for a hall')
+    // one of each first, and the ones who sell best in front
+    const best = ['lectern', 'fletching_table', 'blast_furnace', 'smithing_table', 'grindstone', 'composter', 'brewing_stand', 'stonecutter']
+    list.sort((a, b) => (best.indexOf(a) + 99) % 99 - (best.indexOf(b) + 99) % 99)
+    list = list.slice(0, cells)
+    const plan = hallPlan(list)
+    const stones = 20 + list.length * 18 + 16
+    if (cobbleCount(bot) < stones) await mine(S, 'stone', stones - cobbleCount(bot))
+    await toVillage(S)
+    const { origin } = await bot.raise(S, { name: 'trading hall', ...plan })
+    const o = new Vec3(origin.x, origin.y, origin.z)
+    S.hall = { origin: o, stations: list, cells: list.map((_, i) => o.offset(2 * i + 1, 0, 2)), back: new Vec3(0, 0, -2), front: new Vec3(0, 0, 2), closed: new Set() }
+    for (const [i] of list.entries()) S.placed.push(o.offset(2 * i + 1, 0, 3))
+  }
+  const h = S.hall
+  // In the cell, and with nothing of him over the edge where the wall comes.
+  const who = (c) => villagers(bot, 64).find((v) => inCell(c, v) && v.position.z - c.z > -0.68)
+  const end = Date.now() + minutes * 60000
+  S.log('hall', `built at ${h.origin} with ${h.stations.join(', ')}; waiting for them to come in`)
+  // Stand aside, but near enough to close a cell at once.
+  const wait = h.cells[Math.floor(h.cells.length / 2)].offset(0, 0, -8)
+  while (h.closed.size < h.cells.length && Date.now() < end) {
+    check(S)
+    await waitCombat(S)
+    if (isNight(bot)) { await S.nightGuard?.(); await sleep(500); continue }
+    for (const [i, c] of h.cells.entries()) {
+      if (h.closed.has(i) || !who(c)) continue
+      const stone = () => findItem(bot, (n) => /^(cobblestone|cobbled_deepslate|stone|andesite|diorite|granite)$/.test(n))?.name
+      try {
+        for (const y of [0, 1]) await placeAt(S, stone(), c.plus(h.back).offset(0, y, 0))
+        if (who(c)) { h.closed.add(i); for (const y of [1, 0]) await digAt(S, c.plus(h.front).offset(0, y, 0)); S.log('hall', `cell ${i + 1} (${h.stations[i]}) is taken: ${h.closed.size} of ${h.cells.length}`) } else {
+          for (const y of [1, 0]) await digAt(S, c.plus(h.back).offset(0, y, 0))
+        }
+      } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `cell ${i + 1}: ${err.message}`) }
+    }
+    if (bot.entity.position.distanceTo(wait) > 4) await goto(S, new goals.GoalNear(wait.x, wait.y, wait.z, 2), { timeout: 15000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+    await sleep(300)
+  }
+  return { cells: h.cells.length, taken: h.closed.size, stations: h.stations, at: h.origin }
+}

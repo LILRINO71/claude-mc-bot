@@ -387,8 +387,9 @@ export async function travelToAny(S, points, { reach = 3, what = 'target' } = {}
 const WOODED = /forest|taiga|jungle|savanna|swamp|grove|plains|meadow/
 const BARREN = /pale_garden|ocean|snowy_plains|ice|beach|shore|desert|badlands|mushroom/
 // Nothing there for an empty-handed player: a cost for going there.
-function barren(bot, x, y, z) {
+function barren(bot, x, y, z, like) {
   const name = bot.biomeNames?.[bot.world.getBiome(new Vec3(x, y, z))]
+  if (like) return !name || like.test(name) ? 0 : 25
   return !name ? 0 : BARREN.test(name) ? 60 : WOODED.test(name) ? 0 : 30
 }
 
@@ -396,7 +397,7 @@ function barren(bot, x, y, z) {
 // that is not near an earlier stop. Land is much cheaper than water, places
 // with trees are cheaper than ice, and away from where we began is cheaper
 // than back: on an ocean only a steady course finds the shore.
-export async function roam(S, dist = 80) {
+export async function roam(S, dist = 80, like = null) {
   const bot = S.bot
   S.roamed ??= []
   S.roamed.push(bot.entity.position.clone())
@@ -407,7 +408,7 @@ export async function roam(S, dist = 80) {
     const end = await travel(S, (x, z, c) => {
       const far = Math.hypot(x - o.x, z - o.z)
       if (far < d) return null
-      let extra = (c.kind === WATER ? 60 : 0) + barren(bot, x, c.y, z)
+      let extra = (c.kind === WATER ? 60 : 0) + barren(bot, x, c.y, z, like)
       if (S.roamed.length > 1) extra += Math.max(0, reached - Math.hypot(x - start.x, z - start.z)) * 0.8
       for (const r of S.roamed) extra += Math.max(0, dist * 1.2 - Math.hypot(x - r.x, z - r.z)) * 2
       return extra

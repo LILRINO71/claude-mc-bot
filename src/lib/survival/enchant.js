@@ -242,7 +242,7 @@ export async function diamondMax(S, h) {
   bot.bagKeeps = BAG
   try {
     mark('diamond_set')
-    if (!S.library) {
+    if (!S.library && plain(bot).length) {
       if (tableLeft(bot) && count(bot, 'obsidian') < 4) {
         await h.attempt('obsidian', async () => {
           if (!has(bot, 'water_bucket')) await findWater(S)

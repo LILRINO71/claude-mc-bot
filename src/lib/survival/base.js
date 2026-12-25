@@ -1,0 +1,270 @@
+// A place to live: a house with chests, furnaces, a workbench and a bed, torches
+// round it, and a field with water in the middle. And the way back to it.
+
+import { Vec3 } from 'vec3'
+import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, goto, goals, cobbleCount } from './core.js'
+import { gatherWood, mine, hunt } from './gather.js'
+import { harvestCrops } from './extra.js'
+import { tunnel, near } from './tunnel.js'
+import { enterPortal, fillBucket, inNether } from './nether.js'
+import { goFar } from './netherite.js'
+import { openChest, walkNear } from './places.js'
+
+const HOUSE = { design: 'house', width: 9, depth: 7, height: 3, window: 'fence', chests: 4, name: 'base' }
+const quiet = (err) => { if (err instanceof Abort) throw err }
+
+// ---------- the way home ----------
+
+// Back through the portal we came by.
+export async function leaveNether(S) {
+  const { bot } = S
+  if (!inNether(bot)) return
+  const door = S.portals?.[bot.game.dimension]
+  if (!door) throw new Error('no way back known: the portal was not ours')
+  S.log('survival', `back to the portal at ${door}`)
+  const id = bot.registry.blocksByName.nether_portal.id
+  const seen = () => bot.findBlocks({ matching: id, maxDistance: 24, count: 12, point: door }).sort((a, b) => a.y - b.y)[0]
+  await goFar(S, door, () => false, [8, 100])
+  for (let i = 0; i < 40 && !seen(); i++) await sleep(250)
+  const p = seen()
+  if (!p) throw new Error(`the portal at ${door} is gone`)
+  await tunnel(S, (b) => near(b, p, 2))
+  await enterPortal(S, p)
+}
+
+export async function goHome(S) {
+  const { bot } = S
+  if (!S.home) throw new Error('no home yet')
+  await leaveNether(S)
+  if (bot.entity.position.distanceTo(S.home) < 6) return
+  await walkNear(S, { x: S.home.x, z: S.home.z, kind: 'home' }, 6)
+  const h = S.home
+  await goto(S, new goals.GoalNear(h.x, h.y, h.z, 1), { timeout: 30000, tries: 2, dig: false }).catch(quiet)
+  if (bot.entity.position.distanceTo(h) > 8) await tunnel(S, (b) => near(b, h, 2))
+}
+
+// ---------- the house ----------
+
+const families = (bot, name) => (name === 'planks' ? count(bot, (n) => n.endsWith('_planks')) : name === 'log' ? count(bot, isLog) : count(bot, (n) => n === name || n.endsWith(`_${name}`)))
+
+// Everything the house is made of, from the trees and the rock near by.
+async function houseParts(S) {
+  const { bot } = S
+  if (!bot.inventory.items().some((i) => i.name.endsWith('_bed')) && count(bot, (n) => n.endsWith('_wool')) < 3) {
+    await hunt(S, ['sheep'], 64).catch(quiet)
+  }
+  for (const k of ['bed', 'crafting_table']) if (!families(bot, k)) await ensureItem(S, k === 'bed' ? bedName(bot) : k, 1).catch(quiet)
+  if (cobbleCount(bot) < 24) await mine(S, 'stone', 24)
+  // One kind of wood has to do for the planks, stairs and the door: count first.
+  const need = () => bot.buildNeeds(HOUSE).missing
+  const PLANKS = { planks: 1, stairs: 1.5, fence: 5 / 3, door: 2, chest: 8, slab: 0.5 }
+  const wood = () => Object.entries(need()).reduce((n, [k, v]) => n + v * (PLANKS[k] ?? 0), 0) + 40
+  const logs = () => need().log ?? 0
+  if (plankEquiv(bot) < wood() + logs() * 4) {
+    const n = Math.ceil((wood() + logs() * 4 - plankEquiv(bot)) / 4)
+    S.log('base', `${n} logs to go`)
+    for (let left = n; left > 0; left -= 24) await gatherWood(S, Math.min(24, left))
+  }
+  if (!has(bot, 'chest', 4)) await ensureItem(S, 'chest', 4)
+  if (!has(bot, 'furnace')) await ensureItem(S, 'furnace', 1)
+  if (count(bot, 'torch') < 12) await ensureItem(S, 'torch', 12).catch(quiet)
+  for (let i = 0; i < 4; i++) {
+    const miss = need()
+    const keys = Object.keys(miss).filter((k) => k !== 'log')
+    if (!keys.length) break
+    for (const k of keys) await make(S, k, miss[k])
+  }
+  if (logs()) await gatherWood(S, logs())
+}
+const bedName = (bot) => { const w = bot.inventory.items().find((i) => i.name.endsWith('_wool') && i.count >= 3); return w ? w.name.replace('_wool', '_bed') : 'white_bed' }
+
+// n more of a family (planks, stairs), out of the wood we have most of.
+async function make(S, k, n) {
+  const { bot } = S
+  const kinds = {}
+  for (const i of bot.inventory.items()) {
+    const m = /^(?:stripped_)?(\w+?)_(log|wood|planks)$/.exec(i.name)
+    if (m) kinds[m[1]] = (kinds[m[1]] ?? 0) + i.count * (m[2] === 'planks' ? 1 : 4)
+  }
+  const name = (w) => (['planks', 'stairs', 'fence', 'door', 'slab', 'log'].includes(k) ? `${w}_${k}` : k)
+  for (const [w] of Object.entries(kinds).sort((a, b) => b[1] - a[1])) {
+    if (!bot.registry.itemsByName[name(w)]) continue
+    try {
+      for (let left = n; left > 0; left -= 16) await ensureItem(S, name(w), count(bot, name(w)) + Math.min(16, left))
+      return
+    } catch (err) { quiet(err); S.log('base', `${name(w)}: ${err.message}`) }
+  }
+  throw new Error(`cannot make ${n} ${k}`)
+}
+
+export async function buildBase(S, { at = null } = {}) {
+  const { bot } = S
+  await leaveNether(S)
+  if (!S.home) {
+    await houseParts(S)
+    await S.nightGuard?.()
+    const r = await bot.raise(S, { ...HOUSE, ...(at && { at }) })
+    const o = new Vec3(r.origin.x, r.origin.y, r.origin.z)
+    // The middle of the room, on the floor.
+    S.home = o.offset(4, 1, 3)
+    S.log('base', `house at ${o}: ${r.placed} blocks in ${r.seconds} s`)
+    for (const id of ['chest', 'furnace', 'crafting_table'].map((n) => bot.registry.blocksByName[n].id)) for (const p of bot.findBlocks({ matching: id, maxDistance: 12, count: 12, point: S.home })) S.placed.push(p)
+    await lights(S, o)
+  }
+  await field(S).catch((err) => { quiet(err); S.log('base', `field: ${err.message}`) })
+  const kept = await store(S).catch((err) => { quiet(err); S.log('base', `chests: ${err.message}`); return null })
+  return { home: S.home, field: S.field ?? null, stored: kept }
+}
+
+// No monster comes out of the dark at the door.
+async function lights(S, o) {
+  const { bot } = S
+  for (const [x, z] of [[-2, -2], [10, -2], [-2, 8], [10, 8], [4, 10], [4, -3]]) {
+    if (!has(bot, 'torch')) return
+    for (let y = 3; y >= -3; y--) {
+      const p = o.offset(x, y, z)
+      if (bot.blockAt(p)?.boundingBox !== 'empty' || bot.blockAt(p.offset(0, -1, 0))?.boundingBox !== 'block') continue
+      try { await placeAt(S, 'torch', p) } catch (err) { quiet(err) }
+      break
+    }
+  }
+}
+
+// ---------- the field ----------
+
+const SEEDS = { wheat_seeds: 'wheat', carrot: 'carrots', potato: 'potatoes', beetroot_seeds: 'beetroots' }
+const seedOf = (bot) => Object.keys(SEEDS).find((n) => has(bot, n))
+
+// Water in the middle keeps four blocks to every side wet. Two are enough here.
+async function field(S) {
+  const { bot } = S
+  if (!S.field) {
+    if (!seedOf(bot)) await seeds(S, 8)
+    if (!has(bot, 'water_bucket')) await fillBucket(S, 100)
+    if (!bot.inventory.items().some((i) => i.name.endsWith('_hoe'))) await ensureItem(S, 'stone_hoe', 1)
+    const spot = flat(S)
+    if (!spot) throw new Error('no level ground beside the house')
+    await goto(S, new goals.GoalNear(spot.x, spot.y + 1, spot.z, 2), { timeout: 20000 })
+    await digAt(S, spot)
+    await pour(S, spot)
+    S.field = spot
+    S.log('base', `field at ${spot}`)
+  }
+  let planted = 0
+  const hoe = () => bot.inventory.items().find((i) => i.name.endsWith('_hoe'))
+  for (const p of soil(S.field)) {
+    check(S)
+    await waitCombat(S)
+    const seed = seedOf(bot)
+    if (!seed || !hoe()) break
+    const over = p.offset(0, 1, 0)
+    const up = bot.blockAt(over)
+    if (Object.values(SEEDS).includes(up?.name)) continue
+    try {
+      await goto(S, new goals.GoalNear(p.x, p.y + 1, p.z, 2), { timeout: 8000, tries: 1, dig: false })
+      if (up && up.name !== 'air' && up.boundingBox === 'empty') await digAt(S, over)
+      bot.handBusy = true
+      if (/^(dirt|grass_block|dirt_path)$/.test(bot.blockAt(p)?.name)) {
+        await bot.equip(hoe(), 'hand')
+        await bot.lookAt(p.offset(0.5, 1, 0.5), true)
+        await bot.activateBlock(bot.blockAt(p), new Vec3(0, 1, 0))
+        for (let i = 0; i < 10 && bot.blockAt(p)?.name !== 'farmland'; i++) await sleep(50)
+      }
+      if (bot.blockAt(p)?.name !== 'farmland') continue
+      await bot.equip(findItem(bot, seed), 'hand')
+      await bot.lookAt(p.offset(0.5, 1, 0.5), true)
+      await bot.activateBlock(bot.blockAt(p), new Vec3(0, 1, 0))
+      for (let i = 0; i < 10 && bot.blockAt(over)?.name === 'air'; i++) await sleep(50)
+      if (bot.blockAt(over)?.name === SEEDS[seed]) planted++
+    } catch (err) { quiet(err) } finally { bot.handBusy = false }
+  }
+  S.log('base', `planted ${planted}`)
+  return planted
+}
+const soil = (c) => { const out = []; for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (x || z) out.push(c.offset(x, 0, z)); return out }
+
+// The ground block in the middle of 5 by 5 of level grass, close to the house.
+function flat(S) {
+  const { bot } = S
+  const h = S.home
+  const ground = (p) => /^(grass_block|dirt)$/.test(bot.blockAt(p)?.name ?? '') && bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty' && !/water|lava|torch/.test(bot.blockAt(p.offset(0, 1, 0)).name) && bot.blockAt(p.offset(0, 2, 0))?.boundingBox === 'empty'
+  const list = []
+  for (let x = -20; x <= 20; x++) for (let z = -20; z <= 20; z++) for (let y = -5; y <= 3; y++) {
+    if (Math.abs(x) < 9 && Math.abs(z) < 9) continue
+    const c = h.offset(x, y, z)
+    if (!ground(c) || !soil(c).every(ground) || bot.blockAt(c.offset(0, -1, 0))?.boundingBox !== 'block') continue
+    list.push(c)
+  }
+  return list.sort((a, b) => a.distanceTo(h) - b.distanceTo(h))[0]
+}
+
+async function pour(S, hole) {
+  const { bot } = S
+  const floor = bot.blockAt(hole.offset(0, -1, 0))
+  bot.handBusy = true
+  try {
+    await bot.equip(findItem(bot, 'water_bucket'), 'hand')
+    await bot.lookAt(floor.position.offset(0.5, 1, 0.5), true)
+    await sleep(100)
+    bot.activateItem()
+    for (let i = 0; i < 20 && bot.blockAt(hole)?.name !== 'water'; i++) await sleep(50)
+  } finally { bot.handBusy = false }
+  if (bot.blockAt(hole)?.name !== 'water') throw new Error('the water did not stay')
+}
+
+// Seeds come out of the grass, one in eight.
+async function seeds(S, n) {
+  const { bot } = S
+  const ids = ['short_grass', 'tall_grass', 'fern'].map((k) => bot.registry.blocksByName[k].id)
+  for (const p of bot.findBlocks({ matching: ids, maxDistance: 48, count: 120 })) {
+    check(S)
+    if (count(bot, 'wheat_seeds') >= n) return
+    if (!ids.includes(bot.blockAt(p)?.type)) continue
+    try {
+      await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 8000, tries: 1, dig: false })
+      await digAt(S, p)
+      if (Math.random() < 0.2) await collectDrops(S, p, 5, 2000)
+    } catch (err) { quiet(err) }
+  }
+  await collectDrops(S, bot.entity.position.clone(), 8, 3000)
+  if (!seedOf(bot)) throw new Error('no seeds in the grass here')
+}
+
+// ---------- the chests ----------
+
+// What stays on us, and how much of it. The rest goes into the chests.
+const CARRY = [[/_(helmet|chestplate|leggings|boots|sword|pickaxe|axe|shovel|hoe)$|^shield$|^bow$|crossbow|mace|elytra|totem|bucket|flint_and_steel|ender_pearl|golden_apple|firework/, Infinity],
+  [/^cooked_|^bread$|golden_carrot|baked_potato/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_log$/, 8], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64]]
+
+export async function store(S) {
+  const { bot } = S
+  await goHome(S)
+  const id = bot.registry.blocksByName.chest.id
+  const put = {}
+  for (const p of bot.findBlocks({ matching: id, maxDistance: 10, count: 8, point: S.home })) {
+    check(S)
+    const extra = () => bot.inventory.items().map((i) => i.name).filter((n, i, a) => a.indexOf(n) === i)
+      .map((n) => [n, count(bot, n) - (CARRY.find(([r]) => r.test(n))?.[1] ?? 0)]).filter(([, k]) => k > 0)
+    if (!extra().length) break
+    try {
+      await goto(S, new goals.GoalNear(p.x, p.y, p.z, 2), { timeout: 10000, tries: 1, dig: false })
+      await openChest(S, p, async (w) => {
+        for (const [n, k] of extra()) {
+          if (!w.slots.slice(0, w.inventoryStart).some((s) => !s)) break
+          await w.deposit(bot.registry.itemsByName[n].id, null, k)
+          put[n] = (put[n] ?? 0) + k
+        }
+      })
+    } catch (err) { quiet(err); S.log('base', `chest at ${p}: ${err.message}`) }
+  }
+  S.log('base', `stored ${JSON.stringify(put)}`)
+  return put
+}
+
+// Harvest and plant again what is ripe at home.
+export async function tendField(S) {
+  await goHome(S)
+  const n = await harvestCrops(S, 24)
+  await field(S)
+  return n
+}

@@ -229,7 +229,7 @@ async function runOne(t, server, id) {
     }
     const later = [...(t.during ?? [])].sort((a, b) => a.at - b.at)
     const dead = async () => foe ? foe.deaths > 0 : /failed|count: 0/i.test(await server.cmd(`execute if entity @e[tag=${tag}]`))
-    while (Date.now() - start < t.seconds * 1000 && !bot.gone && !bot.deaths) {
+    while (Date.now() - start < t.seconds * 1000 && !bot.gone && bot.deaths <= (t.pass.deaths ?? 0)) {
       if (server.hung) throw new Error(`the server on ${server.port} hangs`)
       await sleep(500)
       while (later.length && Date.now() - start > later[0].at * 1000) await cmds(later.shift().cmd)
@@ -245,7 +245,7 @@ async function runOne(t, server, id) {
     const fails = []
     const p = t.pass
     if (bot.gone) fails.push('the bot program ended')
-    if (bot.deaths) fails.push('died')
+    if (bot.deaths > (t.pass.deaths ?? 0)) fails.push('died')
     if (p.minHealth && row.low < p.minHealth) fails.push(`health down to ${row.low}`)
     if (p.mobsDead && !(await dead())) fails.push(foe ? 'the opponent lives' : 'mobs left')
     if (p.taskDone && bot.ended?.how !== 'done') fails.push(`task: ${bot.ended ? `${bot.ended.how} ${bot.ended.text}` : 'not over'}`)

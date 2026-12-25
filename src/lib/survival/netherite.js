@@ -191,7 +191,7 @@ async function chain(S, h) {
   // The search for a bastion can take two thousand blocks of tunnel.
   const spares = () => Math.max(0, Math.ceil((3600 - wear()) / 1561))
   const copies = () => Math.max(0, todo().length - Math.max(1, templates())) // one has to be found
-  const tools = () => Object.keys(TOOLS).filter((k) => !has(bot, `diamond_${k}`))
+  const tools = () => Object.keys(TOOLS).filter((k) => !has(bot, `diamond_${k}`) && !has(bot, `netherite_${k}`))
   const diamonds = () => pieces().reduce((n, k) => n + ARMOUR[k], 0) + (h.only ? tools().reduce((n, k) => n + TOOLS[k], 0) + h.only.diamonds : spares() * 3 + copies() * 7)
   const gold = () => h.only ? 0 : Math.max(0, todo().length - ingots()) * 4 + (count(bot, (n) => n.startsWith('golden_') && n.endsWith('_helmet')) ? 0 : 5)
 
@@ -214,7 +214,7 @@ async function chain(S, h) {
     // Water is easiest to see from up here; the bucket comes later.
     const spot = () => { try { S.waterSeen = waterNear(S, 112)[0] ?? S.waterSeen } catch {} }
     if (!hasPick(2)) {
-      await h.attempt('wood', () => (plankEquiv(bot) >= 76 ? null : h.ensureWood(84)), 8)
+      await h.attempt('wood', () => (plankEquiv(bot) >= (hasPick(1) ? 24 : 76) ? null : h.ensureWood(84)), 8)
       mark('wood')
       spot()
       await h.attempt('first tools', async () => {
@@ -262,7 +262,7 @@ async function chain(S, h) {
     // shield, a sword and armor. The armor costs a minute and a half, and a
     // creeper takes half the health of a player without it.
     const IRON = { iron_pickaxe: 3, bucket: 3, shield: 1, iron_sword: 2, iron_chestplate: 8, iron_leggings: 7, iron_helmet: 5, iron_boots: 4 }
-    const missing = () => Object.keys(IRON).filter((k) => !has(bot, k) && !(k === 'iron_pickaxe' && hasPick(2)) && !(k === 'bucket' && has(bot, 'water_bucket')) && !(/^iron_(helmet|chestplate|leggings|boots)$/.test(k) && has(bot, k.replace('iron', 'diamond'))))
+    const missing = () => Object.keys(IRON).filter((k) => !has(bot, k) && !(k === 'iron_pickaxe' && hasPick(2)) && !(k === 'bucket' && has(bot, 'water_bucket')) && !(/^iron_(helmet|chestplate|leggings|boots|sword)$/.test(k) && ['diamond', 'netherite'].some((t) => has(bot, k.replace('iron', t)))))
     const iron = () => missing().reduce((n, k) => n + IRON[k], 0) + (has(bot, 'smithing_table') ? 0 : 2) + (has(bot, 'flint_and_steel') ? 0 : 1) + (count(bot, 'iron_pickaxe') < 2 && !hasPick(3) ? 3 : 0)
     if (iron()) {
       await h.attempt('iron', async () => {
@@ -411,7 +411,7 @@ async function findTemplate(S) {
 }
 
 // A long way in pieces that lie inside the loaded chunks.
-async function goFar(S, to, stop, [low, high] = [8, 28]) {
+export async function goFar(S, to, stop, [low, high] = [8, 28]) {
   const { bot } = S
   let side = 0
   let hold = 0 // keep to a detour for a while, or we walk back into the same wall

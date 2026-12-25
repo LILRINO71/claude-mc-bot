@@ -21,8 +21,15 @@ export class Abort extends Error {
   constructor() { super('aborted') }
 }
 
+// The bag is not what the plan was made for: we died, or somebody gave us
+// something. The task ends its step and starts over from what it holds now.
+export class Restart extends Abort {
+  constructor(why) { super(); this.why = why }
+}
+
 export function check(S) {
   if (S.task?.aborted) throw new Abort()
+  if (S.restart === 'died' || S.restart && Date.now() > (S.cookingUntil ?? 0)) throw new Restart(S.restart)
 }
 
 // ---------- inventory ----------
@@ -393,6 +400,8 @@ async function wallUp(S) {
   const group = wall.group()
   if (!group && (bot.health > 11 || !canHeal(bot))) return false
   const foe = group ?? hostiles(bot, 7).find((e) => e.name !== 'creeper')
+  // A player digs through our wall in a second. Only to eat, when it is that or dying.
+  if (foe?.type === 'player' && bot.health > 7) return false
   if (!foe || wall.survival.stones().reduce((n, i) => n + i.count, 0) <= wall.open().length) return false
   wall.on = true
   try {
@@ -975,6 +984,17 @@ export async function placeNear(S, itemName, { avoid = [] } = {}) {
 // Read the inventory back from the server.
 async function resync(bot) { await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)]) }
 
+// Closing makes the server put back what is on the cursor and in the grid. The
+// library goes on believing the cursor is full, and every craft after that fails.
+async function emptyCursor(bot, always = false) {
+  const inv = bot.inventory
+  const held = inv.selectedItem || [1, 2, 3, 4].some((i) => inv.slots[i])
+  try { bot.closeWindow(inv) } catch {}
+  if (!held && !always) return
+  inv.selectedItem = null
+  await resync(bot)
+}
+
 async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
@@ -988,7 +1008,7 @@ async function craftOnce(S, recipe, table) {
   try {
     // Start from a clean 2x2 grid and cursor: anything a past click left
     // there would spoil this recipe (the server returns it on close).
-    if (!table) { try { bot.closeWindow(bot.inventory) } catch {} }
+    if (!table) await emptyCursor(bot)
     // The library waits 20 s for a slot update that came too early to be seen.
     await Promise.race([bot.craft(recipe, 1, table ?? null), sleep(4000).then(() => { throw new Error('crafting took too long') })])
     // After a table craft too: the client's slots lag behind once the table
@@ -999,7 +1019,7 @@ async function craftOnce(S, recipe, table) {
     // the inventory makes the server hand them back.
     // What does not fit in the bag any more falls at our feet.
     if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch {} }
-    try { bot.closeWindow(bot.inventory) } catch {}
+    await emptyCursor(bot, true)
     await sleep(500)
     await Promise.race([bot._syncWindow(bot.inventory), sleep(3000)])
     dropped = Object.values(bot.entities).some((e) => e.name === 'item' && e.position.distanceTo(bot.entity.position) < 3)
@@ -1223,6 +1243,7 @@ export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, pe
     })
     left -= k
   }
+  S.cookingUntil = Date.now() + perFurnace * 10000 + 15000 // no new plan while our things are in there
   S.log('survival', `smelting ${n} ${input} in ${furnaces.length} furnace(s)`)
   return { input, n, outName, outBefore, perFurnace, furnaces: furnaces.map((f) => f.position), fuel, started: Date.now() }
 }

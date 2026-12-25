@@ -3,6 +3,7 @@
 
 import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
 import { tunnel, near, ears, heard, guards, feet as me } from './tunnel.js'
+import { travelToAny } from './surface.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 export const inNether = (bot) => /nether/.test(bot.game.dimension)
@@ -149,6 +150,11 @@ export async function fillBucket(S, range = 64) {
   if (!src.length) throw new Error('no water in range')
   const eye = bot.entity.position.offset(0, 1.62, 0)
   if (src.some((p) => p.offset(0.5, 0.8, 0.5).distanceTo(eye) < 3.5)) return scoopUp(S, src)
+  // Without a pickaxe there is no digging, but a lake is walked to anyway.
+  if (!bestTool(bot, 'pickaxe')) {
+    if (!(await travelToAny(S, src, { reach: 2, what: 'water' }))) throw new Error('no way to the water')
+    return scoopUp(S, src)
+  }
   await tunnel(S, (b) => {
     const g = near(b, src[0], 1)
     return { h: (x, y, z) => Math.min(...src.slice(0, 40).map((p) => (Math.abs(p.x - x) + Math.abs(p.z - z)) * 8 + Math.abs(p.y + 1 - y) * 8)), end: (x, y, z) => src.some((p) => Math.abs(p.x - x) + Math.abs(p.z - z) === 1 && (y === p.y + 1 || y === p.y)), g }

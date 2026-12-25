@@ -19,7 +19,7 @@ const HURTS = 5 // stand on it or in it and it hurts
 const MAGMA = 6 // burns who walks on it, not who sneaks
 
 const FALLS = /^(gravel|sand|red_sand|suspicious_.*|.*concrete_powder|pointed_dripstone)$/
-const HURT = /^(fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb)$/
+const HURT = /^(fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb|tripwire|\w+_pressure_plate)$/
 // Angers piglins, spawns mobs, or explodes.
 const KEEP = /^(spawner|trial_spawner|vault|chest|trapped_chest|barrel|gilded_blackstone|gold_block|infested_.*|sculk.*|tnt|crafting_table|furnace|nether_portal|obsidian|crying_obsidian|budding_amethyst|.*_bed|.*shulker_box)$/
 const SPEED = [2, 4, 6, 8, 9] // by tier, wooden to netherite
