@@ -13,6 +13,7 @@ import { startControl } from '../src/control.js'
 import { Actions } from '../src/actions.js'
 import { Vec3 } from 'vec3'
 import { remember } from '../src/lib/survival/remember.js'
+import { Recorder } from '../src/recorder.js'
 import { dropJunk } from '../src/lib/survival/core.js'
 
 const reg = registry('1.21.11')
@@ -126,6 +127,16 @@ const tests = {
     b.bot.emit('end')
     assert.equal(start(20).home, undefined, 'the same seed, made anew')
     assert.equal(start(1500, 'seed2').home, undefined, 'another world')
+    fs.rmSync(dir, { recursive: true })
+  },
+  async 'a loop that never lets go is written down once'() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))
+    const r = new Recorder(dir, 'Bot')
+    for (let i = 0; i < 1000; i++) r.line('combat', `engaging zombie (id ${i})`)
+    r.line('combat', 'killed zombie')
+    const found = r.problems()
+    assert.equal(found.length, 1)
+    assert.match(found[0].text, /engaging zombie/)
     fs.rmSync(dir, { recursive: true })
   },
 }

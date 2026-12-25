@@ -54,7 +54,7 @@ class Bot {
     this.server = server
     this.name = name
     this.url = `http://127.0.0.1:${control}`
-    this.child = spawn(process.execPath, ['--max-old-space-size=1500', path.join(root, 'src/daemon.js'), '--host', '127.0.0.1', '--port', String(server.port), '--name', name, '--control', String(control), '--memory', 'off'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LOG_HURT: '1', DEBUG_TUNNEL: '1' } })
+    this.child = spawn(process.execPath, ['--max-old-space-size=1500', path.join(root, 'src/daemon.js'), '--host', '127.0.0.1', '--port', String(server.port), '--name', name, '--control', String(control), '--memory', 'off', '--logs', process.env.BOT_LOGS ?? 'off'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LOG_HURT: '1', DEBUG_TUNNEL: '1' } })
     try { os.setPriority(this.child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL) } catch {}
     const out = fs.createWriteStream(log)
     this.deaths = 0

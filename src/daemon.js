@@ -3,7 +3,7 @@
 // control.js) via the MCP shim (mcp.js) or the autonomous brain (brain.js).
 //
 // Usage: node src/daemon.js [--host localhost] [--port 25565] [--name ClaudeBot]
-//        [--control 3070]
+//        [--control 3070] [--memory memory|off] [--logs logs|off]
 
 import mineflayer from 'mineflayer'
 import pathfinderPkg from 'mineflayer-pathfinder'
@@ -19,6 +19,7 @@ import { watchDesync } from './reflex/resync.js'
 import { shiftShapes } from './reflex/shapes.js'
 import { Actions } from './actions.js'
 import { startControl } from './control.js'
+import { Recorder } from './recorder.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -34,11 +35,15 @@ const cfg = {
   control: Number(args.control ?? process.env.BOT_CONTROL_PORT ?? 3070),
   version: args.version ?? '1.21.11',
   memory: args.memory ?? process.env.BOT_MEMORY ?? 'memory', // a folder, or off
+  logs: args.logs ?? process.env.BOT_LOGS ?? 'logs', // the same
 }
+const recorder = cfg.logs === 'off' ? null : new Recorder(cfg.logs, cfg.username)
 
 const events = []
 let seq = Date.now() // higher than any number of an earlier run, or listeners wait for ever
 export function log(kind, text) {
+  recorder?.line(kind, text)
+  if (kind === 'sample') return // for the file only
   const e = { seq: ++seq, t: Date.now(), kind, text }
   events.push(e)
   if (events.length > 500) events.shift()
@@ -112,6 +117,7 @@ function createBot() {
     const wall = new WallReflex(bot, combat, survival, log)
     bot.reflex = { cooldown, combat, survival, wall }
     bot.actions = new Actions(bot, log)
+    recorder?.watch(bot, log)
     loadSkills(bot).then(() => {
       log('status', `spawned as ${bot.username} at ${bot.entity.position.floored()} on ${cfg.host}:${cfg.port}`)
       if (!unfinished) return

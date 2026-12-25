@@ -42,6 +42,12 @@ npm install
    turns that off, `--memory <folder>` puts it somewhere else. A kicked or
    disconnected bot comes back and goes on with the order it had.
 
+   It writes a log to the folder `logs`, in a fight with one line a second. It
+   also looks for its own mistakes: hit without hitting back, standing still,
+   stuck in a task, going round in a loop, dead. Each goes to
+   `<name>-problems.jsonl` with the ten seconds before it, and the action
+   `problems` lists them. `--logs off` turns it off.
+
 In game, chat to the bot and it answers. `goal: find diamonds` gives it a new
 goal.
 

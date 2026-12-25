@@ -22,7 +22,7 @@ export async function closeRcon() { if (rcon) await rcon.end(); rcon = null }
 
 // `dir` runs another checkout of this repo, to fight an older version.
 export function startBot({ name = 'ClaudeBot', control = Number(process.env.CONTROL ?? 3071), dir = root } = {}) {
-  const child = spawn(process.execPath, [...(process.env.PRELOAD ? ['--import', process.env.PRELOAD] : []), path.join(dir, 'src/daemon.js'), '--host', SERVER.host, '--port', String(SERVER.port), '--name', name, '--control', String(control), '--memory', process.env.BOT_MEMORY ?? 'off'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [...(process.env.PRELOAD ? ['--import', process.env.PRELOAD] : []), path.join(dir, 'src/daemon.js'), '--host', SERVER.host, '--port', String(SERVER.port), '--name', name, '--control', String(control), '--memory', process.env.BOT_MEMORY ?? 'off', '--logs', process.env.BOT_LOGS ?? 'off'], { stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = []
   // Without its own bot the test would steer whoever else listens on that port.
   child.on('exit', (code) => { if (code > 0 && !child.killed) { console.error(`${name} stopped with code ${code}: the test ends here`); process.exit(2) } })
