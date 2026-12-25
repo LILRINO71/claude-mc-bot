@@ -16,6 +16,7 @@ import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv,
 import { exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
+import { getFlint } from './netherite.js'
 import { findPlace, nearestPlace, walkNear } from './places.js'
 
 const JOBS = ['none', 'armorer', 'butcher', 'cartographer', 'cleric', 'farmer', 'fisherman', 'fletcher', 'leatherworker', 'librarian', 'mason', 'nitwit', 'shepherd', 'toolsmith', 'weaponsmith']
@@ -50,6 +51,7 @@ export async function openTrades(S, v) {
   for (let i = 0; i < 4 && !close(); i++) {
     check(S)
     await waitCombat(S)
+    if (bot.entity.isInWater) await S.escapeWater?.() // a field has water in the middle
     const cell = S.hall?.cells.find((c) => inCell(c, v))
     const at = cell ? cell.plus(S.hall.front) : null
     // He sits behind a door or down in a pit: through the wall then, once.
@@ -247,7 +249,13 @@ async function earn(S, jobs, short) {
   for (const [job, table] of jobs.has('none') ? work : []) {
     if (jobs.has(job)) continue
     try {
-      if (!has(bot, table)) await ensureItem(S, table, 1)
+      if (!has(bot, table)) {
+        if (table === 'fletching_table' && count(bot, 'flint') < 2) {
+          if (!bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40 })) continue
+          await getFlint(S, 2)
+        }
+        await ensureItem(S, table, 1)
+      }
       const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !e.metadata?.[16])
       if (!v) break
       const a = v.position

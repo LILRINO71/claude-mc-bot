@@ -138,10 +138,10 @@ export async function netherWood(S, { low = 12, want = 44, range = 72 } = {}) {
 }
 
 // Gravel gives flint one time in ten.
-async function getFlint(S) {
+export async function getFlint(S, n = 1) {
   const { bot } = S
   const id = bot.registry.blocksByName.gravel.id
-  for (let i = 0; i < 90 && !has(bot, 'flint'); i++) {
+  for (let i = 0; i < 60 + 30 * n && count(bot, 'flint') < n; i++) {
     check(S)
     await waitCombat(S)
     const me = bot.entity.position
@@ -156,7 +156,7 @@ async function getFlint(S) {
     await digAt(S, p).catch((err) => { if (err instanceof Abort) throw err; S.bad.add(`${p.x},${p.y},${p.z}`) })
     await sleep(550)
   }
-  if (!has(bot, 'flint')) throw new Error('no flint')
+  if (count(bot, 'flint') < n) throw new Error('no flint')
 }
 
 export const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|bow$|^arrow$|potion|totem|_pickaxe$/
@@ -169,6 +169,7 @@ export async function diamondSet(S, h, { diamonds = 0, keeps = KEEPS } = {}) {
 }
 
 export async function netheriteArmour(S, h) {
+  if (Object.keys(ARMOUR).every((k) => S.bot.inventory.slots.some((i) => i?.name === `netherite_${k}`))) { await h.wearArmor(); return 'worn already' }
   S.bot.bagKeeps = KEEPS
   try { return await chain(S, h) } finally { S.bot.bagKeeps = null; if (S.bot.reflex?.wall) S.bot.reflex.wall.on = false }
 }
