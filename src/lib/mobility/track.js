@@ -381,7 +381,7 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
     if (d > 8 && combat.maybeGapple(null, d)) return
     if (d > 10 && combat.tricks.canDive(e, d)) { combat.engage(e); return } // through the air, that saves the pearl
     const pearled = d > 10 && d < 40 && bot.health > 10 && combat.pearls.to(e)
-    const stuck = d > 6 && Date.now() - bestAt > 4000
+    const stuck = d > 4 && Date.now() - bestAt > 4000
     if (stuck && !pearled) combat.bow.allow()
     if (stuck || pearled) { best = d; bestAt = Date.now() }
   }
