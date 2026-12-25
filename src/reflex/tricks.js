@@ -8,8 +8,8 @@
 //           in one tick, so the sword is out again when we arrive
 
 import { enchantLevel } from '../lib/enchants.js'
+import { lungeSpeed, stab } from './spear.js'
 
-const STAB = 7 // player_action: the jab of a spear. The library knows no name for it.
 const CHAIN = 3 // smashes in a row off one Wind Burst mace
 
 export class Tricks {
@@ -30,23 +30,33 @@ export class Tricks {
     return true
   }
 
+  can(t) {
+    const { bot, c } = this
+    const me = bot.entity
+    return c.cfg.tricks && t.type === 'player' && !bot.handBusy && !bot.hazard && me.onGround && !me.isInWater && !t.isInWater && bot.health > 10
+  }
+
+  canDive(t, hd) {
+    const { bot } = this
+    return this.can(t) && this.c.cd.tick >= this.nextAt.dive && hd > 6 && hd < 40 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
+      !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(40)
+  }
+
   // Returns true when a move has begun.
   tick(t, hd) {
+    if (!this.can(t)) return false
     const { bot, c } = this
     const mace = bot.reflex?.mace
-    const me = bot.entity
-    if (!c.cfg.tricks || t.type !== 'player' || bot.handBusy || bot.hazard || !me.onGround || me.isInWater || t.isInWater || bot.health <= 10) return false
-    const now = c.cd.tick
-    const ready = (name) => now >= this.nextAt[name]
+    const ready = (name) => c.cd.tick >= this.nextAt[name]
     const maced = mace?.smashOnce && this.has('mace')
-    if (maced && ready('dive') && hd > 6 && hd < 40 && bot.health > 14 && this.has('firework_rocket') && (this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(40)) {
+    if (this.canDive(t, hd)) {
       return this.run('dive', 900, async (task) => {
         const r = await mace.elytraStrike(task, t, 20)
         if (r?.struck) this.stats.diveHits++
       })
     }
     if (maced && ready('smash') && hd < 10 && this.has('wind_charge') && this.sky(10)) return this.run('smash', 140, (task) => this.smash(task, t, mace))
-    if (ready('lunge') && hd > 4.5 && hd < 12 && c.cd.ready() && bot.food > 6 && c.canSee(t) && this.lungeSlot() >= 0) return this.run('lunge', 60, () => this.lunge(t, hd))
+    if (ready('lunge') && hd > 4.5 && hd < 12 && c.cd.ready() && c.canSee(t) && lungeSpeed(bot)) return this.run('lunge', 60, () => this.lunge(t, hd))
     return false
   }
 
@@ -60,17 +70,9 @@ export class Tricks {
     }
   }
 
-  lungeSlot() {
-    for (let i = 0; i < 9; i++) {
-      const it = this.bot.inventory.slots[36 + i]
-      if (it?.name.endsWith('_spear') && enchantLevel(this.bot, it, 'lunge') > 0) return i
-    }
-    return -1
-  }
-
   // The impulse goes where we look, and carries three times as far off the ground.
   async lunge(t, hd) {
-    const { bot, c } = this
+    const { bot } = this
     const at = () => bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.7, 0), true)
     bot.setControlState('forward', true)
     bot.setControlState('sprint', true)
@@ -80,12 +82,7 @@ export class Tricks {
     bot.setControlState('jump', false)
     at()
     await this.ticks(1) // the server has our view now
-    const back = bot.quickBarSlot
-    bot.setQuickBarSlot(this.lungeSlot())
-    bot._client.write('block_dig', { status: STAB, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: 0 })
-    bot.swingArm('right')
-    bot.setQuickBarSlot(back)
-    c.cd.onAttack()
+    stab(bot)
   }
 
   ticks(n) {

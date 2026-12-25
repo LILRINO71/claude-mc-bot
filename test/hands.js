@@ -7,7 +7,7 @@ import registry from 'prismarine-registry'
 import { Vec3 } from 'vec3'
 import { safeHands, realKnockback } from '../src/reflex/hands.js'
 import { CombatReflex } from '../src/reflex/combat.js'
-import { bestMace } from '../src/reflex/mace.js'
+import { bestMace, MaceReflex } from '../src/reflex/mace.js'
 import { SurvivalReflex } from '../src/reflex/survival.js'
 import { digAt } from '../src/lib/survival/core.js'
 
@@ -166,7 +166,7 @@ const tests = {
       const c = new CombatReflex(bot, { ...cooldown, tick: 5000, ready: () => true }, () => {})
       let did = null
       c.tricks.run = (name) => { did = name; return true }
-      c.tricks.lungeSlot = () => names.indexOf('netherite_spear')
+      bot.inventory.slots[37] = names.includes('netherite_spear') ? item('netherite_spear', { lunge: 3 }) : null
       c.canSee = () => true
       const t = foe([], d)
       t.type = 'player'
@@ -187,6 +187,23 @@ const tests = {
     assert.equal(bestMace([breach, null, burst]), burst)
     assert.equal(bestMace([breach]), breach)
     assert.equal(bestMace([item('netherite_sword')]), null)
+  },
+  async 'thrown off by our own hit: a lunge in the air, when it lands us on him'() {
+    const run = (err, ticks, spear = true) => {
+      const bot = fakeBot()
+      let yaw = null
+      bot.look = (y) => { yaw = y }
+      bot.inventory.slots[37] = spear ? item('netherite_spear', { lunge: 3 }) : null
+      const mace = new MaceReflex(bot, () => {})
+      mace.plan = { target: foe([]) }
+      const waits = mace.dash({ ex: err, ez: 0, err, miss: err - 1, authority: 1, ticks })
+      return yaw === null ? waits ? 'wait' : 'no' : 'lunge'
+    }
+    assert.equal(run(9, 30), 'wait') // it would carry us 14 blocks
+    assert.equal(run(9, 9), 'lunge')
+    assert.equal(run(9, 3), 'no') // too late, it only gives 4
+    assert.equal(run(2, 9), 'no')
+    assert.equal(run(9, 9, false), 'no')
   },
   async 'no apple in the middle of a fall'() {
     const run = (vy) => {

@@ -23,6 +23,7 @@
 
 import { Vec3 } from 'vec3'
 import { hitboxDistance } from './combat.js'
+import { lungeSpeed, stab } from './spear.js'
 
 export const SMASH_MIN_FALL = 1.5
 const REACH = 3.0
@@ -332,6 +333,23 @@ export class MaceReflex {
     return l
   }
 
+  // Our own hit throws him 9 blocks off, too far to steer. The Lunge of a spear
+  // carries us there and keeps the fall for the mace: we wait until what is left
+  // of the fall takes it just to him. Returns true while that is the plan.
+  dash(l) {
+    const p = this.plan
+    const speed = p.dashed || this.pending ? 0 : lungeSpeed(this.bot)
+    if (!speed || l.miss < 1.5) return false
+    const far = speed * (1 - AIR_DRAG ** l.ticks) / (1 - AIR_DRAG)
+    if (far + l.authority < l.err - 3) return false // not even with the lunge
+    if (far > l.err + 0.5) return true
+    p.dashed = true
+    this.bot.look(Math.atan2(-l.ex, -l.ez), 0, true)
+    this.log('mace', `lunge in the air: ${l.err.toFixed(1)} blocks, ${l.ticks} ticks left`)
+    this.pending = () => stab(this.bot)
+    return true
+  }
+
   disarm(reason = 'stopped') {
     const p = this.plan
     if (!p) return
@@ -400,6 +418,7 @@ export class MaceReflex {
     bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true)
     if (p.steer && !me.elytraFlying) {
       const l = this.steerAir(t)
+      if (this.dash(l)) return
       // Reach at the landing is ~3.2 blocks from its centre. If even perfect
       // steering leaves more than that plus a margin for a target that turns
       // back, stop now, while there is height left for a safe landing.
