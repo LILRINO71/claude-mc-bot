@@ -26,6 +26,7 @@
 // gate (4.4 -> 4.49): a miss at 20 blocks came from waiting one tick too long,
 // so the water and the landing reached the server in the same tick.
 
+import { once } from 'node:events'
 import { Vec3 } from 'vec3'
 import { isHostile, shoots } from './combat.js'
 
@@ -208,13 +209,25 @@ export class SurvivalReflex {
   }
 
   totem() {
-    if (this.totemBusy || this.bot.handBusy && !this.chewing()) return
+    if (this.totemBusy) return
     const off = this.offhand()
     if (off && off.name === 'totem_of_undying') return
     const t = this.find('totem_of_undying')
     if (!t) return
+    const { bot } = this
+    // One click, the "swap with the off hand" key over its slot. It needs neither
+    // the hand nor the cursor, so it also works in the middle of a jump or a meal.
+    // The impossible state id makes the server send the whole bag back.
+    const swap = async () => {
+      const seen = once(bot, 'setWindowItems:0', { signal: AbortSignal.timeout(500) })
+      bot._client.write('window_click', { windowId: 0, stateId: -1, slot: t.slot, mouseButton: 40, mode: 2, changedSlots: [], cursorItem: t.constructor.toNotch(null) })
+      await seen
+      if (this.offhand()?.name !== 'totem_of_undying') throw new Error('not in the hand')
+    }
+    const free = !bot.currentWindow && !bot.inventory.selectedItem
+    if (!free && bot.handBusy && !this.chewing()) return
     this.totemBusy = true
-    this.bot.equip(t, 'off-hand')
+    ;(free ? swap() : bot.equip(t, 'off-hand'))
       .then(() => { this.stats.totemsEquipped++; this.log('survival', 'totem in off-hand') })
       .catch(() => {})
       .finally(() => { this.totemBusy = false })

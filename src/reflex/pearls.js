@@ -24,9 +24,11 @@ export class Pearls {
     return 5 * (1 - Math.min(20, guard) / 25)
   }
 
-  ready() {
+  count() { return this.bot.inventory.items().reduce((n, i) => n + (i.name === 'ender_pearl' ? i.count : 0), 0) }
+
+  ready(busy = this.bot.handBusy) {
     const { bot } = this
-    return !bot.handBusy && this.c.cd.tick >= this.nextAt && bot.health > this.cost() + 1 && bot.inventory.items().some((i) => i.name === 'ender_pearl') &&
+    return !busy && this.c.cd.tick >= this.nextAt && bot.health > this.cost() + 1 && bot.inventory.items().some((i) => i.name === 'ender_pearl') &&
       !this.c.wet(this.eye())
   }
 
@@ -68,15 +70,15 @@ export class Pearls {
     return false
   }
 
-  // To where `t` will be when the pearl lands.
+  // To where `t` will be when the pearl lands. Out of sight: part of the way.
   to(t) {
-    if (!this.ready() || !this.c.canSee(t)) return false
+    if (!this.ready()) return false
     const me = this.bot.entity.position
     const v = this.bot.reflex?.mace?.tracker.velocity(t) ?? { x: 0, z: 0 }
     const ticks = Math.hypot(t.position.x - me.x, t.position.z - me.z) / 1.3
     const x = t.position.x + v.x * ticks
     const z = t.position.z + v.z * ticks
-    const spots = [this.ground(x, z, t.position.y), this.ground(t.position.x, t.position.z, t.position.y)]
+    const spots = this.c.canSee(t) ? [this.ground(x, z, t.position.y), this.ground(t.position.x, t.position.z, t.position.y)] : []
     // Too far for one throw: dry ground on the way to him.
     const far = Math.hypot(t.position.x - me.x, t.position.z - me.z)
     const yaw = Math.atan2(t.position.x - me.x, t.position.z - me.z)

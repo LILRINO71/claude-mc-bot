@@ -30,16 +30,16 @@ export class Tricks {
     return true
   }
 
-  can(t) {
+  can(t, ground = true) {
     const { bot, c } = this
     const me = bot.entity
-    return c.cfg.tricks && t.type === 'player' && !bot.handBusy && !bot.hazard && me.onGround && !me.isInWater && !t.isInWater && bot.health > 10
+    return c.cfg.tricks && t.type === 'player' && !bot.handBusy && !bot.hazard && (me.onGround || !ground) && !me.isInWater && !t.isInWater && bot.health > 10
   }
 
-  canDive(t, hd) {
+  canDive(t, hd, ground = true) {
     const { bot } = this
     // Far off it is the way to get to him, close up only the opening.
-    return this.can(t) && this.c.cd.tick >= this.nextAt.dive - (hd > 18 ? 800 : 0) && hd > 6 && hd < 90 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
+    return this.can(t, ground) && this.c.cd.tick >= this.nextAt.dive - (hd > 18 ? 800 : 0) && hd > 6 && hd < 90 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
       !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(20 + this.height(t, hd) + Math.max(0, t.position.y - bot.entity.position.y))
   }
 
@@ -49,6 +49,9 @@ export class Tricks {
 
   // Returns true when a move has begun.
   tick(t, hd) {
+    // Still in a hop: come down first, or the bow takes the hand and there is no dive.
+    this.hop = this.bot.entity.onGround ? 0 : (this.hop ?? 0) + 1
+    if (this.hop > 0 && this.hop < 20 && hd > 10 && this.canDive(t, hd, false)) { this.c.releaseControls(); return true }
     if (!this.can(t)) return false
     const { bot, c } = this
     const mace = bot.reflex?.mace

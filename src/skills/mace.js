@@ -416,7 +416,10 @@ export function install(bot, log) {
       home = bot.entity.position.clone()
       for (let n = 1; ; n++) {
         result = null
-        if (!bot.entity.elytraFlying && bot.entity.onGround) await startGlide(task)
+        if (!bot.entity.elytraFlying) {
+          await until(() => task.aborted || bot.entity.onGround, 20) // still in a hop
+          await startGlide(task)
+        }
         await climb(task, t, altitude, style)
         // Hold the sword from here: it charges on the way down, and the reflex
         // switches to the mace in the hit tick (attribute swap).

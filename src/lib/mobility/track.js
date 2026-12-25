@@ -380,7 +380,7 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
     if (d < best - 3) { best = d; bestAt = Date.now() }
     if (d > 8 && combat.maybeGapple(null, d)) return
     if (d > 10 && combat.tricks.canDive(e, d)) { combat.engage(e); return } // through the air, that saves the pearl
-    const pearled = d > 10 && d < 90 && bot.health > 10 && combat.pearls.to(e)
+    const pearled = d > (bot.entity.isInWater ? 5 : 10) && d < 90 && bot.health > 10 && combat.pearls.to(e)
     const stuck = d > 4 && Date.now() - bestAt > 4000
     if (stuck && !pearled) combat.bow.allow()
     if (stuck || pearled) { best = d; bestAt = Date.now() }
@@ -416,7 +416,8 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
   try {
     while (!task.aborted && !dead) {
       if (combat.running) { await sleep(100); continue } // from a warden, see step()
-      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (combat.running) return true; if (e) chasing(e); return dead || perched(e) || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
+      if (combat.eatingGapple) { await sleep(50); continue } // the pathfinder would take the apple out of the hand
+      await pursue(bot, task, ref, { range: 2, searchMs, until: (e) => { if (combat.running || combat.eatingGapple) return true; if (e) chasing(e); return dead || perched(e) || (e && (combat.target === e || (turn(e) && canFight(bot, e)))) } }, stats, log)
       const e = ref.get()
       if (task.aborted || dead || !e || combat.running) continue
       last = e
@@ -428,7 +429,8 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
         // He keeps his distance and a zombie bites us: that one first, it is quick.
         const biter = !combat.tricks.busy && e.position.distanceTo(bot.entity.position) > 6 && combat.biter()
         if (biter) { combat.bow.stop(); combat.dropTarget(); combat.engage(biter, { explicit: false }); break }
-        if (combat.tricks.busy || canFight(bot, e, true)) blockedAt = null
+        // Coming down from a hop to dive at him: not blocked, it starts on the ground.
+        if (combat.tricks.busy || canFight(bot, e, true) || combat.tricks.canDive(e, flat(e.position, bot.entity.position), false)) blockedAt = null
         else if (!blockedAt) blockedAt = Date.now()
         else if (Date.now() - blockedAt > (bot.entity.isInWater ? 1500 : 400)) { combat.dropTarget(); break }
         await sleep(50)

@@ -17,6 +17,7 @@
 
 import { Bow } from './bow.js'
 import { Pearls } from './pearls.js'
+import { Foe } from './foe.js'
 import { Tricks } from './tricks.js'
 import { Vec3 } from 'vec3'
 import { smashSlotForHit } from './mace.js'
@@ -120,9 +121,10 @@ function armorPoints(name = '') {
   const of = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], copper: [2, 4, 3, 1], chainmail: [2, 5, 4, 1], iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2] }
   return of[name.split('_')[0]]?.[part] ?? 0
 }
-function hurtOf(damage, armor, items, guard) {
+// breach: levels of it on the weapon, each makes armor 15% less effective.
+function hurtOf(damage, armor, items, guard, breach = 0) {
   const tough = items.reduce((n, i) => n + (/^diamond/.test(i?.name) ? 2 : /^netherite/.test(i?.name) ? 3 : 0), 0)
-  return damage * (1 - Math.min(20, Math.max(armor / 5, armor - 4 * damage / (tough + 8))) / 25) * (1 - Math.min(20, guard) / 25)
+  return damage * (1 - Math.max(0, Math.min(20, Math.max(armor / 5, armor - 4 * damage / (tough + 8))) / 25 - 0.15 * breach)) * (1 - Math.min(20, guard) / 25)
 }
 
 const KEYS = [['forward'], ['forward', 'left'], ['left'], ['back', 'left'], ['back'], ['back', 'right'], ['right'], ['forward', 'right']]
@@ -138,7 +140,7 @@ export class CombatReflex {
     this.walk = false // a task walks us to the target on a path
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
-    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, tricks: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, swap: true, bow: true, tricks: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.shutOut = new Map() // creeper id -> how often we shut it out
@@ -175,12 +177,13 @@ export class CombatReflex {
     this.swapping = false
     this.bow = new Bow(this)
     this.pearls = new Pearls(this)
+    this.foe = new Foe(this, usingItem)
     this.tricks = new Tricks(this)
     this.hunting = false // hunt() runs: it brings us to the target when we lose touch
     this.fightBack = false // that hunt is our own idea, not an order
     this.awaySince = null // tick we began to get clear of a player to eat
     this.awayAfter = 0
-    this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0, stuns: 0, blastHits: 0, blastDamage: 0 }
+    this.stats = { swings: 0, crits: 0, sprintHits: 0, kills: 0, serverCrits: 0, shieldRaises: 0, shieldDisables: 0, gapples: 0, totemPops: 0, fled: 0, stuns: 0, swaps: 0, blastHits: 0, blastDamage: 0 }
     this.targetY = new Map() // entity id -> [y last tick, ticks it has not moved vertically]
     this.owned = false // true while we drive the movement controls
     this.debug = !!process.env.COMBAT_DEBUG
@@ -644,6 +647,43 @@ export class CombatReflex {
     bot.moveSlotItem(axe.slot, 36 + to).catch(() => {}).finally(() => { this.equipping = false })
   }
 
+  // The hotbar slot to switch to for one hit, or -1 for what we hold. In the tick of
+  // the switch the server still takes the charge and the damage of the held weapon,
+  // but already the enchantments of the new one: Breach goes through full armor.
+  swapSlot(t, crit) {
+    const { bot } = this
+    const armor = (t.equipment ?? []).slice(2, 6)
+    const points = armor.reduce((n, i) => n + armorPoints(i?.name), 0)
+    const level = (i, name) => enchantLevel(bot, i, name)
+    const base = weaponDamage(bot.heldItem?.name) * (crit ? 1.5 : 1)
+    const worth = (i) => { const s = level(i, 'sharpness'); return hurtOf(base + (s ? 0.5 * s + 0.5 : 0), points, armor, 0, level(i, 'breach')) }
+    let best = -1
+    let most = worth(bot.heldItem) * 1.1
+    for (let n = 0; n < 9; n++) {
+      const i = bot.inventory.slots[36 + n]
+      if (n === bot.quickBarSlot || !/_sword$|_axe$|^mace$/.test(i?.name ?? '') || worth(i) <= most) continue
+      best = n
+      most = worth(i)
+    }
+    return best
+  }
+
+  // A mace with Breach in the bag does nothing there: bring it to the hotbar.
+  ensureBreach(t) {
+    const { bot } = this
+    if (t.type !== 'player' || this.cd.tick < (this.breachAfter ?? 0) || bot.handBusy || bot.currentWindow || this.swapping || this.equipping || this.equippingShield) return
+    const breach = (i) => i?.name === 'mace' && enchantLevel(bot, i, 'breach') > 0
+    const bar = bot.inventory.slots.slice(36, 45)
+    const mace = bot.inventory.items().find(breach)
+    if (!mace || mace.slot >= 36) return
+    const free = (pred) => bar.findIndex((i, n) => n !== bot.quickBarSlot && pred(i))
+    const to = [free((i) => !i), free((i) => i && !FIGHT_ITEM.test(i.name) && !/_axe$|_spear$/.test(i.name)), free((i) => i?.name === 'golden_apple')].find((n) => n >= 0)
+    if (to === undefined) return
+    this.breachAfter = this.cd.tick + 40
+    this.equipping = true
+    bot.moveSlotItem(mace.slot, 36 + to).catch(() => {}).finally(() => { this.equipping = false })
+  }
+
   raiseShield() {
     if (this.shieldUp || !this.hasShield() || this.bot.handBusy) return
     this.bot.activateItem(true)
@@ -779,10 +819,16 @@ export class CombatReflex {
     const { bot } = this
     const now = this.cd.tick
     const his = this.healthOf(t)
-    const finish = his <= 4 && his < bot.health && hd < 4
-    const low = bot.health <= (this.awaySince === null ? 8 : 10)
+    const finish = his <= 4 && his < bot.health && hd < 4 || bot.health > 6 && hd < 6 && this.foe.weak(t)
+    // With a pearl it is over in a moment, so go in time: two hits can take 10.
+    const pearl = bot.inventory.items().some((i) => i.name === 'ender_pearl')
+    const low = bot.health <= (this.awaySince === null ? 8 : 10) + (pearl ? 2 : 0)
     if (!low || finish || !this.cfg.gapple || now < this.awayAfter) { this.awaySince = null; return false }
-    if (this.eatingGapple) return false
+    if (this.eatingGapple) {
+      // He is back before the meal is half done: drop it and go, he hits us through it.
+      if (hd < 4 && bot.usingHeldItem && now - this.mealFrom < 20 && this.pearls.ready(false)) this.bow.letGo()
+      return false
+    }
     this.awaySince ??= now
     // With no apple left it takes longer: the health has to come back by itself.
     const apple = bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))
@@ -802,12 +848,15 @@ export class CombatReflex {
     if (!me.onGround && !me.isInWater && me.velocity.y < -0.5) return false
     if (this.bot.health > 10) return false
     if (t && hd < 3.5 && this.bot.health > 6) return false
+    // breakAway gets us clear of a player first, unless it has just given up.
+    if (t?.type === 'player' && hd < 6 && this.cd.tick >= this.awayAfter && this.bot.inventory.items().some((i) => i.name === 'ender_pearl')) return false
     // Absorption and regeneration do not show in the health yet. Eating on
     // would empty the bag without one hit back.
     if (this.cd.tick < this.gappleAfter && (this.bot.health > 4 || t && hd < 3.5)) return false
     const g = this.bot.inventory.items().find((i) => i.name === 'enchanted_golden_apple') ?? this.bot.inventory.items().find((i) => i.name === 'golden_apple')
     if (!g) return false
     this.eatingGapple = true
+    this.mealFrom = this.cd.tick
     this.bot.handBusy = true
     this.lowerShield()
     this.log('combat', `eating ${g.name} at hp ${this.bot.health.toFixed(1)}`)
@@ -1297,6 +1346,7 @@ export class CombatReflex {
     const dist = hitboxDistance(bot, t)
     if (hd > (t.type === 'player' && this.explicit ? 90 : 32) || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
+    this.foe.tick(t)
     if (this.bow.heal()) return
     if (t.type === 'player' ? this.breakAway(t, hd) : this.retreat()) return
     if (!this.bow.drawn && this.maybeGapple(t, hd)) return
@@ -1307,6 +1357,8 @@ export class CombatReflex {
     }
 
     if (!this.bow.drawn && this.tricks.tick(t, hd)) return
+    // Up to him at once, before he has eaten or healed. Four pearls are for getting away.
+    if (t.type === 'player' && !this.bow.drawn && hd > (this.foe.weak(t) ? 6 : 9) && bot.health > 10 && this.pearls.count() > 4 && this.pearls.to(t)) return
     if (this.bow.tick(t, hd)) return
     // A path leads us to it: the pathfinder has the keys and the hand, and a jump
     // it has begun is its own to the end.
@@ -1314,6 +1366,7 @@ export class CombatReflex {
     this.ensureWeapon()
     this.ensureShield()
     this.ensureAxe(t)
+    this.ensureBreach(t)
 
     // Aim at the chest, led one tick by its velocity.
     const v = t.velocity ?? new Vec3(0, 0, 0)
@@ -1431,9 +1484,11 @@ export class CombatReflex {
         // the smash bonus (docs/MACE.md).
         const held = bot.quickBarSlot
         const smash = smashSlotForHit(bot)
-        if (smash >= 0) bot.setQuickBarSlot(smash)
+        const other = smash >= 0 ? smash : this.cfg.swap ? this.swapSlot(t, crit) : -1
+        if (other >= 0) bot.setQuickBarSlot(other)
         bot.attack(t, true)
-        if (smash >= 0) bot.setQuickBarSlot(held)
+        if (other >= 0) bot.setQuickBarSlot(held)
+        if (other >= 0 && smash < 0) this.stats.swaps++
         this.cd.onAttack()
         this.lastAttackTick = now
         this.stats.swings++
