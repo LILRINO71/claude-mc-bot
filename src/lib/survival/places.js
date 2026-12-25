@@ -4,7 +4,7 @@
 
 import { Vec3 } from 'vec3'
 import { Abort, check, sleep, waitCombat, digAt, digBlock, makeRoom, dropJunk, goto, goals, bestTool, liquidNear } from './core.js'
-import { exposed, explore } from './gather.js'
+import { ensurePickaxe, exposed, explore } from './gather.js'
 import { roam, travel, travelToAny } from './surface.js'
 import { tunnel, nextTo } from './tunnel.js'
 
@@ -12,7 +12,7 @@ import { tunnel, nextTo } from './tunnel.js'
 const SIGNS = {
   village: { any: ['bell', 'dirt_path'] },
   ruined_portal: { any: ['crying_obsidian'] },
-  desert_pyramid: { all: ['orange_terracotta', 'blue_terracotta', 'cut_sandstone'] },
+  desert_pyramid: { any: ['blue_terracotta'] },
   jungle_temple: { all: ['mossy_cobblestone', 'tripwire'] },
   stronghold: { any: ['end_portal_frame'] },
   mineshaft: { all: ['rail', 'oak_planks'] },
@@ -233,6 +233,7 @@ export async function lootPlaces(S, { minutes = 20, kind = null, want = null, ch
     await sleep(50)
     await waitCombat(S)
     await S.nightGuard?.()
+    if (!bestTool(bot, 'pickaxe')) await ensurePickaxe(S, 0).catch((err) => { if (err instanceof Abort) throw err })
     const p = chestsKnown(S).find((q) => !kind || kindsAt(bot, q).has(kind))
     try {
       if (p) {

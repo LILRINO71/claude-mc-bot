@@ -227,10 +227,12 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
 }
 
 export function useMoves(S, opts) {
-  const key = Array.isArray(opts?.place) ? 'movesSpare' : opts?.square ? 'movesSquare' : opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : opts?.place === false ? 'movesNoPlace' : 'moves'
+  const key = opts?.flee ? 'movesFlee' : Array.isArray(opts?.place) ? 'movesSpare' : opts?.square ? 'movesSquare' : opts?.canDig === false ? 'movesNoDig' : opts?.wet ? 'movesWet' : opts?.place === false ? 'movesNoPlace' : 'moves'
   if (!S[key]) {
     const m = S[key] = makeMovements(S.bot, opts)
     const safe = m.safeToBreak
+    // At a run the last block of a ledge comes too fast to stop at.
+    if (opts?.flee) { m.allowParkour = false; m.maxDropDown = 2 }
     m.safeToBreak = (b) => !S.keep?.(b.position) && safe(b) // S.keep: what we have built
   }
   S.bot.pathfinder.setMovements(S[key])
@@ -487,7 +489,7 @@ async function flee(S) {
       // Whoever shoots also sees further, and follows us as long as it does.
       const near = [...hostiles(bot, 36).filter((e) => RANGED.test(e.name) || e.position.distanceTo(bot.entity.position) < 20), ...bears(bot, 16)]
       if (!near.length) break
-      useMoves(S, { canDig: false })
+      useMoves(S, { canDig: false, flee: true })
       const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, RANGED.test(e.name) ? 38 : 18 * (BEARS[e.name] ?? 1) + 4))))
       bot.pathfinder.setGoal(run)
       bot.setControlState('sprint', true)

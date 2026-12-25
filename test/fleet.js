@@ -203,7 +203,7 @@ async function runOne(t, server, id) {
     await sleep(1500)
     const from = await bot.pos()
     row.place = from?.map(Math.round)
-    const cmds = async (c) => { const r = await bot.at(c.replaceAll('TAG', tag).replaceAll('@p', name).replaceAll('FOE', foe?.name ?? '')); if (/unknown|incorrect|expected|invalid|cannot|error|<--/i.test(r)) row.setup = `${c.slice(0, 120)} => ${r.slice(0, 160)}` }
+    const cmds = async (c) => { let r; for (let i = 0; i < 25; i++) { r = await bot.at(c.replaceAll('TAG', tag).replaceAll('@p', name).replaceAll('FOE', foe?.name ?? '')); if (!/not loaded/.test(r)) break; await sleep(1000) } if (/not loaded|Failed to place|unknown|incorrect|expected|invalid|cannot|error|<--/i.test(r)) row.setup = `${c.slice(0, 120)} => ${r.slice(0, 160)}` }
     if (t.duel) {
       foe = new Bot(server, `E${id}`, BASE + 1000 + id, path.join(logs, `${t.name}_${id}_foe.log`))
       await foe.up()
@@ -248,6 +248,7 @@ async function runOne(t, server, id) {
     if (bot.deaths > (t.pass.deaths ?? 0)) fails.push('died')
     if (p.minHealth && row.low < p.minHealth) fails.push(`health down to ${row.low}`)
     if (p.mobsDead && !(await dead())) fails.push(foe ? 'the opponent lives' : 'mobs left')
+    if (p.says && !new RegExp(p.says).test(bot.ended?.text ?? '')) fails.push(`the task said ${bot.ended?.text ?? 'nothing'}`)
     if (p.taskDone && bot.ended?.how !== 'done') fails.push(`task: ${bot.ended ? `${bot.ended.how} ${bot.ended.text}` : 'not over'}`)
     if (p.has) { const bag = await bot.bag(); for (const [k, v] of Object.entries(p.has)) if ((bag[k] ?? 0) < v) fails.push(`${bag[k] ?? 0} of ${v} ${k}`) }
     if (p.moved) { const q = await bot.pos(); const d = q ? Math.hypot(q[0] - from[0], q[1] - from[1], q[2] - from[2]) : 0; if (d < p.moved) fails.push(`moved ${Math.round(d)} of ${p.moved}`) }

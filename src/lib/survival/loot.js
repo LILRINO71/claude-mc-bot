@@ -1,7 +1,7 @@
 // What a player does without thinking: after dying, run back for the things, and
 // look into the bag when somebody hands something over.
 
-import { Abort, check, sleep, count, has, bestTool, tierOf, ensureItem, collectDrops, pickUpPlaced, cobbleCount } from './core.js'
+import { Abort, check, sleep, count, has, bestTool, tierOf, ensureItem, collectDrops, pickUpPlaced, cobbleCount, goto, goals } from './core.js'
 import { ensurePickaxe, exposed, gatherWood } from './gather.js'
 import { walkNear } from './places.js'
 import { tunnel, near, downTo } from './tunnel.js'
@@ -29,6 +29,28 @@ export function watchDeaths(S, onDeath) {
 // but that clock stands still while nobody is near.
 export const grave = (S) => S.graves.filter((g) => g.dim === S.bot.game.dimension && g.worth >= 6 && g.tries < 3 && g.pos.distanceTo(S.bot.entity.position) < 1000 && Date.now() - g.at < 20 * 60000).sort((a, b) => b.worth - a.worth)[0]
 
+// To a spot within r blocks: through the rock with a pickaxe, else on foot.
+async function reach(S, p, r, opts) {
+  if (bestTool(S.bot, 'pickaxe')) return tunnel(S, (b) => near(b, p, r), opts)
+  await goto(S, new goals.GoalNear(p.x, p.y, p.z, Math.max(1, r)), { timeout: 12000, tries: 1, dig: false, place: false }).catch((err) => { if (err instanceof Abort) throw err })
+}
+
+// Things that float on water, or lie under it: swim straight at them.
+async function swimTo(S, it) {
+  const { bot } = S
+  try {
+    for (const end = Date.now() + 6000; it.isValid && Date.now() < end;) {
+      check(S)
+      const at = it.position
+      await bot.lookAt(at.offset(0, 0.2, 0), true)
+      bot.setControlState('forward', Math.hypot(at.x - bot.entity.position.x, at.z - bot.entity.position.z) > 0.3)
+      bot.setControlState('jump', bot.entity.isInWater ? at.y > bot.entity.position.y - 0.4 : bot.entity.isCollidedHorizontally)
+      bot.setControlState('sneak', bot.entity.isInWater && at.y < bot.entity.position.y - 1)
+      await sleep(50)
+    }
+  } finally { for (const c of ['forward', 'jump', 'sneak']) bot.setControlState(c, false) }
+}
+
 export async function fetchLoot(S) {
   const { bot } = S
   for (let i = 0; i < 100 && !(bot.health > 0); i++) await sleep(100)
@@ -54,7 +76,7 @@ export async function fetchLoot(S) {
       await tunnel(S, (b) => downTo(b, Math.floor(b.entity.position.y) - 5))
       if (cobbleCount(bot) >= 3) await ensureItem(S, 'stone_pickaxe', 1).catch((err) => { if (err instanceof Abort) throw err })
     }
-    if (bot.entity.position.distanceTo(p) > 3) await tunnel(S, (b) => near(b, p, 1))
+    if (bot.entity.position.distanceTo(p) > 3) await reach(S, p, 1)
     await collectDrops(S, p, 14, 25000)
     // What is left lies behind a corner or up on a ledge: dig to each piece.
     const good = () => Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(p) < 14 && worth([{ name: dropped(e), count: 64 }]) > 0)
@@ -65,7 +87,8 @@ export async function fetchLoot(S) {
       const it = good().find((e) => (tried.get(e.id) ?? 0) < 2)
       if (!it) break
       tried.set(it.id, (tried.get(it.id) ?? 0) + 1)
-      try { await tunnel(S, (b) => near(b, it.position.floored(), 0), { tries: 2 }) } catch (err) { if (err instanceof Abort) throw err }
+      const wet = [0, -1].some((y) => bot.blockAt(it.position.offset(0, y, 0))?.name === 'water')
+      try { await (wet && it.position.distanceTo(bot.entity.position) < 14 ? swimTo(S, it) : reach(S, it.position.floored(), 0, { tries: 2 })) } catch (err) { if (err instanceof Abort) throw err }
       for (let i = 0; i < 10 && it.isValid; i++) await sleep(50)
     }
     await S.wearArmor?.()

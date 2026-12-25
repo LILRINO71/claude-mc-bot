@@ -177,8 +177,33 @@ export async function install(bot, log) {
       if (goal === 'netherite_armor') return netheriteArmour(S, h)
       if (goal === 'diamond_max') return diamondMax(S, h)
       if (goal !== 'everything') return progress(goal)
-      const first = inNether(bot) ? {} : await diamondMax(S, h)
-      return { ...first, netherite: await netheriteArmour(S, h) }
+      const out = inNether(bot) ? {} : await diamondMax(S, h)
+      await side('base', () => buildBase(S))
+      out.netherite = await netheriteArmour(S, h)
+      S.nether = 'done'
+      await side('home', async () => { await buildBase(S); await tendField(S) })
+      await side('loot', () => lootPlaces(S, { minutes: 15, chests: 12 }))
+      await side('emeralds', () => gatherEmeralds(S, 32))
+      await side('hall', () => tradingHall(S, { cells: 4 }))
+      await side('store', () => store(S))
+      return { ...out, home: S.home, sides: S.sides }
+  }
+  // The part of the plan that is not gear. Done once, also when we die later on,
+  // and two failures are enough: the rest of the plan does not hang on it.
+  const side = async (name, fn) => {
+    S.sides ??= {}
+    for (let i = 0; i < 2 && !S.sides[name]; i++) {
+      try {
+        log('survival', `next: ${name}`)
+        if (name !== 'base') await leaveNether(S)
+        else if (inNether(bot)) return
+        S.sides[name] = await fn() ?? true
+        bot.chat(`Done: ${name}.`)
+      } catch (err) {
+        if (err instanceof Abort) throw err
+        log('survival', `${name} failed: ${err.message}`)
+      }
+    }
   }
 
   R('find_place', 'Walk until we find a place of this kind and go to it. args: {kind: village|ruined_portal|desert_pyramid|jungle_temple|mineshaft|dungeon|stronghold, minutes?=25}',
@@ -583,6 +608,35 @@ export async function install(bot, log) {
     } finally { S.nightShift = false }
   }
   S.workBelow = workBelow
+
+  // Iron in the bag protects nobody. Before going up: smelt it down here, where
+  // little comes by, and put on what it makes.
+  async function gearBelow() {
+    if (S.gearing || armourPoints(bot) >= 14 || Date.now() - (S.gearFailed ?? 0) < 120000) return
+    const raw = count(bot, 'raw_iron')
+    const iron = raw + count(bot, 'iron_ingot')
+    if (iron < 8 || count(bot, 'coal') * 8 < raw || cobbleCount(bot) < 8 || plankEquiv(bot) < 6) return
+    S.gearing = true
+    log('survival', `${iron} iron: gearing up before we go up`)
+    try {
+      if (raw) await smelt(S, 'raw_iron', raw, { fuel: 'coal' })
+      for (const [piece, cost] of [['chestplate', 8], ['leggings', 7], ['helmet', 5], ['boots', 4], ['sword', 2]]) {
+        const kind = new RegExp(`^(iron|diamond|netherite)_${piece}$`)
+        const worn = [5, 6, 7, 8].some((i) => kind.test(bot.inventory.slots[i]?.name ?? ''))
+        if (worn || bot.inventory.items().some((i) => kind.test(i.name)) || count(bot, 'iron_ingot') < cost) continue
+        await ensureItem(S, `iron_${piece}`, 1)
+      }
+      if (!has(bot, 'shield') && !bot.inventory.slots[45] && has(bot, 'iron_ingot')) await ensureItem(S, 'shield', 1)
+      await wearArmor()
+      await pickUpPlaced(S, 'crafting_table')
+      await pickUpPlaced(S, 'furnace')
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      S.gearFailed = Date.now()
+      log('survival', `gearing up: ${err.message}`)
+    } finally { S.gearing = false }
+  }
+  S.gearBelow = gearBelow
   S.wearArmor = wearArmor
 
   watchDeaths(S, () => {

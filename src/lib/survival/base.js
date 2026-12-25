@@ -3,7 +3,7 @@
 
 import { Vec3 } from 'vec3'
 import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, goto, goals, cobbleCount } from './core.js'
-import { gatherWood, mine, hunt } from './gather.js'
+import { exposed, climb, gatherWood, mine, hunt } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
 import { enterPortal, fillBucket, inNether } from './nether.js'
@@ -101,6 +101,7 @@ export async function buildBase(S, { at = null } = {}) {
   const { bot } = S
   await leaveNether(S)
   if (!S.home) {
+    if (!exposed(bot)) await climb(S)
     await houseParts(S)
     await S.nightGuard?.()
     const r = await bot.raise(S, { ...HOUSE, ...(at && { at }) })
@@ -152,7 +153,7 @@ async function field(S) {
   }
   let planted = 0
   const hoe = () => bot.inventory.items().find((i) => i.name.endsWith('_hoe'))
-  for (const p of soil(S.field)) {
+  for (const p of soil(S.field, S.field.size)) {
     check(S)
     await waitCombat(S)
     const seed = seedOf(bot)
@@ -181,21 +182,25 @@ async function field(S) {
   S.log('base', `planted ${planted}`)
   return planted
 }
-const soil = (c) => { const out = []; for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (x || z) out.push(c.offset(x, 0, z)); return out }
+const soil = (c, [rx, rz] = [2, 2]) => { const out = []; for (let x = -rx; x <= rx; x++) for (let z = -rz; z <= rz; z++) if (x || z) out.push(c.offset(x, 0, z)); return out }
 
-// The ground block in the middle of 5 by 5 of level grass, close to the house.
+// The ground block in the middle of level grass, close to the house: 5 by 5 if
+// there is any, else less.
 function flat(S) {
   const { bot } = S
   const h = S.home
   const ground = (p) => /^(grass_block|dirt)$/.test(bot.blockAt(p)?.name ?? '') && bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty' && !/water|lava|torch/.test(bot.blockAt(p.offset(0, 1, 0)).name) && bot.blockAt(p.offset(0, 2, 0))?.boundingBox === 'empty'
-  const list = []
-  for (let x = -20; x <= 20; x++) for (let z = -20; z <= 20; z++) for (let y = -5; y <= 3; y++) {
-    if (Math.abs(x) < 9 && Math.abs(z) < 9) continue
-    const c = h.offset(x, y, z)
-    if (!ground(c) || !soil(c).every(ground) || bot.blockAt(c.offset(0, -1, 0))?.boundingBox !== 'block') continue
-    list.push(c)
+  for (const size of [[2, 2], [1, 2], [2, 1], [1, 1]]) {
+    const list = []
+    for (let x = -20; x <= 20; x++) for (let z = -20; z <= 20; z++) for (let y = -5; y <= 3; y++) {
+      if (Math.abs(x) < 9 && Math.abs(z) < 9) continue
+      const c = h.offset(x, y, z)
+      if (!ground(c) || !soil(c, size).every(ground) || bot.blockAt(c.offset(0, -1, 0))?.boundingBox !== 'block') continue
+      list.push(c)
+    }
+    if (list.length) return Object.assign(list.sort((a, b) => a.distanceTo(h) - b.distanceTo(h))[0], { size })
   }
-  return list.sort((a, b) => a.distanceTo(h) - b.distanceTo(h))[0]
+  return null
 }
 
 async function pour(S, hole) {
@@ -233,8 +238,10 @@ async function seeds(S, n) {
 // ---------- the chests ----------
 
 // What stays on us, and how much of it. The rest goes into the chests.
+// Gold, obsidian and iron are still needed while the Nether lies ahead.
+const NETHER = /obsidian|^gold|^iron_(ingot|block)|^diamond|lapis|netherite|debris|template|_dye|string|flint/
 const CARRY = [[/_(helmet|chestplate|leggings|boots|sword|pickaxe|axe|shovel|hoe)$|^shield$|^bow$|crossbow|mace|elytra|totem|bucket|flint_and_steel|ender_pearl|golden_apple|firework/, Infinity],
-  [/^cooked_|^bread$|golden_carrot|baked_potato/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_log$/, 8], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64]]
+  [/^cooked_|^bread$|golden_carrot|baked_potato/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_log$/, 8], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64], [/_seeds$/, 16]]
 
 export async function store(S) {
   const { bot } = S
@@ -244,7 +251,7 @@ export async function store(S) {
   for (const p of bot.findBlocks({ matching: id, maxDistance: 10, count: 8, point: S.home })) {
     check(S)
     const extra = () => bot.inventory.items().map((i) => i.name).filter((n, i, a) => a.indexOf(n) === i)
-      .map((n) => [n, count(bot, n) - (CARRY.find(([r]) => r.test(n))?.[1] ?? 0)]).filter(([, k]) => k > 0)
+      .map((n) => [n, count(bot, n) - (S.nether !== 'done' && NETHER.test(n) ? Infinity : CARRY.find(([r]) => r.test(n))?.[1] ?? 0)]).filter(([, k]) => k > 0)
     if (!extra().length) break
     try {
       await goto(S, new goals.GoalNear(p.x, p.y, p.z, 2), { timeout: 10000, tries: 1, dig: false })

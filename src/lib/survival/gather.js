@@ -61,7 +61,7 @@ function wayOut(bot, max = 6000) {
 // From a cave or mine back to open sky: the way we came, a way to walk, else
 // stairs up.
 // Searching for trees down there finds nothing.
-async function climb(S) {
+export async function climb(S) {
   const bot = S.bot
   if (isNight(bot) && !S.guarding && !S.fetching && !S.nightReady?.()) { // the mine is the safer place to wait for the morning
     if (S.nightShift) throw new Error('night: not going up now')
@@ -69,6 +69,7 @@ async function climb(S) {
     S.log('survival', 'night: staying under ground until the morning')
     try { await shelter(S) } catch (err) { if (err instanceof Abort) throw err }
   }
+  if (!S.fetching) await S.gearBelow?.()
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
   if (S.trail?.length > 1) {
     try { await goBack(S, () => exposed(bot)) } catch (err) { if (err instanceof Abort) throw err }
