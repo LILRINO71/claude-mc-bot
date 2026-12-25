@@ -397,7 +397,7 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
       combat.engage(e)
       let blockedAt = null
       while (!task.aborted && !dead && combat.target === e && e.isValid) {
-        if (canFight(bot, e, true)) blockedAt = null
+        if (combat.tricks.busy || canFight(bot, e, true)) blockedAt = null
         else if (!blockedAt) blockedAt = Date.now()
         else if (Date.now() - blockedAt > 400) { combat.dropTarget(); break }
         await sleep(50)

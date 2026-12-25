@@ -236,7 +236,11 @@ export class SurvivalReflex {
     // Natural regen needs food >= 18, so top up early, like a pro does.
     const hungry = bot.food <= 17 || (bot.health < 20 && bot.food < 20)
     const urgent = bot.health <= 8 && bot.food < 20
-    if (!hungry) return
+    // Shot at by one we do not fight, such as a drowned out in the water: a golden
+    // apple gives more than it takes from us meanwhile, on a full stomach too.
+    const besieged = bot.health <= 8 && !this.combat.target && this.combat.cd.tick >= this.combat.gappleAfter &&
+      !!(this.find('golden_apple') ?? this.find('enchanted_golden_apple')) && !this.combat.menace(5)
+    if (!hungry && !besieged) return
     // Do not start a 32-tick meal in a fight unless we are low, and then only
     // in a gap: we stand still for all of it. An enemy we cannot see does not
     // count, so we can eat behind our own walls. At food 0 waiting kills too.
@@ -245,12 +249,12 @@ export class SurvivalReflex {
     const foe = this.combat.target
     const shot = bot.food >= 18 && foe?.type === 'player' && /bow$/.test(foe.equipment?.[0]?.name ?? '') && this.combat.canSee(foe)
     const close = shot || this.enemyClose()
-    if ((this.combat.target || this.combat.group || close) && (!urgent || bot.food > 0 && close)) return
+    if (!besieged && (this.combat.target || this.combat.group || close) && (!urgent || bot.food > 0 && close)) return
     // While an apple still works the next one would be wasted.
     const apples = this.combat.cd.tick >= this.combat.gappleAfter
     const foods = FOOD_PRIORITY.filter((n) => apples || !/golden_apple/.test(n)).map((n) => this.find(n)).filter(Boolean)
     // Golden apples are for a fight that goes badly, not for a small hunger.
-    const food = (bot.health > 10 ? foods.find((i) => !/golden_apple/.test(i.name)) : null) ?? foods[0]
+    const food = (bot.health > 10 ? foods.find((i) => !/golden_apple/.test(i.name)) : besieged ? foods.find((i) => /golden_apple/.test(i.name)) : null) ?? foods[0]
     if (!food) return
     this.eating = true
     bot.handBusy = true

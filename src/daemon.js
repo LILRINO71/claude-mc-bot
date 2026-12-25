@@ -13,7 +13,7 @@ import armorManager from 'mineflayer-armor-manager'
 import { Cooldown } from './cooldown.js'
 import { CombatReflex } from './reflex/combat.js'
 import { SurvivalReflex } from './reflex/survival.js'
-import { safeHands, calmClicks, steadyMeals, quickPlace, quickUse } from './reflex/hands.js'
+import { safeHands, calmClicks, steadyMeals, quickPlace, quickUse, realKnockback } from './reflex/hands.js'
 import { WallReflex } from './reflex/wall.js'
 import { watchDesync } from './reflex/resync.js'
 import { shiftShapes } from './reflex/shapes.js'
@@ -101,6 +101,7 @@ function createBot() {
     steadyMeals(bot)
     quickPlace(bot)
     quickUse(bot)
+    realKnockback(bot)
     bot.setMaxListeners(40) // every reflex listens to the tick
     watchDesync(bot, log)
     shiftShapes(bot)

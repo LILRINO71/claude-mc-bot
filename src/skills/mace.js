@@ -15,7 +15,7 @@
 // hit and adds the mace's smash bonus (measured, docs/MACE.md).
 
 import pathfinderPkg from 'mineflayer-pathfinder'
-import { MaceReflex, maceWeaponChooser, attackDamageOf, fallTicks } from '../reflex/mace.js'
+import { MaceReflex, bestMace, maceWeaponChooser, attackDamageOf, fallTicks } from '../reflex/mace.js'
 import { pillar } from '../lib/mobility/moves.js'
 
 const { goals } = pathfinderPkg
@@ -44,12 +44,12 @@ export function install(bot, log) {
 
   // Put an item in the hotbar (an empty slot, else slot 8). Returns the slot.
   async function toHotbar(name) {
-    let s = hotbar((n) => n === name)
-    if (s >= 0) return s
-    const it = bot.inventory.items().find((i) => i.name === name)
+    const s = hotbar((n) => n === name)
+    const it = name === 'mace' ? bestMace(bot.inventory.items()) : bot.inventory.items().find((i) => i.name === name)
+    if (s >= 0 && (name !== 'mace' || it.slot >= 36)) return s
     if (!it) return -1
-    let free = -1
-    for (let i = 0; i < 9; i++) if (!bot.inventory.slots[36 + i]) { free = i; break }
+    let free = s // a worse mace makes room for the better one
+    for (let i = 0; i < 9 && free < 0; i++) if (!bot.inventory.slots[36 + i]) free = i
     if (free < 0) free = 8
     await bot.moveSlotItem(it.slot, 36 + free)
     return hotbar((n) => n === name)
@@ -269,6 +269,10 @@ export function install(bot, log) {
       bot.handBusy = false
     }
   }
+
+  // For the fight loop (src/reflex/tricks.js), which has no task to start.
+  mace.smashOnce = smashOnce
+  mace.elytraStrike = elytraStrike
 
   A.register('mace_attack', 'Mace smash attack from a fall: wind charge up, pillar up, or strike while already falling; switches from the sword to the mace in the hit tick. Stun slam (axe then mace in one tick) on a raised shield. Leads a moving target; a miss is retried (tries per round). args: {target, method?: auto|wind|pillar|drop|jump, rounds?=1, tries?=4, stun?: auto|true|false}',
     ({ target: name, method = cfg.method, rounds = 1, tries = cfg.tries, stun = 'auto' }) => {

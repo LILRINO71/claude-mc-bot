@@ -5,8 +5,9 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import registry from 'prismarine-registry'
 import { Vec3 } from 'vec3'
-import { safeHands } from '../src/reflex/hands.js'
+import { safeHands, realKnockback } from '../src/reflex/hands.js'
 import { CombatReflex } from '../src/reflex/combat.js'
+import { bestMace } from '../src/reflex/mace.js'
 import { SurvivalReflex } from '../src/reflex/survival.js'
 import { digAt } from '../src/lib/survival/core.js'
 
@@ -154,6 +155,58 @@ const tests = {
     assert.equal(await run('away', 8, 3), -1)
     assert.equal(await run('to', 20, 20), 1)
     assert.equal(await run('away', 5, 3), null)
+  },
+  async 'far off the elytra, near the mace, and the spear when there is neither'() {
+    const run = (names, d, over = {}) => {
+      const bot = Object.assign(fakeBot({ items: names.map((n) => item(n)) }), over)
+      bot.quickBarSlot = 0
+      bot.reflex = { mace: { smashOnce() {}, elytraStrike() {} } }
+      bot.entity.onGround = !over.falling
+      bot.blockAt = (p) => ({ name: 'air', boundingBox: 'empty', position: p, getProperties: () => ({}) })
+      const c = new CombatReflex(bot, { ...cooldown, tick: 5000, ready: () => true }, () => {})
+      let did = null
+      c.tricks.run = (name) => { did = name; return true }
+      c.tricks.lungeSlot = () => names.indexOf('netherite_spear')
+      c.canSee = () => true
+      const t = foe([], d)
+      t.type = 'player'
+      c.tricks.tick(t, d)
+      return did
+    }
+    const all = ['mace', 'elytra', 'firework_rocket', 'wind_charge', 'netherite_spear']
+    assert.equal(run(all, 20), 'dive')
+    assert.equal(run(all, 4), 'smash')
+    assert.equal(run(['netherite_spear'], 8), 'lunge')
+    assert.equal(run(['netherite_spear'], 3), null)
+    assert.equal(run(all, 4, { health: 9 }), null)
+    assert.equal(run(all, 4, { falling: true }), null)
+  },
+  async 'the mace that throws us up again, not the first one in the bag'() {
+    const breach = { ...item('mace', { breach: 4 }), slot: 36 }
+    const burst = { ...item('mace', { density: 5, wind_burst: 3 }), slot: 20 }
+    assert.equal(bestMace([breach, null, burst]), burst)
+    assert.equal(bestMace([breach]), breach)
+    assert.equal(bestMace([item('netherite_sword')]), null)
+  },
+  async 'no apple in the middle of a fall'() {
+    const run = (vy) => {
+      const bot = fakeBot({ health: 6, items: [item('golden_apple')] })
+      bot.entity.onGround = vy === 0
+      bot.entity.velocity.y = vy
+      return new CombatReflex(bot, cooldown, () => {}).maybeGapple(null, Infinity)
+    }
+    assert.equal(run(-1.2), false)
+    assert.equal(run(0), true)
+  },
+  async 'a hit throws us as far as the server says'() {
+    const bot = fakeBot()
+    bot.entity.id = 7
+    bot._client = new EventEmitter()
+    realKnockback(bot)
+    bot._client.emit('entity_velocity', { entityId: 7, velocity: { x: 1.37, y: 0.4, z: 0 } })
+    assert.equal(bot.entity.velocity.x, 1.37)
+    bot._client.emit('entity_velocity', { entityId: 8, velocity: { x: 9, y: 9, z: 9 } })
+    assert.equal(bot.entity.velocity.x, 1.37)
   },
 }
 

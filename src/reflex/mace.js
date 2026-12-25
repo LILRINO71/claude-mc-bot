@@ -270,7 +270,10 @@ export class MaceReflex {
     return -1
   }
 
-  maceSlot() { return this.hotbar((n) => n === 'mace') }
+  maceSlot() {
+    const best = bestMace(this.bot.inventory.slots.slice(36, 45))
+    return best ? best.slot - 36 : -1
+  }
   axeSlot() { return this.hotbar((n) => n.endsWith('_axe')) }
   maceItem() { const s = this.maceSlot(); return s < 0 ? null : this.bot.inventory.slots[36 + s] }
   density() { return enchantLevel(this.maceItem(), 'density') }
@@ -477,10 +480,17 @@ export class MaceReflex {
 //   combat.chooseWeapon = pick
 // It returns the mace when the hit we are about to make would be a smash worth
 // more than the default weapon, else whatever the default picked.
+// Of two maces the one with Wind Burst: it throws us up again, so one launch gives
+// three smashes. Then Density. Breach hits harder only once.
+export function bestMace(items) {
+  const worth = (i) => 10 * enchantLevel(i, 'wind_burst') + enchantLevel(i, 'density')
+  return items.filter((i) => i?.name === 'mace').sort((a, b) => worth(b) - worth(a))[0] ?? null
+}
+
 export function maceWeaponChooser(bot, fallback) {
   return (ctx = {}) => {
     const def = fallback(ctx)
-    const mace = bot.inventory.items().find((i) => i.name === 'mace')
+    const mace = bestMace(bot.inventory.items())
     if (!mace) return def
     const m = bot.reflex?.mace
     const fall = m ? m.fallAfterThisTick() : 0

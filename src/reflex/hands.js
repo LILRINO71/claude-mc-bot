@@ -102,3 +102,12 @@ export function quickUse(bot) {
     return use(block, direction, cursor)
   }
 }
+
+// Knockback. Since 1.21.9 the server sends speeds in blocks a tick; the library
+// still divides them by 8000. Every hit just stopped us where we stood, and none
+// ever threw us back: no player can do that.
+export function realKnockback(bot) {
+  bot._client.on('entity_velocity', ({ entityId, velocity: v }) => {
+    if (entityId === bot.entity?.id) bot.entity.velocity.set(v.x, v.y, v.z)
+  })
+}

@@ -17,6 +17,7 @@
 
 import { Bow } from './bow.js'
 import { Pearls } from './pearls.js'
+import { Tricks } from './tricks.js'
 import { Vec3 } from 'vec3'
 import { smashSlotForHit } from './mace.js'
 import { enchantLevel } from '../lib/enchants.js'
@@ -137,7 +138,7 @@ export class CombatReflex {
     this.walk = false // a task walks us to the target on a path
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
-    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, bow: true, tricks: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.shutOut = new Map() // creeper id -> how often we shut it out
@@ -174,6 +175,7 @@ export class CombatReflex {
     this.swapping = false
     this.bow = new Bow(this)
     this.pearls = new Pearls(this)
+    this.tricks = new Tricks(this)
     this.hunting = false // hunt() runs: it brings us to the target when we lose touch
     this.fightBack = false // that hunt is our own idea, not an order
     this.awaySince = null // tick we began to get clear of a player to eat
@@ -760,6 +762,10 @@ export class CombatReflex {
   maybeGapple(t, hd) {
     if (!this.cfg.gapple || this.eatingGapple || this.bot.handBusy) return false
     if (this.bot.reflex?.wall?.busy) return false // it takes the hand back in a moment
+    // In a fall the hand belongs to the bucket or the block that breaks it. The two
+    // took it from each other every tick, so there was no apple and no landing.
+    const me = this.bot.entity
+    if (!me.onGround && !me.isInWater && me.velocity.y < -0.5) return false
     if (this.bot.health > 10) return false
     if (t && hd < 3.5 && this.bot.health > 6) return false
     // Absorption and regeneration do not show in the health yet. Eating on
@@ -1206,6 +1212,8 @@ export class CombatReflex {
       }
     }
 
+    if (this.tricks.busy) return // it has the hand and the keys
+
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.
     if (bot.handBusy && !this.eatingGapple && !this.bow.drawn) {
@@ -1252,6 +1260,7 @@ export class CombatReflex {
       return
     }
 
+    if (!this.bow.drawn && this.tricks.tick(t, hd)) return
     if (this.bow.tick(t, hd)) return
     // A path leads us to it: the pathfinder has the keys and the hand, and a jump
     // it has begun is its own to the end.
