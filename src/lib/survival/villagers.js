@@ -15,6 +15,7 @@ import { Vec3 } from 'vec3'
 import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
 import { exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
+import { tunnel, near } from './tunnel.js'
 import { findPlace, nearestPlace, walkNear } from './places.js'
 
 const JOBS = ['none', 'armorer', 'butcher', 'cartographer', 'cleric', 'farmer', 'fisherman', 'fletcher', 'leatherworker', 'librarian', 'mason', 'nitwit', 'shepherd', 'toolsmith', 'weaponsmith']
@@ -45,15 +46,17 @@ export const villagers = (bot, range = 64) => Object.values(bot.entities)
 export async function openTrades(S, v) {
   const { bot } = S
   const eye = () => bot.entity.position.offset(0, 1.62, 0)
-  const near = () => v.position.offset(0, 1, 0).distanceTo(eye()) < 2.9
-  for (let i = 0; i < 4 && !near(); i++) {
+  const close = () => v.position.offset(0, 1, 0).distanceTo(eye()) < 2.9
+  for (let i = 0; i < 4 && !close(); i++) {
     check(S)
     await waitCombat(S)
     const cell = S.hall?.cells.find((c) => inCell(c, v))
     const at = cell ? cell.plus(S.hall.front) : null
-    await goto(S, at ? new goals.GoalBlock(at.x, at.y, at.z) : new goals.GoalNear(v.position.x, v.position.y, v.position.z, 1.6), { timeout: 15000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+    // He sits behind a door or down in a pit: through the wall then, once.
+    if (i === 1 && !at) { await tunnel(S, (b) => near(b, v.position.floored(), 2), { tries: 1 }).catch((err) => { if (err instanceof Abort) throw err }); continue }
+    await goto(S, at ? new goals.GoalBlock(at.x, at.y, at.z) : new goals.GoalNear(v.position.x, v.position.y, v.position.z, 1.6), { timeout: i ? 12000 : 7000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
   }
-  if (!near()) throw new Error('cannot get to the villager')
+  if (!close()) throw new Error('cannot get to the villager')
   bot.handBusy = true
   let w = null
   try {
@@ -162,7 +165,11 @@ export async function buy(S, item, n = 1, { max = 64 } = {}) {
 
 async function toVillage(S) {
   const { bot } = S
-  if (villagers(bot, 48).length) return
+  const folk = () => villagers(bot, 48).length
+  // One at the edge of it is not the village: go in once, to where the most live.
+  const heart = folk() && folk() < 4 && nearestPlace(bot, 'village', (q) => q.d > 160 || S.bad.has(`heart ${q.x},${q.z}`))
+  if (heart && !S.hall) { S.bad.add(`heart ${heart.x},${heart.z}`); if (heart.d > 24) await walkNear(S, heart, 12) }
+  if (folk()) return
   if (S.hall) { await walkNear(S, S.hall.cells[0], 8); if (villagers(bot, 48).length) return }
   await findPlace(S, 'village', { skip: (p) => S.bad.has(`empty ${p.x},${p.z}`) })
   for (let i = 0; i < 20 && !villagers(bot, 64).length; i++) await sleep(250)
@@ -195,6 +202,7 @@ const awake = (bot) => { const t = bot.time.timeOfDay; return t < 11800 || t > 2
 
 export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
   const { bot } = S
+  let empty = 0
   const end = Date.now() + minutes * 60000
   let idle = 0
   while (count(bot, 'emerald') < want) {
@@ -202,7 +210,11 @@ export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
     if (Date.now() > end) throw new Error(`emeralds: ${count(bot, 'emerald')} of ${want} in ${minutes} minutes`)
     await waitCombat(S)
     if (!awake(bot)) { await S.nightGuard?.(); if (isNight(bot) && !exposed(bot)) await S.workBelow?.(); await sleep(1000); if (!awake(bot)) continue }
-    await toVillage(S)
+    try { await toVillage(S) } catch (err) {
+      if (err instanceof Abort || ++empty > 6) throw err
+      S.log('trade', `${err.message}: on to the next village`)
+      continue
+    }
     await dropJunk(bot, 6)
     const before = count(bot, 'emerald')
     if (idle === 0) { await takeHay(S); await harvestCrops(S, 48) }
@@ -230,14 +242,23 @@ async function earn(S, jobs, short) {
   const { bot } = S
   const asks = [...(S.offers?.values() ?? [])].flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
   const buys = (n) => asks.some((o) => new RegExp(`^\\d+ ${n} `).test(o.t))
-  if (!jobs.has('fletcher') && jobs.has('none')) {
-    // Give one of those without work a job.
+  // Give those without work a job: one buys sticks, the next coal, the next crops.
+  const work = [['fletcher', 'fletching_table'], ['toolsmith', 'smithing_table'], ['farmer', 'composter']]
+  for (const [job, table] of jobs.has('none') ? work : []) {
+    if (jobs.has(job)) continue
     try {
-      if (!has(bot, 'fletching_table')) await ensureItem(S, 'fletching_table', 1)
-      const v = villagers(bot).find((e) => villagerOf(e).job === 'none')
+      if (!has(bot, table)) await ensureItem(S, table, 1)
+      const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !e.metadata?.[16])
+      if (!v) break
+      const a = v.position
+      await goto(S, new goals.GoalNear(a.x, a.y, a.z, 3), { timeout: 20000, tries: 1, dig: false })
       const p = v?.position.floored()
       const spot = p && [[2, 0], [-2, 0], [0, 2], [0, -2]].map(([x, z]) => p.offset(x, 0, z)).find((q) => bot.blockAt(q)?.name === 'air' && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
-      if (spot) { await placeAt(S, 'fletching_table', spot); await sleep(6000); return }
+      if (!spot) throw new Error('no room beside him')
+      await placeAt(S, table, spot)
+      S.log('trade', `a ${table} for one without work`)
+      await sleep(6000)
+      return
     } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
   }
   if (jobs.has('fletcher') && buys('stick')) {

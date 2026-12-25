@@ -1045,21 +1045,20 @@ async function craftOnce(S, recipe, table) {
 function nameOf(bot, id) { return bot.registry.items[id]?.name }
 
 // Score how easily we could produce `need` of item `id` from the inventory
-// (one level of lookahead through its recipes).
-function availability(bot, id, need) {
+// (two levels of lookahead through its recipes: slabs, planks, logs).
+function availability(bot, id, need) { return Math.min(1, reachable(bot, id, 2) / need) }
+
+// How many of an item we hold or could make, by its best single recipe.
+function reachable(bot, id, depth) {
   const have = count(bot, nameOf(bot, id))
-  if (have >= need) return 1
-  let best = have / need
+  if (!depth) return have
+  let best = 0
   for (const r of bot.recipesAll(id, null, true)) {
-    const per = r.result.count
     let m = Infinity
-    for (const d of r.delta) {
-      if (d.count >= 0) continue
-      m = Math.min(m, count(bot, nameOf(bot, d.id)) / -d.count)
-    }
-    best = Math.max(best, Math.min(1, (have + Math.floor(m) * per) / need))
+    for (const d of r.delta) if (d.count < 0 && m > 0) m = Math.min(m, Math.floor(reachable(bot, d.id, depth - 1) / -d.count))
+    if (m < Infinity) best = Math.max(best, m * r.result.count)
   }
-  return best
+  return have + best
 }
 
 // Make sure we hold at least `n` of `name`, crafting it (and any craftable

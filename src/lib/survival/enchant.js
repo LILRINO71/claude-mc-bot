@@ -31,7 +31,7 @@ export function enchantsOf(bot, item) {
   if (!Array.isArray(list)) return Object.entries(list).map(([n, level]) => ({ name: n.replace('minecraft:', ''), level }))
   return list.map((e) => ({ name: e.name ?? bot.registry.enchantments?.[e.id]?.name ?? String(e.id), level: e.level ?? e.lvl }))
 }
-const pieceOf = (bot, kind) => [...bot.inventory.slots.slice(5, 9), ...bot.inventory.items()].find((i) => i?.name === `diamond_${kind}`)
+const pieceOf = (bot, kind) => [...bot.inventory.slots.slice(5, 9), ...bot.inventory.items()].find((i) => i?.name === `diamond_${kind}` || i?.name === `netherite_${kind}`)
 export const plain = (bot) => ORDER.filter((k) => { const i = pieceOf(bot, k); return i && !enchantsOf(bot, i).length })
 
 // ---------- books ----------
@@ -238,7 +238,7 @@ export async function diamondMax(S, h) {
   const marks = {}
   const mark = (k) => { marks[k] = Math.round((Date.now() - t0) / 1000); log('survival', `enchanted: ${k} at ${marks[k]} s`) }
   bot.wanted = (n) => WANTED.test(n)
-  await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
+  if (!ORDER.every((k) => pieceOf(bot, k)) || plain(bot).length) await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
   bot.bagKeeps = BAG
   try {
     mark('diamond_set')

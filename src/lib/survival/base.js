@@ -2,7 +2,7 @@
 // round it, and a field with water in the middle. And the way back to it.
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, goto, goals, cobbleCount } from './core.js'
+import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, clearPlant, digAt, placeAt, goto, goals, cobbleCount } from './core.js'
 import { exposed, climb, gatherWood, mine, hunt } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -163,8 +163,8 @@ async function field(S) {
     if (Object.values(SEEDS).includes(up?.name)) continue
     try {
       await goto(S, new goals.GoalNear(p.x, p.y + 1, p.z, 2), { timeout: 8000, tries: 1, dig: false })
-      if (up && up.name !== 'air' && up.boundingBox === 'empty') await digAt(S, over)
       bot.handBusy = true
+      if (up && up.name !== 'air') await bot.dig(up, true) // grass, flowers or snow
       if (/^(dirt|grass_block|dirt_path)$/.test(bot.blockAt(p)?.name)) {
         await bot.equip(hoe(), 'hand')
         await bot.lookAt(p.offset(0.5, 1, 0.5), true)
@@ -189,7 +189,7 @@ const soil = (c, [rx, rz] = [2, 2]) => { const out = []; for (let x = -rx; x <= 
 function flat(S) {
   const { bot } = S
   const h = S.home
-  const ground = (p) => /^(grass_block|dirt)$/.test(bot.blockAt(p)?.name ?? '') && bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty' && !/water|lava|torch/.test(bot.blockAt(p.offset(0, 1, 0)).name) && bot.blockAt(p.offset(0, 2, 0))?.boundingBox === 'empty'
+  const ground = (p) => /^(grass_block|dirt)$/.test(bot.blockAt(p)?.name ?? '') && (bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty' || bot.blockAt(p.offset(0, 1, 0))?.name === 'snow') && !/water|lava|torch/.test(bot.blockAt(p.offset(0, 1, 0)).name) && bot.blockAt(p.offset(0, 2, 0))?.boundingBox === 'empty'
   for (const size of [[2, 2], [1, 2], [2, 1], [1, 1]]) {
     const list = []
     for (let x = -20; x <= 20; x++) for (let z = -20; z <= 20; z++) for (let y = -5; y <= 3; y++) {
@@ -227,7 +227,7 @@ async function seeds(S, n) {
     if (!ids.includes(bot.blockAt(p)?.type)) continue
     try {
       await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 8000, tries: 1, dig: false })
-      await digAt(S, p)
+      await clearPlant(S, p)
       if (Math.random() < 0.2) await collectDrops(S, p, 5, 2000)
     } catch (err) { quiet(err) }
   }

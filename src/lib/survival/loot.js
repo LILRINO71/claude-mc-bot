@@ -131,7 +131,9 @@ export function watchGifts(S, onGift) {
     const gifts = {}
     if (seen) for (const [n, c] of Object.entries(have)) {
       const most = Math.max(0, ...(seen[n] ?? []).map(([k]) => k))
-      if (quiet && c > most && now - (own.get(n) ?? 0) > 3000) gifts[n] = c - most
+      // Our own bucket, emptied or filled a moment ago.
+      const poured = /bucket$/.test(n) && Object.keys(seen).some((o) => o !== n && /bucket$/.test(o) && (have[o] ?? 0) < Math.max(0, ...seen[o].map(([k]) => k)))
+      if (quiet && c > most && !poured && now - (own.get(n) ?? 0) > 3000) gifts[n] = c - most
     }
     seen ??= {}
     for (const n of new Set([...Object.keys(have), ...Object.keys(seen)])) seen[n] = [...(seen[n] ?? []).filter(([, t]) => now - t < 5000), [have[n] ?? 0, now]]
