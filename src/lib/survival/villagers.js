@@ -484,16 +484,41 @@ export async function gatherEmeralds(S, want = 32, opts = {}) {
   try { return await earnEmeralds(S, want, opts) } finally { bot.wanted = others }
 }
 
+// What giving them work takes: wood, a pickaxe that lasts, some iron and flint. One
+// came to its village with a worn pickaxe, no wood and no iron, and stood there for
+// an hour with nothing to sell and nothing to make a work station of.
+async function outfit(S) {
+  const { bot } = S
+  const step = async (what, fn) => { try { await fn() } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `${what} for the village: ${err.message}`) } }
+  if (plankEquiv(bot) < 32) await step('wood', () => gatherWood(S, 8))
+  const uses = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe')).reduce((n, i) => n + (i.maxDurability ?? 0) - (i.durabilityUsed ?? 0), 0)
+  if (uses < 200) {
+    const k = count(bot, 'diamond') >= 3 ? 'diamond_pickaxe' : count(bot, 'iron_ingot') >= 3 ? 'iron_pickaxe' : 'stone_pickaxe'
+    await step('a pickaxe', () => ensureItem(S, k, count(bot, k) + 1))
+  }
+  if (!has(bot, 'smithing_table') && count(bot, 'iron_ingot') < 2) {
+    await step('iron', async () => {
+      if (count(bot, 'raw_iron') < 2) await mine(S, 'iron', 8)
+      await smelt(S, 'raw_iron', Math.min(8, count(bot, 'raw_iron')))
+      await pickUpPlaced(S, 'furnace')
+    })
+  }
+  const gravel = () => bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40 })
+  if (!has(bot, 'fletching_table') && count(bot, 'flint') < 2 && gravel()) await step('flint', () => getFlint(S, 2))
+}
+
 async function earnEmeralds(S, want, { minutes = 40 } = {}) {
   const { bot } = S
   let empty = 0
   let end = Date.now() + minutes * 60000
   let idle = 0
+  let ready = false
   while (count(bot, 'emerald') < want) {
     check(S)
     if (Date.now() > end) throw new Error(`emeralds: ${count(bot, 'emerald')} of ${want} in ${minutes} minutes`)
     await waitCombat(S)
     if (!awake(bot)) { await S.nightGuard?.(); if (isNight(bot) && !exposed(bot)) await S.workBelow?.(); await sleep(1000); if (!awake(bot)) continue }
+    if (!ready) { ready = true; await outfit(S) }
     try { await toVillage(S) } catch (err) {
       if (err instanceof Abort || ++empty > 6) throw err
       S.log('trade', `${err.message}: on to the next village`)

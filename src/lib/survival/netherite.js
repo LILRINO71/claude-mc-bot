@@ -404,6 +404,13 @@ async function chain(S, h) {
   mark('scrap')
   if (!templates()) {
     await h.attempt('template', () => findTemplate(S), 6)
+    // Out of the bastion before anything else. One dug the netherrack for the copies
+    // out of the wall between itself and a brute, and was dead three seconds later.
+    const o = bot.entity.position.floored()
+    const away = { end: (x, y, z) => Math.hypot(x - o.x, z - o.z) >= 20 || y <= o.y - 12, h: (x, y, z) => Math.max(0, Math.min(20 - Math.hypot(x - o.x, z - o.z), y - o.y + 12)) * 4 }
+    for (const strict of [true, false]) {
+      try { await tunnel(S, () => away, { strict }); break } catch (err) { if (err instanceof Abort) throw err; log('survival', `out of the bastion: ${err.message}`) }
+    }
     mark('template')
   }
   await h.attempt('netherite', async () => {
