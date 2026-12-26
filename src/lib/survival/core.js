@@ -713,6 +713,7 @@ export async function digDownPillar(S) {
     if (b?.boundingBox !== 'block' || !b.diggable || S.keep?.(p) || liquidNear(bot, p, ['lava', 'water']) || dropAt(bot, p) > 3) break
     if (!i) S.log('survival', 'on a pillar with no other way down: digging it away')
     await waitCombat(S)
+    await mealOver(S)
     bot.handBusy = true
     try { await equipFor(S, b); if (!(await digBlock(S, b))) break } finally { bot.handBusy = false }
     for (let k = 0; k < 20 && (bot.entity.position.y > p.y + 0.1 || !bot.entity.onGround); k++) await sleep(50)
@@ -772,6 +773,14 @@ export function attacker(bot, range = 4.5) {
   const t = c?.defenseTarget?.()
   if (!t || t.position.distanceTo(bot.entity.position) > range && t.name !== 'creeper') return null
   return c.canSee && !c.canSee(t) ? null : t
+}
+
+// A meal takes 1.6 s and starts in the gap between two blocks. Whoever takes the
+// hand then ends it, and the next try the same way: more meals were lost like
+// that than eaten. Call it before handBusy is set, the meal clears that flag.
+export async function mealOver(S) {
+  const { bot } = S
+  while (bot.meal && !attacker(bot) && !S.task?.aborted) await Promise.race([bot.meal, sleep(100)])
 }
 
 // Before the hands are taken for something that takes a while: the combat reflex
@@ -858,6 +867,7 @@ export async function digAt(S, pos, { reach = false } = {}) {
       // a fight moved us away
       await goto(S, reach ? new GoalReach(pos) : new GoalAdjacent(pos), { timeout: 20000, tries: 1 })
     }
+    await mealOver(S)
     bot.handBusy = true
     try {
       if (!(await equipFor(S, block))) throw new Error(`no tool can harvest ${block.name}`)
@@ -893,6 +903,9 @@ export async function collectDrops(S, pos, radius = 6, maxMs = 8000) {
   const bot = S.bot
   const end = Date.now() + maxMs
   await sleep(250)
+  // With a full bag the drops stay where they are: one bot starved beside the
+  // meat of nine pigs.
+  if (!bot.inventory.emptySlotCount()) await dropJunk(bot, 3)
   const tried = new Set()
   while (Date.now() < end) {
     check(S)
@@ -992,6 +1005,7 @@ export async function placeAt(S, itemName, pos) {
   await clearPlant(S, pos)
   const item = findItem(bot, itemName)
   if (!item) throw new Error(`no ${itemName} to place`)
+  await mealOver(S)
   bot.handBusy = true
   try {
     await bot.equip(item, 'hand')

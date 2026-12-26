@@ -6,7 +6,7 @@
 //  - never open a block that touches lava or water;
 //  - never dig straight down unless the landing is known to be solid ground.
 
-import { Abort, check, sleep, waitCombat, equipFor, attacker, count, findItem, tierOf, placeAt, dropJunk, bestTool, Vec3 } from './core.js'
+import { Abort, check, sleep, waitCombat, equipFor, mealOver, attacker, count, findItem, tierOf, placeAt, dropJunk, bestTool, Vec3 } from './core.js'
 import { toolUpkeep, trail } from './extra.js'
 import { ensurePickaxe } from './gather.js'
 
@@ -391,6 +391,7 @@ async function follow(S, steps) {
     const item = findItem(bot, (n) => FILL.includes(n))
     const below = bot.blockAt(new Vec3(s.x, s.y - 2, s.z))
     if (!item || below?.boundingBox !== 'block' || attacker(bot)) return false
+    await mealOver(S)
     rising = true
     bot.handBusy = true
     try {
@@ -594,6 +595,7 @@ async function meal(S) {
 
 async function digOne(S, block) {
   const bot = S.bot
+  await mealOver(S)
   if (attacker(bot)) return false
   bot.handBusy = true
   try {
