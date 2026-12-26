@@ -545,16 +545,19 @@ export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
     const folk = movable(S)
     const heart = amid(folk)
     cells = Math.min(cells, Math.max(1, folk.length))
-    let list = await takeStations(S, cells)
+    let list = await takeStations(S, 99)
+    // Two of a trade only when there is nothing else.
+    list = [...new Set(list)].concat(list.filter((k, i) => list.indexOf(k) !== i))
     for (const k of ['fletching_table', 'composter', 'smithing_table', 'barrel']) {
-      if (list.length >= cells) break
-      try { await ensureItem(S, k, 1); list = [...list, k] } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `${k}: ${err.message}`) }
+      if (new Set(list).size >= cells) break
+      if (list.includes(k)) continue
+      try { await ensureItem(S, k, 1); list = [k, ...list] } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `${k}: ${err.message}`) }
     }
     if (!list.length) throw new Error('no work stations for a hall')
     // one of each first, and the ones who sell best in front
     const best = ['lectern', 'fletching_table', 'blast_furnace', 'smithing_table', 'grindstone', 'composter', 'brewing_stand', 'stonecutter']
+    list = [...new Set(list)].concat(list.filter((k, i) => list.indexOf(k) !== i)).slice(0, cells)
     list.sort((a, b) => (best.indexOf(a) + 99) % 99 - (best.indexOf(b) + 99) % 99)
-    list = list.slice(0, cells)
     const plan = hallPlan(list)
     const stones = 20 + list.length * 18 + 16
     if (cobbleCount(bot) < stones) await mine(S, 'stone', stones - cobbleCount(bot))
