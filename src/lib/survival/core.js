@@ -418,7 +418,8 @@ async function wallUp(S) {
   const wall = bot.reflex?.wall
   if (!wall || wall.on || wall.busy || bot.reflex.combat.explicit || Date.now() < (S.wallAfter ?? 0)) return false
   const group = wall.group()
-  if (!group && (bot.health > 11 || !canHeal(bot))) return false
+  // Also when we cannot heal: we hit them through a hole, and nobody outruns an enderman.
+  if (!group && bot.health > 11) return false
   const foe = group ?? hostiles(bot, 7).find((e) => e.name !== 'creeper')
   // A player digs through our wall in a second, and hits us while we build it.
   if (foe?.type === 'player') return false
@@ -460,7 +461,7 @@ function outmatched(bot) {
   return pack && (!armed && bot.health <= 16 || bare && bot.health <= 10)
 }
 
-const RANGED = /skeleton|stray|bogged|pillager|witch|blaze/
+const RANGED = /skeleton|stray|bogged|parched|pillager|witch|blaze/
 
 // Polar bears with a cub attack whoever comes near: 6 damage a hit and 30 HP.
 // They are slower than a sprinting player, so keep away and run. The same goes
@@ -748,6 +749,14 @@ export function attacker(bot, range = 4.5) {
   const t = c?.defenseTarget?.()
   if (!t || t.position.distanceTo(bot.entity.position) > range && t.name !== 'creeper') return null
   return c.canSee && !c.canSee(t) ? null : t
+}
+
+// Before the hands are taken for something that takes a while: the combat reflex
+// does nothing until they are free again. An enderman hit us three times while
+// we made one furnace after the other.
+async function fightFirst(S) {
+  const c = S.bot.reflex?.combat
+  for (const end = Date.now() + 15000; c?.enabled && !S.bot.hazard && !S.hurry && attacker(S.bot) && Date.now() < end;) { check(S); await sleep(50) }
 }
 
 // bot.dig that lets go when a mob comes close. handBusy keeps the combat
@@ -1064,6 +1073,7 @@ async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
   await makeRoom(bot, 3)
+  await fightFirst(S)
   const fits = bot.inventory.items().some((i) => i.type === resId && i.count + recipe.result.count <= i.stackSize)
   if (!fits && !bot.inventory.emptySlotCount()) throw new Error('the bag is full') // the result would fall on the floor
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)

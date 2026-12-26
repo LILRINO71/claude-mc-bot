@@ -549,6 +549,7 @@ export const ORES = {
   lapis: { blocks: ['lapis_ore', 'deepslate_lapis_ore'], drop: 'lapis_lazuli', y: 0, tier: 1 },
   emerald: { blocks: ['emerald_ore', 'deepslate_emerald_ore'], drop: 'emerald', y: 100, low: 40, tier: 2 },
   stone: { blocks: ['stone', 'deepslate', 'cobblestone'], drop: COBBLE, y: 50, tier: 0 },
+  quartz: { blocks: ['nether_quartz_ore'], drop: 'quartz', y: 16, tier: 0 },
   ancient_debris: { blocks: ['ancient_debris'], drop: 'ancient_debris', y: 16, tier: 3 },
 }
 // Y levels checked against the wiki ore pages: see ORE_INFO in extra.js.

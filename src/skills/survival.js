@@ -7,7 +7,7 @@
 
 import {
   Abort, Restart, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
-  attacker, hostiles, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
+  attacker, hostiles, waitCombat, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
 import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { roam } from '../lib/survival/surface.js'
@@ -701,6 +701,8 @@ export async function install(bot, log) {
     const end = Date.now() + 240000
     while (Date.now() < end && (low() || foodCount(bot) < 3)) {
       try {
+        // Not out of the wall to those who wait before it.
+        if (bot.health < 12 && hostiles(bot, 10).some((e) => e.name !== 'creeper')) { await waitCombat(S); await sleep(300); continue }
         await nightGuard()
         if (!(await hunt(S, undefined, 64))) await seekGame(S)
       } catch (err) { if (err instanceof Abort) throw err; log('survival', `food: ${err.message}`); await sleep(500) }

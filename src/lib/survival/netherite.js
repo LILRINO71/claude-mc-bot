@@ -19,7 +19,7 @@ const DROP = Object.fromEntries(Object.entries(ORES).filter(([k]) => k !== 'ston
 
 // Mine several ores in one trip, always the one that is quickest to get to.
 // wants: { drop name: how many to hold }.
-export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, extra = [], enough = null } = {}) {
+export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, extra = [], enough = null, xp = false } = {}) {
   const { bot } = S
   const t0 = Date.now()
   const id = (n) => bot.registry.blocksByName[n].id
@@ -59,6 +59,16 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
         const total = () => Object.keys(wants).reduce((n, d) => n + count(bot, d), 0)
         const had = total()
         const ore = bot.blockAt(p)?.name
+        if (xp) {
+          // Only for the levels: all we see from here, and no wait for what falls out. The orbs come to us.
+          const eye = bot.entity.position.offset(0, 1.62, 0)
+          for (const q of [p, ...list.filter((o) => o !== p && o.offset(0.5, 0.5, 0.5).distanceTo(eye) < 4.3 && bot.canSeeBlock(bot.blockAt(o)))]) {
+            try { await digAt(S, q, { reach: true }) } catch (err) { if (err instanceof Abort) throw err }
+            if (bot.blockAt(q)?.name === ore) S.bad.add(`${q.x},${q.y},${q.z}`)
+          }
+          fails = 0
+          continue
+        }
         for (let k = 0; k < 3; k++) {
           await digAt(S, p)
           for (let i = 0; i < 16 && total() === had; i++) await sleep(50)

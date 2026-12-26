@@ -13,7 +13,7 @@
 
 import { Vec3 } from 'vec3'
 import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
-import { exposed, isNight, gatherWood, mine } from './gather.js'
+import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
 import { getFlint } from './netherite.js'
@@ -237,11 +237,19 @@ export async function buy(S, item, n = 1, { max = 64 } = {}) {
 
 // ---------- emeralds ----------
 
+// What those near us still buy for emeralds: [{ t: '32 stick -> 1 emerald', left }].
+const asked = (S) => [...(S.offers?.values() ?? [])].filter((o) => o.at.distanceTo(S.bot.entity.position) < 96)
+  .flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
+
 async function toVillage(S) {
   const { bot } = S
+  // Out of the mine first: nobody can be walked to from below.
+  const above = villagers(bot)[0]
+  if (above && !exposed(bot) && above.position.y - bot.entity.position.y > 5) await climb(S)
   const folk = () => villagers(bot, 48).length
   // One at the edge of it is not the village: go in once, to where the most live.
-  const heart = folk() && folk() < 4 && nearestPlace(bot, 'village', (q) => q.d > 160 || S.bad.has(`heart ${q.x},${q.z}`))
+  // Not away from one who buys what we can always make or dig.
+  const heart = folk() && folk() < 4 && !asked(S).some((o) => /^\d+ (stick|coal) /.test(o.t)) && nearestPlace(bot, 'village', (q) => q.d > 160 || S.bad.has(`heart ${q.x},${q.z}`))
   if (heart && !S.hall) { S.bad.add(`heart ${heart.x},${heart.z}`); if (heart.d > 24) await walkNear(S, heart, 12) }
   if (folk()) return
   if (S.hall) { await walkNear(S, S.hall.cells[0], 8); if (villagers(bot, 48).length) return }
@@ -314,7 +322,7 @@ export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
 // the offers we have seen ask for.
 async function earn(S, jobs, short) {
   const { bot } = S
-  const asks = [...(S.offers?.values() ?? [])].flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
+  const asks = asked(S)
   const buys = (n) => asks.some((o) => new RegExp(`^\\d+ ${n} `).test(o.t))
   // Give those without work a job, and let them think again until they buy what
   // we can bring: sticks first, then coal, then crops.
@@ -324,7 +332,9 @@ async function earn(S, jobs, short) {
     try {
       if (!has(bot, table)) {
         if (table === 'fletching_table' && count(bot, 'flint') < 2) {
-          if (!bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40 })) continue
+          // Not from deep down: that takes longer than another trade.
+          const y = bot.entity.position.y - 8
+          if (!bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40, useExtraInfo: (b) => b.position.y > y })) continue
           await getFlint(S, 2)
         }
         await ensureItem(S, table, 1)

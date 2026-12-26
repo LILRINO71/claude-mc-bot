@@ -182,12 +182,13 @@ export async function gatherLevels(S, level) {
   const { bot } = S
   const t0 = Date.now()
   const from = bot.experience.level
+  const nether = /nether/.test(bot.game.dimension)
   while (bot.experience.level < level) {
     check(S)
-    // Redstone is worth nothing to us: throw it out before it fills the bag.
-    for (const i of bot.inventory.items().filter((x) => x.name === 'redstone')) { try { await bot.tossStack(i) } catch {} }
-    const wants = { redstone: 220, lapis_lazuli: count(bot, 'lapis_lazuli') + 64, diamond: count(bot, 'diamond') + 64 }
-    await gatherOres(S, wants, { enough: () => bot.experience.level >= level || count(bot, 'redstone') >= 200, maxMs: 20 * 60000 })
+    // Redstone and quartz are worth nothing to us: throw them out before they fill the bag.
+    for (const i of bot.inventory.items().filter((x) => x.name === 'redstone' || x.name === 'quartz')) { try { await bot.tossStack(i) } catch {} }
+    const wants = nether ? { quartz: 220 } : { redstone: 220, lapis_lazuli: count(bot, 'lapis_lazuli') + 64, diamond: count(bot, 'diamond') + 64 }
+    await gatherOres(S, wants, { enough: () => bot.experience.level >= level || count(bot, 'redstone') + count(bot, 'quartz') >= 200, maxMs: 20 * 60000, xp: true })
   }
   S.log('survival', `level ${from} to ${bot.experience.level} in ${Math.round((Date.now() - t0) / 1000)} s`)
 }
@@ -268,7 +269,8 @@ export async function diamondMax(S, h) {
       await h.attempt('table', async () => {
         await ensureItem(S, 'book', booksLeft(bot) + count(bot, 'book'))
         if (tableLeft(bot)) await ensureItem(S, 'enchanting_table', 1)
-        await ensureItem(S, 'bookshelf', SHELVES)
+        // One by one: each takes one kind of wood, and we have a few planks of many.
+        while (count(bot, 'bookshelf') < SHELVES) await ensureItem(S, 'bookshelf', count(bot, 'bookshelf') + 1)
         await pickUpPlaced(S, 'crafting_table')
       }, 4)
       mark('table')
