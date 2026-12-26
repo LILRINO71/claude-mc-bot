@@ -132,11 +132,11 @@ export function install(bot, log) {
       if (!p.origin) {
         const me = bot.entity.position
         const about = at ?? { x: me.x, z: me.z }
-        const look = (radius) => pickSite(bot, p.cells, about, { radius, sunk: p.sunk, stop: () => check(S) })
+        const look = (radius) => pickSite(bot, p.cells, about, { radius, sunk: p.sunk, stop: () => check(S), extra: a.siteCost })
         // Near first. Without a radius from the caller, wider when there is
         // nothing level or the door would open onto a drop or a bank.
         let s = null
-        try { s = await look(Number(a.radius ?? (at ? 6 : 14))) } catch (err) { if (a.radius !== undefined || err instanceof Abort) throw err }
+        try { s = await look(Number(a.radius ?? (a.siteCost ? 20 : at ? 6 : 14))) } catch (err) { if (a.radius !== undefined || err instanceof Abort) throw err }
         if (!s || !s.way && a.radius === undefined) s = await look(40).catch((err) => { if (s && !(err instanceof Abort)) return s; throw err })
         p.origin = { x: s.x, y: s.y, z: s.z }
         sites.set(p.id, { origin: p.origin, furniture: p.furniture })

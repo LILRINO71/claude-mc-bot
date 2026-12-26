@@ -723,6 +723,64 @@ const inCell = (c, v) => { const p = v.position.floored(); return p.x === c.x &&
 const movable = (S, r = 48) => villagers(S.bot, r).filter((v) => villagerOf(v).job !== 'nitwit' && villagerOf(v).level < 2 && !S.bad.has(`keeps ${v.uuid ?? v.id}`))
 const amid = (list) => { const near = (v) => list.filter((o) => o.position.distanceTo(v.position) < 24).length; return [...list].sort((a, b) => near(b) - near(a))[0]?.position.clone() }
 
+// Where the villagers in `list` can walk to: "x,y,z" of the feet, and how many of them
+// get there. One block up, three down, doors open to them.
+function walks(bot, list, r = 40, most = 6000) {
+  const open = new Map()
+  const free = (x, y, z) => {
+    const k = `${x},${y},${z}`
+    if (!open.has(k)) { const b = bot.blockAt(new Vec3(x, y, z)); open.set(k, b ? (b.name === 'water' || b.name === 'lava' ? 2 : b.boundingBox === 'empty' || /_door$/.test(b.name) ? 1 : 0) : 2) }
+    return open.get(k)
+  }
+  const stand = (x, y, z) => free(x, y, z) === 1 && free(x, y + 1, z) === 1 && !free(x, y - 1, z)
+  const all = new Map()
+  for (const v of list) {
+    const s = v.position.offset(0, 0.2, 0).floored()
+    const queue = [[s.x, s.y, s.z]]
+    const seen = new Set([`${s.x},${s.y},${s.z}`])
+    for (let i = 0; i < queue.length && queue.length < most; i++) {
+      const [x, y, z] = queue[i]
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1, -1, -2, -3]) {
+        const c = [x + dx, y + dy, z + dz]
+        const k = c.join()
+        if (Math.abs(c[0] - s.x) > r || Math.abs(c[2] - s.z) > r || !stand(...c)) continue
+        if (dy > 0 && free(x, y + 2, z) !== 1 || dy < 0 && ![0, 1].every((n) => free(c[0], y + n, c[2]) === 1)) continue
+        if (!seen.has(k)) { seen.add(k); queue.push(c) }
+        break
+      }
+    }
+    for (const k of seen) all.set(k, (all.get(k) ?? 0) + 1)
+  }
+  return all
+}
+
+// Four of seven stood in a hole two deep that we had dug ourselves on an earlier visit.
+// One block off its edge is a step they can take.
+async function helpOut(S) {
+  const { bot } = S
+  const solid = (p) => bot.blockAt(p)?.boundingBox === 'block'
+  const free = (p) => bot.blockAt(p)?.boundingBox === 'empty'
+  for (const v of movable(S)) {
+    const here = walks(bot, [v])
+    if (here.size > 150) continue
+    let edge = null
+    for (const k of here.keys()) {
+      const c = new Vec3(...k.split(',').map(Number))
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const n = c.offset(dx, 1, dz)
+        const m = c.offset(2 * dx, 1, 2 * dz)
+        if (!solid(n) || !solid(n.offset(0, -1, 0)) || !free(n.offset(0, 1, 0)) || !free(n.offset(0, 2, 0)) || !free(c.offset(0, 2, 0))) continue
+        if (!solid(m) || !free(m.offset(0, 1, 0)) || !free(m.offset(0, 2, 0)) || !/dirt|grass|stone|sand|gravel|path|ite$/.test(bot.blockAt(n).name)) continue
+        const out = walks(bot, [{ position: m.offset(0.5, 1, 0.5) }]).size
+        if (out > 150) { edge = n; break }
+      }
+      if (edge) break
+    }
+    if (!edge) continue
+    try { await digAt(S, edge, { reach: true }); S.log('hall', `a step out of the hole at ${edge} for the ${villagerOf(v).job}`) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `step at ${edge}: ${err.message}`) }
+  }
+}
+
 // A village with enough of them. The nearest one had a single one left once, and
 // the hall stood empty for twenty minutes.
 async function hallVillage(S, n) {
@@ -781,7 +839,16 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
     if (cobbleCount(bot) < stones) await mine(S, 'stone', stones - cobbleCount(bot))
     // They look for work no further than 48 blocks away: right among them.
     await walkNear(S, amid(movable(S)) ?? heart, 8)
-    const { origin } = await bot.raise(S, { name: 'trading hall', ...plan })
+    // They came to within three blocks once and stood below a bank for the whole time:
+    // it has to be a place they can walk to, on the side that is open.
+    await helpOut(S)
+    const near = movable(S)
+    const paths = walks(bot, near)
+    const want = Math.min(near.length, list.length)
+    const siteCost = (x, y, z) => 60 * Math.max(0, want - Math.max(...[-1, 0, 1].map((n) => paths.get(`${x + list.length},${y + n},${z - 1}`) ?? 0)))
+    const middle = amid(near) ?? heart
+    const { origin } = await bot.raise(S, { name: 'trading hall', at: { x: middle.x, z: middle.z }, siteCost, ...plan })
+    S.log('hall', `${Math.max(...[-1, 0, 1].map((n) => paths.get(`${origin.x + list.length},${origin.y + n},${origin.z - 1}`) ?? 0))} of ${near.length} can walk to it`)
     const o = new Vec3(origin.x, origin.y, origin.z)
     S.hall = { origin: o, stations: list, cells: list.map((_, i) => o.offset(2 * i + 1, 0, 2)), back: new Vec3(0, 0, -2), front: new Vec3(0, 0, 2), closed: new Set() }
     for (const [i] of list.entries()) S.placed.push(o.offset(2 * i + 1, 0, 3))
@@ -806,9 +873,14 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
   for (const c of h.cells) await footing(c)
   let lone = Date.now()
   let last = lone
+  let told = Date.now()
   while (h.closed.size < h.cells.length && Date.now() < end) {
     check(S)
     await waitCombat(S)
+    if (Date.now() - told > 60000) {
+      told = Date.now()
+      S.log('hall', `outside: ${villagers(bot, 64).map((v) => `${villagerOf(v).job} ${v.position.minus(h.origin).floored()}`).join(' ') || 'nobody'}`)
+    }
     if (movable(S, 64).some((v) => v.position.distanceTo(h.origin) < 48)) lone = Date.now()
     if (Date.now() - lone > 90000 || h.closed.size && Date.now() - last > 360000) break // the rest is not coming
     if (isNight(bot)) { await S.nightGuard?.(); await sleep(500); continue }

@@ -35,8 +35,9 @@ function column(bot, x, z, yFrom, roofed) {
 }
 
 // cells: the plan. at: {x, z} the wanted middle. Returns the plan's origin
-// (north-west bottom corner) or throws.
-export async function pickSite(bot, cells, at, { radius, sunk, stop }) {
+// (north-west bottom corner) or throws. extra(x, y, z): what else speaks against
+// an origin, in the same unit as a block to move.
+export async function pickSite(bot, cells, at, { radius, sunk, stop, extra }) {
   const feet = new Set(cells.filter((c) => c.names).map((c) => `${c.x},${c.z}`))
   const foot = [...feet].map((k) => k.split(',').map(Number))
   const w = Math.max(...foot.map((f) => f[0])) + 1
@@ -90,6 +91,7 @@ export async function pickSite(bot, cells, at, { radius, sunk, stop }) {
       if (!way) cost += 60
       if ([...under, ...ring].some((c) => c.wet >= y) || behind.some(([x, z]) => col(x0 + x, z0 + z)?.wet > y)) cost += 100
       cost += Math.hypot(ox, oz) * 0.02 * foot.length
+      if (extra && perColumn <= MAX_COST) cost += extra(x0, sunk ? y : y + 1, z0)
       if (perColumn <= MAX_COST && (!best || cost < best.cost)) best = { x: x0, y: sunk ? y : y + 1, z: z0, cost, perColumn, way }
     }
     // No room in this cave: once more for the open ground above it.
