@@ -1069,6 +1069,59 @@ async function emptyCursor(bot, always = false) {
   await resync(bot)
 }
 
+// Many at once, as a player does it: whole stacks spread over the grid, then the
+// result clicked again and again. The server does the arithmetic and tells us the
+// outcome. One stack of each ingredient a round; returns how often it crafted.
+async function craftMany(S, recipe, table, times) {
+  const bot = S.bot
+  await makeRoom(bot, 3)
+  await fightFirst(S)
+  if (!bot.inventory.emptySlotCount()) return 0
+  const wide = table ? 3 : 2
+  const cells = new Map() // item id -> the slots of the grid it goes to
+  const put = (id, slot) => { if (id !== -1) cells.set(id, [...(cells.get(id) ?? []), slot]) }
+  if (recipe.inShape) recipe.inShape.forEach((row, y) => row.forEach((c, x) => put(c.id, 1 + x + wide * y)))
+  else recipe.ingredients.forEach((c, i) => put(c.id, 1 + i))
+  bot.handBusy = true
+  let w = bot.inventory
+  try {
+    if (table) {
+      const opened = new Promise((resolve) => bot.once('windowOpen', resolve))
+      bot.activateBlock(table)
+      w = await Promise.race([opened, sleep(3000)])
+      if (!w) return 0
+    } else await emptyCursor(bot)
+    const click = (slot, mouseButton, mode) => bot._client.write('window_click', { windowId: w.id, stateId: -1, slot, mouseButton, mode, changedSlots: [], cursorItem: undefined })
+    let n = Math.min(times, Math.floor(bot.registry.items[recipe.result.id].stackSize / recipe.result.count))
+    const from = new Map()
+    for (const [id, to] of cells) {
+      const stack = w.slots.slice(w.inventoryStart, w.inventoryEnd).filter((i) => i?.type === id).sort((a, b) => b.count - a.count)[0]
+      n = Math.min(n, Math.floor((stack?.count ?? 0) / to.length))
+      from.set(id, stack?.slot)
+    }
+    if (n < 1) return 0
+    for (const [id, to] of cells) {
+      click(from.get(id), 0, 0)
+      if (to.length === 1) click(to[0], 0, 0)
+      else {
+        click(-999, 0, 5)
+        for (const s of to) click(s, 1, 5)
+        click(-999, 2, 5)
+        click(from.get(id), 0, 0) // the rest goes back
+      }
+    }
+    for (let i = 0; i < n; i++) click(0, 0, 0)
+    await Promise.race([bot._syncWindow(w), sleep(1500)])
+    return n
+  } finally {
+    // Closing puts the cursor and the grid back into the bag.
+    if (w) { try { bot.closeWindow(w) } catch {} }
+    bot.inventory.selectedItem = null
+    await resync(bot)
+    bot.handBusy = false
+  }
+}
+
 async function craftOnce(S, recipe, table) {
   const bot = S.bot
   const resId = recipe.result.id
@@ -1159,7 +1212,11 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
     return { r, score: score / Math.max(1, ings.length), ings }
   }).sort((a, b) => b.score - a.score)
   let lastErr = null
+  const others = bot.wanted
   for (const { r, ings } of scored.slice(0, 3)) {
+    // Making room threw the leather out that the next book needed.
+    const parts = new Set([name, ...ings.map((g) => nameOf(bot, g.id))])
+    bot.wanted = (k) => parts.has(k) || !!others?.(k)
     try {
       // table first: making it can eat the planks this recipe needs
       let table = null
@@ -1170,6 +1227,12 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
       while (count(bot, name) < n) {
         check(S)
         if (++guard > 64) throw new Error(`craft loop for ${name}`)
+        const times = Math.ceil((n - count(bot, name)) / r.result.count)
+        if (times > 2 && !fails && !r.outShape && r.delta.every((d) => bot.registry.items[d.id].stackSize > 1)) {
+          const had = count(bot, name)
+          await craftMany(S, r, table, times)
+          if (count(bot, name) > had) continue
+        }
         const ok = await craftOnce(S, r, table).catch((e) => { S.log('survival', `craft ${name}: ${e.message}`); return false })
         if (ok) fails = 0
         else {
@@ -1187,7 +1250,7 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
       if (err instanceof Abort) throw err
       lastErr ??= err // keep the error of the best-scored recipe
       S.log('survival', `craft ${name} variant failed: ${err.message}`)
-    }
+    } finally { bot.wanted = others }
   }
   throw lastErr ?? new Error(`cannot craft ${name}`)
 }
