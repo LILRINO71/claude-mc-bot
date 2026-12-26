@@ -78,6 +78,27 @@ export function isHostile(e) {
   return e.type === 'hostile' || HOSTILE.has(e.name)
 }
 
+// Those a sweep makes an enemy of: an iron golem kills in three hits, through
+// diamond armour, and it comes for whoever hits it or a villager.
+const PEACE = /^(iron_golem|villager|wandering_trader|trader_llama|llama|wolf|piglin|zombified_piglin|enderman|polar_bear|bee|panda|dolphin)$/
+const golems = new Map() // id -> until when it is after us
+export const golemAfterUs = (bot, e) => {
+  if (e.name !== 'iron_golem' || !e.isValid) return false
+  if (golems.get(e.id) > Date.now()) return true
+  // On the attack, and no monster near that it could mean.
+  return isAngry(e) && !Object.values(bot.entities).some((o) => o !== e && o.isValid && isHostile(o) && o.position.distanceTo(e.position) < 16) && e.position.distanceTo(bot.entity.position) < 12
+}
+
+// Whom a sweeping blow at `t` would hit as well: it takes a sword, full charge
+// and both feet on the ground, and reaches one block round the target.
+export function sweptPeace(bot, t) {
+  if (!/_sword$/.test(bot.heldItem?.name ?? '')) return null
+  const r = (t.width ?? 0.6) / 2 + 1.3
+  return Object.values(bot.entities).find((e) => e !== t && e.isValid && PEACE.test(e.name ?? '') && !(NEUTRAL.has(e.name) && isAngry(e)) &&
+    Math.abs(e.position.x - t.position.x) < r + (e.width ?? 0.6) / 2 && Math.abs(e.position.z - t.position.z) < r + (e.width ?? 0.6) / 2 &&
+    e.position.y < t.position.y + (t.height ?? 1.8) + 0.5 && e.position.y + (e.height ?? 1.8) > t.position.y - 0.5) ?? null
+}
+
 // Distance from our eyes to the closest point of the target's hitbox.
 export function hitboxDistance(bot, target, from = bot.entity.position) {
   const eye = from.offset(0, bot.entity.eyeHeight ?? 1.62, 0)
@@ -200,6 +221,7 @@ export class CombatReflex {
     bot.on('entityHurt', (e, source) => {
       if (!e) return
       this.lastHurt.set(e.id, this.cd.tick)
+      if (e === bot.entity && source?.name === 'iron_golem') golems.set(source.id, Date.now() + 40000)
       if (e === bot.entity && source?.name === 'creeper') { this.stats.blastHits++; this.blastPending = true; this.log('combat', 'hit by a creeper blast') }
       // Whoever hits one of our team has hit us.
       if (this.mate(e) && source?.type === 'player' && source !== bot.entity && !this.mate(source)) this.hitsBy.set(source.id, { n: 2, at: this.cd.tick, hit: this.cd.tick })
@@ -1517,6 +1539,7 @@ export class CombatReflex {
     const swingOk = charged && !cutting && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield && t.equipment?.[0]?.name !== 'crossbow')
     const hasAxe = this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0
     let swung = false
+    const peace = me.onGround && !inWater && sweptPeace(bot, t)
     if (this.cfg.fastStun && blocking && inReach && hasAxe && !this.swapping && now - this.axeTick > 5) {
       // Stun right away: the axe hit needs no charge, and the 12-tick wait for
       // the follow-up starts now instead of after our own charge fills.
@@ -1533,7 +1556,8 @@ export class CombatReflex {
       this.readySince ??= now
       // Wait (at most 6 ticks) for the fall so the hit is a crit.
       const waitCrit = canCrit && !falling && !chase && now - this.readySince < 6 && kind !== 'creeper' && !(kind === 'player' && me.onGround && !this.jumpedFor)
-      if (!waitCrit || falling) {
+      // Beside a golem or a villager only in the air: no sweep from there.
+      if ((!waitCrit || falling) && !(peace && this.sent.onGround && me.onGround)) {
         this.readySince = null
         const crit = canCrit && falling && !chase
         this.lowerShield()
@@ -1607,6 +1631,7 @@ export class CombatReflex {
       bot.lookAt(faceArcher.position.offset(0, (faceArcher.height ?? 1.8) * 0.7, 0), true)
       move = this.remap(move, yaw0, bot.entity.yaw)
     }
+    if (peace && ttr < 1 && inReach) move.jump = true
     this.drive(move)
   }
 }

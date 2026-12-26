@@ -223,6 +223,7 @@ export async function sellTo(S, v) {
       }
     } finally { await closeTrades(S, w) }
     if (!sold) break
+    S.bad.add(`keeps ${v.uuid ?? v.id}`)
     await sleep(2500) // the new level shows a moment after the window is closed
   }
   return count(bot, 'emerald') - before
@@ -514,14 +515,36 @@ export function hallPlan(stations) {
 
 const inCell = (c, v) => { const p = v.position.floored(); return p.x === c.x && p.y === c.y && (p.z === c.z || p.z === c.z - 1) }
 
+// Those who can still take another station: whoever has traded keeps his own.
+const movable = (S, r = 48) => villagers(S.bot, r).filter((v) => villagerOf(v).job !== 'nitwit' && villagerOf(v).level < 2 && !S.bad.has(`keeps ${v.uuid ?? v.id}`))
+const amid = (list) => { const near = (v) => list.filter((o) => o.position.distanceTo(v.position) < 24).length; return [...list].sort((a, b) => near(b) - near(a))[0]?.position.clone() }
+
+// A village with enough of them. The nearest one had a single one left once, and
+// the hall stood empty for twenty minutes.
+async function hallVillage(S, n) {
+  let best = null
+  for (let i = 0; i < 5; i++) {
+    try { await toVillage(S) } catch (err) { if (err instanceof Abort) throw err; if (!/nobody lives/.test(err.message)) break; continue }
+    const list = movable(S)
+    if (list.length > (best?.n ?? 0)) best = { n: list.length, at: amid(list) }
+    if (list.length >= n) return
+    S.log('hall', `${list.length} here could move in, we want ${n}: on to the next village`)
+    crossOff(S)
+    S.folkAt = null
+  }
+  if (!best) throw new Error('nobody for a hall')
+  await walkNear(S, best.at, 8)
+}
+
 export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
   const { bot } = S
   cells = Math.max(1, Math.min(10, cells))
-  await toVillage(S)
-  const folk = villagers(bot, 64).filter((v) => villagerOf(v).job !== 'nitwit')
-  if (!S.hall) {
+  if (S.hall) await toVillage(S)
+  else {
+    await hallVillage(S, Math.min(cells, 3))
+    const folk = movable(S)
+    const heart = amid(folk)
     cells = Math.min(cells, Math.max(1, folk.length))
-    // ones he has traded with keep their work and never come
     let list = await takeStations(S, cells)
     for (const k of ['fletching_table', 'composter', 'smithing_table', 'barrel']) {
       if (list.length >= cells) break
@@ -535,7 +558,8 @@ export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
     const plan = hallPlan(list)
     const stones = 20 + list.length * 18 + 16
     if (cobbleCount(bot) < stones) await mine(S, 'stone', stones - cobbleCount(bot))
-    await toVillage(S)
+    // They look for work no further than 48 blocks away: right among them.
+    await walkNear(S, amid(movable(S)) ?? heart, 8)
     const { origin } = await bot.raise(S, { name: 'trading hall', ...plan })
     const o = new Vec3(origin.x, origin.y, origin.z)
     S.hall = { origin: o, stations: list, cells: list.map((_, i) => o.offset(2 * i + 1, 0, 2)), back: new Vec3(0, 0, -2), front: new Vec3(0, 0, 2), closed: new Set() }
@@ -548,9 +572,12 @@ export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
   S.log('hall', `built at ${h.origin} with ${h.stations.join(', ')}; waiting for them to come in`)
   // Stand aside, but near enough to close a cell at once.
   const wait = h.cells[Math.floor(h.cells.length / 2)].offset(0, 0, -8)
+  let lone = Date.now()
   while (h.closed.size < h.cells.length && Date.now() < end) {
     check(S)
     await waitCombat(S)
+    if (movable(S, 64).some((v) => v.position.distanceTo(h.origin) < 48)) lone = Date.now()
+    if (Date.now() - lone > 90000) break
     if (isNight(bot)) { await S.nightGuard?.(); await sleep(500); continue }
     for (const [i, c] of h.cells.entries()) {
       if (h.closed.has(i) || !who(c)) continue
@@ -564,6 +591,10 @@ export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
     }
     if (bot.entity.position.distanceTo(wait) > 4) await goto(S, new goals.GoalNear(wait.x, wait.y, wait.z, 2), { timeout: 15000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
     await sleep(300)
+  }
+  if (!h.closed.size) {
+    S.hall = null
+    throw new Error('nobody moved into the hall')
   }
   return { cells: h.cells.length, taken: h.closed.size, stations: h.stations, at: h.origin }
 }

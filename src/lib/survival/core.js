@@ -13,7 +13,7 @@ import { Vec3 } from 'vec3'
 import { enchantsOf } from '../enchants.js'
 import { fightBack } from '../mobility/track.js'
 import { wholeBlocks } from './path.js'
-import { isHostile } from '../../reflex/combat.js'
+import { isHostile, golemAfterUs } from '../../reflex/combat.js'
 import { armourPoints } from '../../reflex/wall.js'
 
 const { Movements, goals } = pathfinderPkg
@@ -480,8 +480,9 @@ const RANGED = /skeleton|stray|bogged|parched|pillager|witch|blaze/
 // They are slower than a sprinting player, so keep away and run. The same goes
 // for a creaking, which nothing can hurt, and a warden. Those two follow from
 // further away: 32 blocks for a creaking.
-const BEARS = { polar_bear: 1, creaking: 2, warden: 2 }
-export const bears = (bot, range) => Object.values(bot.entities).filter((e) => BEARS[e.name] && e.isValid && e.position.distanceTo(bot.entity.position) <= range * BEARS[e.name])
+// An iron golem that is after us belongs here too.
+const BEARS = { polar_bear: 1, creaking: 2, warden: 2, iron_golem: 1 }
+export const bears = (bot, range) => Object.values(bot.entities).filter((e) => BEARS[e.name] && e.isValid && (e.name !== 'iron_golem' || golemAfterUs(bot, e)) && e.position.distanceTo(bot.entity.position) <= range * BEARS[e.name])
 
 // What a route should bend around: { x, y, z, r }.
 let found = { at: 0 }

@@ -5,7 +5,7 @@
 // Nether, where we stand in our own narrow tunnel most of the time.
 
 import { Vec3 } from 'vec3'
-import { isHostile } from './combat.js'
+import { isHostile, golemAfterUs, sweptPeace } from './combat.js'
 
 const ARCHER = /skeleton$|^stray$|^bogged$|^parched$|^pillager$/ // shoots from further than the others reach
 // What no block can be put into. An arrow or an item is not in the way, and the
@@ -42,15 +42,16 @@ export class WallReflex {
     if (this.looting && bot.currentWindow) return // done in a moment
     if (this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
     const archer = (this.on || this.auto?.() || bot.actions?.task) && !this.combat.explicit && this.shot()
-    const from = archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
+    const golem = this.combat.explicit ? null : this.golem()
+    const from = golem || archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
     if (!from || this.afloat()) return
     const open = this.open().length
     const stones = this.survival.stones().reduce((n, i) => n + i.count, 0)
     if (open && stones <= open && Date.now() - (this.told ?? 0) > 10000) { this.told = Date.now(); this.log('survival', `${from.name} at ${from.position.distanceTo(this.bot.entity.position).toFixed(1)}: ${stones} blocks do not close ${open} gaps`) }
     if (open && stones > open) this.close(from).then((shut) => {
       if (shut && archer) this.leaveArchers()
-      return shut && this.fight()
-    }).then(() => this.heal())
+      return shut && !golem && this.fight()
+    }).then(() => golem ? this.outlast() : this.heal())
   }
 
   // Nobody goes out of a closed wall half dead: a bot with 2.7 health dug on at
@@ -73,6 +74,22 @@ export class WallReflex {
       }
     } finally { this.busy = false }
     this.log('survival', `behind the wall for ${((Date.now() - t0) / 1000).toFixed(0)} s: health ${from.toFixed(1)} -> ${bot.health.toFixed(1)}`)
+  }
+
+  // An iron golem that is after us, near enough to get at us in a moment. It
+  // calms down after half a minute, and through a wall it reaches nobody.
+  golem(r = 9) {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).find((e) => e.name === 'iron_golem' && e.position.distanceTo(me) < r && golemAfterUs(this.bot, e))
+  }
+
+  async outlast() {
+    if (this.open().length) return
+    this.busy = true
+    const t0 = Date.now()
+    try { while (this.bot.health > 0 && this.golem(20) && !this.open().length && Date.now() - t0 < 60000) await sleep(200) } finally { this.busy = false }
+    this.log('survival', `waited ${((Date.now() - t0) / 1000).toFixed(0)} s for the golem to calm down`)
+    return this.heal()
   }
 
   // The nearest archer that sees us and that no sword reaches.
@@ -219,7 +236,7 @@ export class WallReflex {
         if (shot) {
           seen = Date.now()
           bot.lookAt(shot.p, true)
-          if (combat.cd.ready() && combat.cd.tick - (combat.lastHurt.get(shot.e.id) ?? -100) >= 10) { bot.attack(shot.e); hits++; await sleep(50) }
+          if (combat.cd.ready() && !sweptPeace(bot, shot.e) && combat.cd.tick - (combat.lastHurt.get(shot.e.id) ?? -100) >= 10) { bot.attack(shot.e); hits++; await sleep(50) }
         } else if (hole && Date.now() - seen > 2500) {
           // They stand on another side now, or nobody comes.
           await shut()

@@ -299,6 +299,35 @@ try {
     return { pass: rows.every((r) => r.low > 6 && r.froze < 1500), rows }
   })
 
+  // An iron golem beside the zombie we fight: a sweep must not hit it. Then one
+  // that is after us.
+  await scenario('golem', async () => {
+    await fresh()
+    const rows = []
+    for (const angry of [false, false, false, true, true, true]) {
+      for (const c of [`fill ${X - 12} 199 ${Z - 12} ${X + 12} 199 ${Z + 12} stone`, `fill ${X - 12} 200 ${Z - 12} ${X + 12} 206 ${Z + 12} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16', 'diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'diamond_boots'])
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      const rage = angry ? `,angry_at:${(await cmd(`data get entity ${NAME} UUID`)).match(/\[I;[^\]]*\]/)[0]},anger_end_time:${num(await cmd('time query gametime'), /(\d+)/) + 700}L` : ''
+      await cmd(`summon iron_golem ${X + (angry ? 6 : 3.6)} 200 ${Z + 0.5} {NoAI:${angry ? 0 : 1}b,Tags:["probe"]${rage}}`)
+      if (!angry) await cmd(`summon zombie ${X + 2.4} 200 ${Z + 0.5} {PersistenceRequired:1b,equipment:{head:{id:"minecraft:iron_helmet",count:1}},attributes:[{id:"minecraft:movement_speed",base:0}]}`)
+      let low = 20
+      const t0 = Date.now()
+      for (let on = true; on && Date.now() - t0 < 45000;) {
+        await sleep(250)
+        low = Math.min(low, (await bot.state()).health)
+        on = angry || /passed/.test(await cmd(`execute positioned ${X} 200 ${Z} if entity @e[type=zombie,distance=..20]`))
+      }
+      rows.push({ angry, low, golem: num(await cmd('data get entity @e[tag=probe,limit=1] Health'), /data: ([\d.]+)f/), s: Math.round((Date.now() - t0) / 1000) })
+      await cmd('kill @e[tag=probe]')
+      await cmd('kill @e[type=zombie]')
+    }
+    await cmd(`fill ${X - 12} 199 ${Z - 12} ${X + 12} 206 ${Z + 12} air`)
+    return { pass: rows.every((r) => r.low > 6 && (r.angry || r.golem === 100 && r.s < 40)), rows }
+  })
+
   await scenario('debris', async () => {
     await inNether(NX, NZ)
     const n = Number(process.env.N ?? 8)
