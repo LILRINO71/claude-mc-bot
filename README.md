@@ -91,10 +91,10 @@ Read from the test server, not from the bot's own counters.
 | Test | Result |
 |---|---|
 | Empty bag on a new hard world to worn netherite armor | 3 of 9 runs, in 33 to 42 minutes, with no death in those three. 3 of the others died, 3 got stuck |
-| Zombies, skeletons, creepers, spiders, one at a time (sword, shield, no armor) | All killed, 4 health lost over 9 fights |
-| Pack of 4 mixed mobs | All killed in 3 of 3 runs, 6 to 10 health lost out of 20 |
-| Sword duels against the mineflayer-pvp bot | 6 wins of 6, no health lost |
-| The same bot with an axe | 9 wins of 10 |
+| Zombies, skeletons, creepers, spiders, one at a time (sword, shield, no armor) | All killed in 9 fights, no health lost |
+| Pack of 4 mixed mobs | All killed in 4 of 4 runs, 0 to 10 health lost out of 20 |
+| Sword duels against the mineflayer-pvp bot | 10 wins of 10, 20 of 20 health left each time |
+| The same bot with an axe | 5 wins of 10. An earlier version won 9 of 10 |
 | Bow at three still targets, 14 to 28 blocks | 9 hits of 9 |
 | Mace and elytra strikes on moving players | 79 hits of 80, 61 on the first try |
 | Water-bucket landings, falls of 20 to 115 blocks | 20 of 20, no damage |

@@ -236,7 +236,7 @@ over RCON:
 
 | Test | Result |
 |---|---|
-| Travel 300 blocks over natural ground | 92.7 s (3.2 blocks/s), never stuck, no damage |
+| Travel 300 blocks over natural ground | 92.7 and 107.6 s in two runs, no damage |
 | Bridge 20 blocks over a 160-block drop | 20 placed, did not fall, 39.5 s |
 | Pillar up 10 | 8.5 s |
 | Middle of a 3x3 lava pool, no bucket, no armor | Survived 3 of 3, out in about 2 s, 17 of 20 health lost |

@@ -178,15 +178,15 @@ equipment.
 
 | Scenario | Result |
 |---|---|
-| 3 zombies, 2 skeletons, 2 creepers, 2 spiders, one after the other | All 9 killed, no explosion, 4 HP lost to one arrow |
-| Mixed pack (zombie, skeleton, creeper, spider) | 3 runs, all killed each time, 6 to 10 HP lost, no explosion |
+| 3 zombies, 2 skeletons, 2 creepers, 2 spiders, one after the other | All 9 killed, no explosion, no HP lost |
+| Mixed pack (zombie, skeleton, creeper, spider) | 4 runs, all killed each time, 0 to 10 HP lost, no explosion |
 | Raised shield, 3 trials: the axe takes it down | Down after 1.0 s, killed after 4.8 s on average |
 | Creeper in a dead-end tunnel | 5 of 5 survived, 0 HP lost |
-| Golden apple at 8 HP, zombie near | Eaten, back to 18 HP, zombie killed |
+| Golden apple at 8 HP, zombie near | Eaten, back to 17 HP, zombie killed |
 | Splash healing at 8 HP, zombie near | Thrown, back to 20 HP, zombie killed |
-| Bow at three still targets 14, 22 and 28 blocks away | 9 arrows, 9 hits, 3 kills in 14.2 s |
-| Duel against mineflayer-pvp (sword and shield), 6 rounds | 6 of 6 won, 0 HP taken |
-| Duel against mineflayer-pvp with an axe, 10 rounds | 9 of 10 won, 1 to 14 HP left |
+| Bow at three still targets 14, 22 and 28 blocks away | 9 arrows, 9 hits, 3 kills in 14.4 s |
+| Duel against mineflayer-pvp (sword and shield), 10 rounds | 10 of 10 won, 20 of 20 HP left each time |
+| Duel against mineflayer-pvp with an axe, 10 rounds | 5 of 10 won, 2 to 9 HP left. An earlier version won 9 of 10 |
 | Mirror, this version against itself, 4 rounds | 3 to 1 |
 
 ## Known weaknesses
