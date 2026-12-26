@@ -772,6 +772,9 @@ export async function install(bot, log) {
     // From the deepest mine it takes five minutes to the next cow. One who went
     // when the last heart was gone starved on the way.
     if (!inNether(bot)) await stockUp(3)
+    // Nothing to hunt here. With ten left we get to the portal; one dug on for scrap
+    // until it was down to nothing, and was dead 80 seconds after that.
+    else if (S.homeWhenHungry && bot.food <= 10) throw new Error('nothing left to eat on this side')
   }
   S.foodGuard = foodGuard
 

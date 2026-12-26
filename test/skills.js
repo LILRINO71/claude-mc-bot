@@ -187,6 +187,24 @@ try {
     return { pass: Object.values(steps).every((s) => s.ok && s.server > 0) || (inv.wooden_pickaxe === 1 && steps.oak_planks.server > 0 && steps.stick.server > 0), steps, inventory: inv }
   })
 
+  // What cannot be replaced, with a bag that is almost full: nothing may go missing.
+  await scenario('costly', async () => {
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 4); i++) {
+      await freshSpot(...SPOT.craft)
+      await cmd(`clear ${NAME}`)
+      for (const c of ['crafting_table', 'netherite_upgrade_smithing_template 1', 'netherrack 9', 'diamond 30', 'stick 10', 'netherite_scrap 16', 'gold_ingot 16', 'cobblestone 1000', 'cooked_beef 320']) await cmd(`give ${NAME} minecraft:${c}`)
+      await sleep(800)
+      const t0 = Date.now()
+      const r = []
+      for (const [item, n] of [['netherite_upgrade_smithing_template', 3], ['netherite_ingot', 4], ['diamond_pickaxe', 3]]) r.push((await run('craft', { item, count: n }, 90000)).ok)
+      const v = await serverInv()
+      const left = { templates: v.netherite_upgrade_smithing_template ?? 0, ingots: v.netherite_ingot ?? 0, pickaxes: v.diamond_pickaxe ?? 0, diamonds: v.diamond ?? 0, sticks: v.stick ?? 0, scrap: v.netherite_scrap ?? 0, gold: v.gold_ingot ?? 0 }
+      rows.push({ ok: r.every(Boolean) && JSON.stringify(left) === JSON.stringify({ templates: 4, ingots: 4, pickaxes: 3, diamonds: 0, sticks: 4, scrap: 0, gold: 0 }), s: Math.round((Date.now() - t0) / 100) / 10, ...left })
+    }
+    return { pass: rows.every((r) => r.ok), rows }
+  })
+
   await scenario('smelt', async () => {
     await freshSpot(...SPOT.craft)
     await cmd(`give ${NAME} minecraft:raw_iron 6`)

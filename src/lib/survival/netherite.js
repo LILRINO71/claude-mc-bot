@@ -2,7 +2,7 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, planksByKind, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, plainPickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { leaveNether, throughPortal } from './base.js'
@@ -203,7 +203,7 @@ export async function diamondSet(S, h, { diamonds = 0, keeps = KEEPS } = {}) {
 export async function netheriteArmour(S, h) {
   if (Object.keys(ARMOUR).every((k) => S.bot.inventory.slots.some((i) => i?.name === `netherite_${k}`))) { await h.wearArmor(); return 'worn already' }
   S.bot.bagKeeps = KEEPS
-  try { return await chain(S, h) } finally { S.bot.bagKeeps = null; if (S.bot.reflex?.wall) S.bot.reflex.wall.on = false }
+  try { return await chain(S, h) } finally { S.homeWhenHungry = false; S.bot.bagKeeps = null; if (S.bot.reflex?.wall) S.bot.reflex.wall.on = false }
 }
 
 async function chain(S, h) {
@@ -244,9 +244,13 @@ async function chain(S, h) {
   await h.wearArmor()
   // There are no diamonds in the Nether, and without a diamond pickaxe no debris:
   // home for them, and back by the same portal.
-  const away = inNether(bot) && (h.only ? diamonds() > count(bot, 'diamond') : !hasPick(3))
+  // The same for gold, and for food: one stood there with 16 scrap, 7 ingots of gold
+  // short, and began to starve.
+  S.homeWhenHungry = false
+  const short = h.only ? diamonds() > count(bot, 'diamond') && 'diamonds' : !hasPick(3) ? 'diamond pickaxe' : Math.max(0, todo().length - ingots()) * 4 > count(bot, 'gold_ingot') ? 'gold' : bot.food <= 10 && !foodCount(bot) && 'food'
+  const away = inNether(bot) && short
   if (away) {
-    log('survival', 'no diamonds on this side: home for them')
+    log('survival', `no ${short} on this side: home for it`)
     await h.attempt('way home', () => leaveNether(S), 3)
   } else if (h.only && inNether(bot)) return { marks }
   if (!inNether(bot)) {
@@ -363,7 +367,9 @@ async function chain(S, h) {
     }, 5)
     mark('diamond_armour')
     if (h.only) return { marks }
-    if (away) await h.attempt('way back', () => throughPortal(S), 3)
+    // With the template and all the scrap in the bag there is nothing left to fetch.
+    const all = templates() && scrap() >= Math.max(0, todo().length - ingots()) * 4 && has(bot, 'netherrack', copies())
+    if (away && !all) await h.attempt('way back', () => throughPortal(S), 3)
     if (!away && count(bot, 'obsidian') < 10) {
       await h.attempt('obsidian', async () => {
         S.tunnelStop = null
@@ -378,6 +384,7 @@ async function chain(S, h) {
   }
 
   // ---------- in the Nether ----------
+  S.homeWhenHungry = true
   if (bot.reflex?.wall) bot.reflex.wall.on = true
   await h.wearArmor()
   // Piglins leave us alone while we wear a piece of gold.
@@ -406,7 +413,7 @@ async function chain(S, h) {
       if (!has(bot, 'netherrack', copies())) await mine(S, 'netherrack', copies())
       await ensureItem(S, TEMPLATE, todo().length)
     }
-    if (!has(bot, 'crafting_table') && plankEquiv(bot) < 4) await netherWood(S, { want: 8, range: 128 })
+    if (!has(bot, 'crafting_table') && !bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 5 }) && Math.max(0, ...planksByKind(bot)) < 4) await netherWood(S, { want: 8, range: 128 })
     if (ingots() < todo().length) await ensureItem(S, 'netherite_ingot', todo().length)
     for (const k of todo()) await upgrade(S, `diamond_${k}`)
     await pickUpPlaced(S, 'crafting_table')

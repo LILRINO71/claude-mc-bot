@@ -15,7 +15,7 @@ import { fightBack } from '../mobility/track.js'
 import { wholeBlocks } from './path.js'
 import { isHostile, golemAfterUs } from '../../reflex/combat.js'
 import { armourPoints } from '../../reflex/wall.js'
-
+import { USABLE } from '../build/place.js'
 const { Movements, goals } = pathfinderPkg
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -55,6 +55,15 @@ export const findItem = (bot, pred) => {
 export const isLog = (n) => /_(log|wood|hyphae)$|^(stripped_)?(crimson|warped)_stem$/.test(n) // not a melon stem
 export const isPlanks = (n) => n.endsWith('_planks')
 export const plankEquiv = (bot) => count(bot, isLog) * 4 + count(bot, isPlanks)
+// Planks of each kind that we have or can saw: two kinds do not mix in a recipe.
+export function planksByKind(bot) {
+  const wood = {}
+  for (const i of bot.inventory.items().filter((k) => isLog(k.name) || isPlanks(k.name))) {
+    const kind = i.name.replace(/^stripped_|_(log|wood|stem|hyphae|planks)$/g, '')
+    wood[kind] = (wood[kind] ?? 0) + i.count * (isLog(i.name) ? 4 : 1)
+  }
+  return Object.values(wood).sort((a, b) => b - a)
+}
 export const COBBLE = ['cobblestone', 'cobbled_deepslate', 'blackstone']
 export const cobbleCount = (bot) => count(bot, (n) => COBBLE.includes(n))
 const TIERS = ['wooden', 'stone', 'iron', 'diamond', 'netherite']
@@ -963,7 +972,6 @@ export async function clearPlant(S, pos) {
 
 // Right-clicking these opens or uses them instead of placing a block, unless
 // we sneak.
-const USABLE = /_bed$|crafting_table|furnace|smoker|chest|barrel|_door$|trapdoor|_gate$|button|lever|anvil|loom|grindstone|stonecutter|cartography_table|smithing_table|enchanting_table|shulker_box|hopper|dispenser|dropper|crafter|bell/
 
 // tight: our hitbox (0.3 each side) must not stick into the next block, or
 // the server refuses to place there. Sneaking gives the precision.
@@ -1208,13 +1216,15 @@ async function craftOnce(S, recipe, table) {
   const before = count(bot, (n) => bot.registry.itemsByName[n]?.id === resId)
   let failure = null
   let dropped = false
+  let job = null
   bot.handBusy = true
   try {
     // Start from a clean 2x2 grid and cursor: anything a past click left
     // there would spoil this recipe (the server returns it on close).
     if (!table) await emptyCursor(bot)
     // The library waits 20 s for a slot update that came too early to be seen.
-    await Promise.race([bot.craft(recipe, 1, table ?? null), sleep(4000).then(() => { throw new Error('crafting took too long') })])
+    job = bot.craft(recipe, 1, table ?? null)
+    await Promise.race([job, sleep(4000).then(() => { throw new Error('crafting took too long') })])
     // After a table craft too: the client's slots lag behind once the table
     // closes, and the next equip would then click the wrong ones.
     await resync(bot)
@@ -1222,6 +1232,10 @@ async function craftOnce(S, recipe, table) {
     // A failed 2x2 craft leaves items in the grid or on the cursor; closing
     // the inventory makes the server hand them back.
     // What does not fit in the bag any more falls at our feet.
+    if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch {} }
+    // The library goes on waiting for the table to open, and clicks along with the
+    // next try when it does: 63 nuggets and three scrap were gone after that.
+    await Promise.race([job?.catch(() => {}), sleep(21000)])
     if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch {} }
     await emptyCursor(bot, true)
     await sleep(500)
@@ -1308,7 +1322,7 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
         check(S)
         if (++guard > 64) throw new Error(`craft loop for ${name}`)
         const times = Math.ceil((n - count(bot, name)) / r.result.count)
-        if (times > 2 && !fails && !r.outShape && r.delta.every((d) => bot.registry.items[d.id].stackSize > 1)) {
+        if (!fails && !r.outShape) {
           const had = count(bot, name)
           await craftMany(S, r, table, times)
           if (count(bot, name) > had) continue

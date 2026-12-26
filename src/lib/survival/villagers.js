@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
+import { Abort, check, sleep, count, has, findItem, planksByKind, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -164,11 +164,28 @@ async function lid(S, station) {
   try { await placeAt(S, stone, p) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `lid at ${p}: ${err.message}`) }
 }
 
+// A step or two in a straight line, without a path: the hole of a cell is no way for
+// the path finder. Ends when done() says so.
+async function lean(S, p, done, ms = 1500) {
+  const { bot } = S
+  try {
+    for (const end = Date.now() + ms; Date.now() < end && !done();) {
+      check(S)
+      await bot.lookAt(p.offset(0.5, 1.2, 0.5), true)
+      bot.setControlState('forward', Math.hypot(bot.entity.position.x - p.x - 0.5, bot.entity.position.z - p.z - 0.5) > 0.15)
+      await sleep(50)
+    }
+  } finally { bot.setControlState('forward', false) }
+}
+
 // A villager nobody has traded with yet draws new offers when his station is
 // taken away and put back. Again and again until `good` likes one of them.
 // station: where it stands. Returns the villager, or null.
 export async function reroll(S, station, good, tries = 20) {
   const { bot } = S
+  const cell = S.hall?.cells.findIndex((c) => c.offset(0, 0, 1).equals(station)) ?? -1
+  // Lost on the last try: the hall knows what belongs here.
+  if (cell >= 0 && !STATIONS[bot.blockAt(station)?.name]) { await ensureItem(S, S.hall.stations[cell], 1); await putStation(S, S.hall.stations[cell], station) }
   const table = bot.blockAt(station)?.name
   const job = STATIONS[table]
   if (!job) throw new Error(`no work station at ${station}`)
@@ -176,7 +193,7 @@ export async function reroll(S, station, good, tries = 20) {
   let others = new Set()
   const workers = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && !others.has(v.id) && v.position.distanceTo(station) < 12).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))
   const at = () => workers()[0]
-  const walled = !!S.hall?.cells.some((c) => c.offset(0, 0, 1).equals(station))
+  const walled = cell >= 0
   let shy = 0 // times in a row that he did not trade
   const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { check(S); await waitCombat(S); if (fn()) return true; await sleep(100) } return false }
   if (walled) {
@@ -252,10 +269,18 @@ export async function reroll(S, station, good, tries = 20) {
     }
     await collectDrops(S, station, 5, 3000)
     // It may lie where it stood, out of reach from the front of the cell.
-    if (!has(bot, table)) await goto(S, new goals.GoalBlock(station.x, station.y, station.z), { timeout: 4000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
-    await until(() => has(bot, table), 1000)
+    // Off with the lid then, and into the hole: we fill it, so he stays in.
+    if (!has(bot, table)) {
+      const front = station.offset(0, 0, 1)
+      if (walled) await goto(S, new goals.GoalBlock(front.x, front.y, front.z), { timeout: 6000, tries: 2, dig: false }).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `to the front of the cell: ${err.message}`) })
+      if (walled) await digAt(S, station.offset(0, 1, 0), { reach: true })
+      if (walled) await lean(S, station, () => has(bot, table))
+      else await goto(S, new goals.GoalBlock(station.x, station.y, station.z), { timeout: 4000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+      await until(() => has(bot, table), 1000)
+      if (walled) { await lean(S, front, () => bot.entity.position.z > station.z + 1.35); await lid(S, station) }
+    }
     if (!has(bot, table)) S.log('trade', `the ${table} is lost: ${bot.inventory.emptySlotCount()} free slots, lying about: ${Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(station) < 8).map((e) => `${e.getDroppedItem?.()?.name} ${e.position.minus(station).toString()}`).join(', ') || 'nothing'}, we are at ${bot.entity.position.minus(station)}, there: ${bot.blockAt(station)?.name}`)
-    if (!has(bot, table)) await ensureItem(S, table, 1)
+    if (!has(bot, table)) await ensureItem(S, table, 1).catch(async (err) => { if (err instanceof Abort || !/_(log|planks)/.test(err.message)) throw err; await gatherWood(S, 4); await ensureItem(S, table, 1) })
     // Whoever loses his work now is the one of this station.
     const his = await until(() => all.some((e) => villagerOf(e).job !== job), 10000)
     others = new Set(all.filter((e) => villagerOf(e).job === job).map((e) => e.id))
@@ -510,16 +535,6 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
 
 // Something to sell that we can always make: sticks for the fletcher, else what
 // the offers we have seen ask for.
-// Planks of each kind that we have or can saw: two kinds do not mix in a recipe.
-function planksByKind(bot) {
-  const wood = {}
-  for (const i of bot.inventory.items().filter((k) => isLog(k.name) || isPlanks(k.name))) {
-    const kind = i.name.replace(/^stripped_|_(log|wood|stem|hyphae|planks)$/g, '')
-    wood[kind] = (wood[kind] ?? 0) + i.count * (isLog(i.name) ? 4 : 1)
-  }
-  return Object.values(wood).sort((a, b) => b - a)
-}
-
 async function earn(S, jobs, short, idle = 0) {
   const { bot } = S
   const asks = asked(S)

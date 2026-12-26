@@ -3,7 +3,7 @@
 // is enough for every piece. The anvil travels in the bag, and the smithing table
 // keeps all enchantments, so this works before and after the netherite.
 
-import { Abort, check, sleep, count, has, plankEquiv, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach } from './core.js'
+import { Abort, check, sleep, count, has, planksByKind, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach } from './core.js'
 import { gatherOres, KEEPS } from './netherite.js'
 import { gatherWood, exposed, climb } from './gather.js'
 import { walkNear } from './places.js'
@@ -174,7 +174,7 @@ async function ownLibrarian(S) {
   if (need() > 0) {
     const books = () => count(bot, 'bookshelf') * 3 + count(bot, 'book') - (need() - 1) * 3
     await gatherBooks(S, { leather: () => Math.max(0, 3 - books() - count(bot, 'leather')), cane: () => Math.max(0, (3 - books()) * 3 - count(bot, 'paper') - count(bot, 'sugar_cane')) })
-    if (plankEquiv(bot) < 16 * need()) await gatherWood(S, 4 * need())
+    if (Math.max(0, ...planksByKind(bot)) < 12 * need()) await gatherWood(S, 4 * need())
     await ensureItem(S, 'lectern', 2)
   }
   return retrain(S, 'lectern')
@@ -216,7 +216,13 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
         if (!found && S.hall?.stations.some((n, i) => n !== 'lectern' || !S.hall.closed.has(i))) {
           const p = await ownLibrarian(S).catch((err) => { if (err instanceof Abort || !/nobody in the hall/.test(err.message)) throw err; return null })
           if (!p) throw new Error('no librarian here sells what we lack')
-          for (let k = 0; k < 3 && !found; k++) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort || k > 1) throw err; S.log('trade', `our librarian: ${err.message}`); return null })
+          // He may have got out: then the next one of the hall.
+          for (let k = 0, q = p; k < 3 && !found; k++) {
+            if (!q) break
+            let fail = null
+            found = await reroll(S, q, good, 100).catch((err) => { if (err instanceof Abort || k > 1) throw err; fail = err; S.log('trade', `our librarian: ${err.message}`); return null })
+            if (/ is empty$/.test(fail?.message)) q = await ownLibrarian(S).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `another librarian: ${err.message}`); return null })
+          }
         }
         if (!found) throw new Error('no librarian here sells what we lack')
         offer = await onOffer(S, most)
