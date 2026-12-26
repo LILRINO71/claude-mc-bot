@@ -404,11 +404,12 @@ export async function roam(S, dist = 80, like = null) {
   const o = bot.entity.position.clone()
   const start = S.roamed[0]
   const reached = Math.hypot(o.x - start.x, o.z - start.z) + dist * 1.5
-  for (const d of [dist, dist * 0.6, dist * 0.3]) {
+  // At sea any shore will do, also one close by.
+  for (const d of wet(bot) ? [dist * 0.3] : [dist, dist * 0.6, dist * 0.3]) {
     const end = await travel(S, (x, z, c) => {
       const far = Math.hypot(x - o.x, z - o.z)
       if (far < d) return null
-      let extra = (c.kind === WATER ? 60 : 0) + barren(bot, x, c.y, z, like)
+      let extra = (c.kind === WATER ? 400 : 0) + barren(bot, x, c.y, z, like)
       if (S.roamed.length > 1) extra += Math.max(0, reached - Math.hypot(x - start.x, z - start.z)) * 0.8
       for (const r of S.roamed) extra += Math.max(0, dist * 1.2 - Math.hypot(x - r.x, z - r.z)) * 2
       return extra

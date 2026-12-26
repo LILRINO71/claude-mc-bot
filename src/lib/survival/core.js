@@ -891,6 +891,25 @@ export async function clearPlant(S, pos) {
 // we sneak.
 const USABLE = /_bed$|crafting_table|furnace|smoker|chest|barrel|_door$|trapdoor|_gate$|button|lever|anvil|loom|grindstone|stonecutter|cartography_table|smithing_table|enchanting_table|shulker_box|hopper|dispenser|dropper|crafter|bell/
 
+// The server refuses a block where somebody stands. We often do: we have just
+// picked up the drop of the block that was there. Others walk on by themselves.
+async function vacate(S, pos) {
+  const { bot } = S
+  const inIt = (e) => {
+    const p = e.position
+    const r = (e.width ?? 0.6) / 2
+    return p.x + r > pos.x && p.x - r < pos.x + 1 && p.z + r > pos.z && p.z - r < pos.z + 1 && p.y + (e.height ?? 1.8) > pos.y && p.y < pos.y + 1
+  }
+  if (inIt(bot.entity)) {
+    const goal = new GoalReach(pos, 3.8)
+    const near = goal.isEnd.bind(goal)
+    goal.isEnd = (n) => near(n) && !(n.x === pos.x && n.z === pos.z)
+    await goto(S, goal, { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+  }
+  const others = () => Object.values(bot.entities).some((e) => e !== bot.entity && /^(player|mob|animal|hostile|passive|water_creature|ambient)$/.test(e.type) && inIt(e))
+  for (let i = 0; i < 40 && others(); i++) { check(S); await sleep(100) }
+}
+
 export async function placeAt(S, itemName, pos) {
   const bot = S.bot
   check(S)
@@ -913,6 +932,7 @@ export async function placeAt(S, itemName, pos) {
   if (eyeDist(bot, pos) > 4.3) {
     await goto(S, new GoalReach(pos, 3.8), { timeout: 30000 })
   }
+  if (bot.registry.blocksByName[itemName]?.boundingBox === 'block') await vacate(S, pos)
   await clearPlant(S, pos)
   const item = findItem(bot, itemName)
   if (!item) throw new Error(`no ${itemName} to place`)

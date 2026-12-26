@@ -18,7 +18,7 @@ import { netheriteArmour, gatherOres, netherWood } from '../lib/survival/netheri
 import { diamondMax, buildLibrary, enchantPiece, gatherLevels, gatherBooks, plain } from '../lib/survival/enchant.js'
 import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
 import { remember } from '../lib/survival/remember.js'
-import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo } from '../lib/survival/villagers.js'
+import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo, wantBook } from '../lib/survival/villagers.js'
 import { buildBase, goHome, leaveNether, store, tendField } from '../lib/survival/base.js'
 import { armourPoints } from '../reflex/wall.js'
 import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
@@ -219,6 +219,8 @@ export async function install(bot, log) {
     () => task('sell', async () => { let n = 0; for (const v of villagers(bot)) if (!['none', 'nitwit'].includes(villagerOf(v).job)) { try { n += await sellTo(S, v) } catch (err) { if (err instanceof Abort) throw err; log('trade', err.message) } } return `${n} emeralds` }))
   R('buy', 'Buy an item from a villager near by, for emeralds. args: {item, count?=1, max?=64: the highest price}',
     ({ item, count: n = 1, max = 64 }) => task(`buy ${item}`, async () => `bought ${await buy(S, item, Number(n), { max: Number(max) })} ${item}`))
+  R('librarian', 'Take away and put back the lecterns near by until a librarian sells a book with this enchantment. args: {enchantment: "mending" or "mending|unbreaking", level?=1, max?=64: the highest price, tries?=100}',
+    ({ enchantment = 'mending', level = 1, max = 64, tries = 100 }) => task(`librarian ${enchantment}`, () => wantBook(S, enchantment, { level: Number(level), max: Number(max), tries: Number(tries) })))
   R('trading_hall', 'Build a trading hall in the nearest village: a row of cells, a work station in front of each, and shut a villager into every one of them. args: {cells?=4}',
     ({ cells = 4 }) => task('trading hall', () => tradingHall(S, { cells: Number(cells) })))
 

@@ -17,6 +17,7 @@ import { exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
 import { getFlint } from './netherite.js'
+import { enchantsOf } from '../enchants.js'
 import { findPlace, nearestPlace, walkNear } from './places.js'
 
 const JOBS = ['none', 'armorer', 'butcher', 'cartographer', 'cleric', 'farmer', 'fisherman', 'fletcher', 'leatherworker', 'librarian', 'mason', 'nitwit', 'shepherd', 'toolsmith', 'weaponsmith']
@@ -44,8 +45,10 @@ export const villagers = (bot, range = 64) => Object.values(bot.entities)
 
 // ---------- the trade window ----------
 
+let theBot = null // for the names of enchantments
 export async function openTrades(S, v) {
   const { bot } = S
+  theBot = bot
   const eye = () => bot.entity.position.offset(0, 1.62, 0)
   const close = () => v.position.offset(0, 1, 0).distanceTo(eye()) < 2.9
   for (let i = 0; i < 4 && !close(); i++) {
@@ -80,7 +83,8 @@ async function closeTrades(S, w) {
 
 const inBag = (w, name) => w.slots.slice(w.inventoryStart, w.inventoryEnd).reduce((n, i) => n + (i?.name === name ? i.count : 0), 0)
 const usesLeft = (t) => (t.tradeDisabled ? 0 : t.maximumNbTradeUses - t.nbTradeUses)
-const show = (t) => `${t.realPrice} ${t.inputItem1.name}${t.hasItem2 ? ` + ${t.inputItem2.count} ${t.inputItem2.name}` : ''} -> ${t.outputItem.count} ${t.outputItem.name}`
+const books = (i) => { const e = i.name === 'enchanted_book' ? enchantsOf(theBot, i) : []; return e.length ? ` (${e.map((x) => `${x.name} ${x.level}`).join(', ')})` : '' }
+const show = (t) => `${t.realPrice} ${t.inputItem1.name}${t.hasItem2 ? ` + ${t.inputItem2.count} ${t.inputItem2.name}` : ''} -> ${t.outputItem.count} ${t.outputItem.name}${books(t.outputItem)}`
 
 // Trade number i up to `n` times. Choosing it makes the server lay out the price
 // by itself. A shift click on the result then trades for as long as it lasts.
@@ -118,6 +122,54 @@ async function deal(S, w, i, n) {
   t.nbTradeUses += done
   if (done) S.log('trade', `${done} x ${show(t)}`)
   return done
+}
+
+// ---------- other offers ----------
+
+// A villager nobody has traded with yet draws new offers when his station is
+// taken away and put back. Again and again until `good` likes one of them.
+// station: where it stands. Returns the villager, or null.
+export async function reroll(S, station, good, tries = 20) {
+  const { bot } = S
+  const table = bot.blockAt(station)?.name
+  const job = STATIONS[table]
+  if (!job) throw new Error(`no work station at ${station}`)
+  const at = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && v.position.distanceTo(station) < 12).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))[0]
+  const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { check(S); await waitCombat(S); if (fn()) return true; await sleep(100) } return false }
+  for (let i = 1; i <= tries; i++) {
+    if (!(await until(at, 20000))) throw new Error(`nobody took the ${table}`)
+    const v = at()
+    const w = await openTrades(S, v)
+    const list = w.trades.map((t) => t)
+    S.offers ??= new Map()
+    S.offers.set(v.uuid ?? v.id, { ...villagerOf(v), at: v.position.clone(), trades: w.trades.map(show), left: w.trades.map(usesLeft) })
+    await closeTrades(S, w)
+    S.log('trade', `${job}, offer ${i}: ${list.map(show).join('; ')}`)
+    if (list.some(good)) return v
+    if (list.some((t) => t.nbTradeUses > 0) || villagerOf(v).level > 1) return null // he keeps these for good
+    if (i === tries) break
+    await digAt(S, station, { reach: true })
+    await collectDrops(S, station, 5, 3000)
+    if (!has(bot, table)) await ensureItem(S, table, 1)
+    await until(() => villagerOf(v).job === 'none', 10000)
+    // He may stand right there, with nothing to do and nowhere to go.
+    for (let k = 0; ; k++) {
+      try { await placeAt(S, table, station); break } catch (err) { if (err instanceof Abort || k > 3 || !/refused/.test(err.message)) throw err }
+    }
+  }
+  return null
+}
+
+// Until a villager of the hall, or near a station, sells a book with this
+// enchantment.
+export async function wantBook(S, name, { level = 1, max = 64, tries = 100 } = {}) {
+  const { bot } = S
+  const id = bot.registry.blocksByName.lectern.id
+  for (const p of bot.findBlocks({ matching: id, maxDistance: 32, count: 6 })) {
+    const v = await reroll(S, p, (t) => t.realPrice <= max && t.outputItem.name === 'enchanted_book' && enchantsOf(bot, t.outputItem).some((e) => new RegExp(`^(${name})$`).test(e.name) && e.level >= level), tries)
+    if (v) return `the librarian at ${p} sells ${name}`
+  }
+  throw new Error(`no lectern here gave ${name}`)
 }
 
 // ---------- selling and buying ----------
@@ -244,10 +296,11 @@ async function earn(S, jobs, short) {
   const { bot } = S
   const asks = [...(S.offers?.values() ?? [])].flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
   const buys = (n) => asks.some((o) => new RegExp(`^\\d+ ${n} `).test(o.t))
-  // Give those without work a job: one buys sticks, the next coal, the next crops.
-  const work = [['fletcher', 'fletching_table'], ['toolsmith', 'smithing_table'], ['farmer', 'composter']]
-  for (const [job, table] of jobs.has('none') ? work : []) {
-    if (jobs.has(job)) continue
+  // Give those without work a job, and let them think again until they buy what
+  // we can bring: sticks first, then coal, then crops.
+  const work = [['fletcher', 'fletching_table', /^\d+ stick /], ['toolsmith', 'smithing_table', /^\d+ coal /], ['farmer', 'composter', /^\d+ (wheat|potato|carrot|beetroot) /]]
+  for (const [job, table, good] of jobs.has('none') ? work : []) {
+    if (asks.some((o) => good.test(o.t))) continue
     try {
       if (!has(bot, table)) {
         if (table === 'fletching_table' && count(bot, 'flint') < 2) {
@@ -256,17 +309,18 @@ async function earn(S, jobs, short) {
         }
         await ensureItem(S, table, 1)
       }
-      const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !e.metadata?.[16])
+      const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !S.bad.has(`jobless ${e.id}`))
       if (!v) break
+      S.bad.add(`jobless ${v.id}`)
       const a = v.position
       await goto(S, new goals.GoalNear(a.x, a.y, a.z, 3), { timeout: 20000, tries: 1, dig: false })
-      const p = v?.position.floored()
-      const spot = p && [[2, 0], [-2, 0], [0, 2], [0, -2]].map(([x, z]) => p.offset(x, 0, z)).find((q) => bot.blockAt(q)?.name === 'air' && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
+      const p = v.position.floored()
+      const spot = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]].map(([x, z]) => p.offset(x, 0, z))
+        .find((q) => !q.equals(bot.entity.position.floored()) && bot.blockAt(q)?.name === 'air' && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
       if (!spot) throw new Error('no room beside him')
       await placeAt(S, table, spot)
       S.log('trade', `a ${table} for one without work`)
-      await sleep(6000)
-      return
+      if (await reroll(S, spot, (t) => good.test(show(t)), 8)) return
     } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
   }
   if (jobs.has('fletcher') && buys('stick')) {

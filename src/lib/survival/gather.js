@@ -158,6 +158,7 @@ export async function gatherWood(S, n) {
   let explores = 0
   let fails = 0
   let pending = null
+  let lost = 0 // times we picked up nothing
   let cut = 0 // logs on the ground, not picked up yet
   // Not the timbers of a sunken ship: the bot drowned inside one.
   const sunken = (p) => { for (let k = 1; k <= 16; k++) if (LIQ.includes(bot.blockAt(p.offset(0, k, 0))?.name)) return true; return false }
@@ -176,9 +177,13 @@ export async function gatherWood(S, n) {
     // pick up once per tree, or as soon as enough logs lie there, with time for
     // each of them: six seconds for any number left half of a grove on the ground
     if (pending && (count(bot, isLog) + cut >= target || cut >= 10 || !near.some((p) => Math.hypot(pending.x - p.x, pending.z - p.z) <= 3))) {
+      const had = count(bot, isLog)
       await collectDrops(S, pending, 10, 3000 + 1200 * cut)
       pending = null
       cut = 0
+      // They lie in the treetops, out of reach: not one tree more for the last two.
+      if (count(bot, isLog) > had) lost = 0
+      else if (++lost >= 2 && n > 4 && count(bot, isLog) >= target - 2) return count(bot, isLog)
       continue
     }
     if (!near.length) {
