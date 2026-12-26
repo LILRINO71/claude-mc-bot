@@ -200,6 +200,20 @@ const tests = {
     assert.match(found[0].text, /engaging zombie/)
     fs.rmSync(dir, { recursive: true })
   },
+  'the same failure six times is a problem, five times or old ones are not'() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))
+    const r = new Recorder(dir, 'Bot')
+    for (let i = 1; i <= 5; i++) r.line('survival', `diamonds and gold failed (try ${i}): need ${i} iron_ingot`)
+    r.line('survival', 'craft stick variant failed: need 2 oak_planks')
+    assert.deepEqual(r.again(), [])
+    assert.deepEqual(r.again(Date.now() + 301000), [])
+    for (let i = 1; i <= 6; i++) r.line('survival', `diamonds and gold failed (try ${i}): need ${i} iron_ingot`)
+    const found = r.again()
+    assert.equal(found.length, 1)
+    assert.match(found[0].join(), /diamonds and gold failed.*6 times/)
+    assert.deepEqual(r.again(), [])
+    fs.rmSync(dir, { recursive: true })
+  },
 }
 
 let failed = 0

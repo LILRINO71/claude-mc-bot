@@ -8,6 +8,9 @@ import path from 'node:path'
 const MAX = 50e6 // bytes a day: a loop that logs every tick must not fill the disk
 const KEEP = 10 // seconds of samples
 const PAUSE = 20 // seconds before the same kind of problem is written again
+const AGAIN = 6 // times the same failure within WITHIN, and the bot is going round in circles
+const WITHIN = 300 // seconds
+const FAILURE = /failed|gave up|^gather: |cannot |no way /
 
 export class Recorder {
   constructor(dir, name) {
@@ -15,6 +18,7 @@ export class Recorder {
     this.name = name
     this.size = 0
     this.lines = new Map() // log text without its numbers -> times seen this second
+    this.failures = new Map() // the same for failures -> when, in the last minutes
     fs.mkdirSync(dir, { recursive: true })
   }
 
@@ -23,6 +27,10 @@ export class Recorder {
     const key = `${kind} ${text}`.replace(/-?\d+(\.\d+)?/g, '#')
     const n = (this.lines.get(key) ?? 0) + 1
     this.lines.set(key, n)
+    if (kind !== 'problem' && kind !== 'chat' && FAILURE.test(text) && !text.includes('variant')) {
+      const k = key.replace(/\(try #\)/, '').slice(0, 160)
+      this.failures.set(k, [...(this.failures.get(k) ?? []), Date.now()])
+    }
     const now = new Date().toISOString()
     // A loop that never lets go: the watch below never gets its turn.
     if (n === 300) this.note({ t: now, kind: 'loop', text: `300 times without a pause: ${key.slice(0, 120)}` })
@@ -37,6 +45,18 @@ export class Recorder {
 
   problems(n = 20) {
     try { return fs.readFileSync(path.join(this.dir, `${this.name}-problems.jsonl`), 'utf8').trim().split('\n').slice(-n).map((l) => JSON.parse(l)) } catch { return [] }
+  }
+
+  // Failures that came back AGAIN times: [[which, how often]].
+  again(now = Date.now()) {
+    const out = []
+    for (const [k, times] of this.failures) {
+      const late = times.filter((t) => now - t < WITHIN * 1000)
+      if (late.length >= AGAIN) out.push([k, `${late.length} times in ${Math.round((now - late[0]) / 1000)} s`])
+      if (!late.length || late.length >= AGAIN) this.failures.delete(k)
+      else this.failures.set(k, late)
+    }
+    return out
   }
 
   watch(bot, log) {
@@ -85,6 +105,7 @@ export class Recorder {
       at = now
       for (const [k, n] of this.lines) if (n >= 10) problem('loop', `${n} times in a second: ${k.slice(0, 120)}`)
       this.lines.clear()
+      for (const [k, text] of this.again(now)) problem(`again ${k}`, text)
       const c = bot.reflex?.combat
       const me = bot.entity
       if (!c || !me || bot.health <= 0) return

@@ -68,6 +68,7 @@ export class Actions {
       armor: [5, 6, 7, 8].map((s) => bot.inventory.slots[s]?.name ?? null),
       inventory: bot.inventory.items().map((i) => `${i.name}x${i.count}`),
       task: this.task?.name ?? null,
+      order: this.task ? this.order ?? null : null,
       combat: c ? { target: c.target ? (c.target.username ?? c.target.name) : null, autoDefend: c.autoDefend, ...c.stats } : null,
       survival: bot.reflex?.survival.stats,
       nearby: near,
