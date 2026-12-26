@@ -5,7 +5,22 @@ full set of worn netherite armor in one task. Claude is not asked anything on
 the way: the whole chain is plain JavaScript in
 `src/lib/survival/netherite.js`.
 
-RESULTS_PLACEHOLDER
+## Results
+
+Nine runs at the same time, on hard, with real nights. Each bot started with an
+empty bag in its own part of a world, and nobody helped. **3 of 9 reached a full
+set of worn netherite armor, all three without dying.** The server confirmed the
+worn armor.
+
+| Runs | How it ended |
+|---|---|
+| 3 | Netherite armor worn, after 33:08, 38:08 and 42:02 minutes |
+| 3 | Died |
+| 3 | Gave up alive: a ledge over lava, a full bag, 4 netherite scrap short |
+
+These runs used commit `aed641d`. The nine runs have not been repeated on newer
+code.
+
 
 ## The stages
 

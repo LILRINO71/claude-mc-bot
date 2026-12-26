@@ -90,7 +90,7 @@ Read from the test server, not from the bot's own counters.
 
 | Test | Result |
 |---|---|
-| Empty bag on a new world to worn netherite armor | @WHOLE@ |
+| Empty bag on a new hard world to worn netherite armor | 3 of 9 runs, in 33 to 42 minutes, with no death in those three. 3 of the others died, 3 got stuck |
 | Zombies, skeletons, creepers, spiders, one at a time (sword, shield, no armor) | All killed, 4 health lost over 9 fights |
 | Pack of 4 mixed mobs | All killed in 3 of 3 runs, 6 to 10 health lost out of 20 |
 | Sword duels against the mineflayer-pvp bot | 6 wins of 6, no health lost |
@@ -98,11 +98,18 @@ Read from the test server, not from the bot's own counters.
 | Bow at three still targets, 14 to 28 blocks | 9 hits of 9 |
 | Mace and elytra strikes on moving players | 79 hits of 80, 61 on the first try |
 | Water-bucket landings, falls of 20 to 115 blocks | 20 of 20, no damage |
-| 300 blocks over natural ground | 93 seconds |
+| 300 blocks over natural ground | 93 and 108 seconds in two runs |
 | House of 207 blocks on flat ground | 89 to 107 seconds, no wrong block |
 
 ## Known limits
 
+- Most full runs still fail: see the first row above. Creepers are the biggest
+  danger to a bot with no armor and little health.
+- The base, the emerald trading and the trading hall work as single steps. No run
+  has done all of them after the diamond gear yet.
+- `--auth microsoft` is tested up to the sign-in page, not on a server that
+  checks accounts.
+- It leaves 8 to 10 blocks behind in a lava pool of 25 when it mines obsidian.
 - It attacks players when told to (`fight`, `duel`) and when they hit it first.
 - An opponent with an axe is the hardest one, because the axe disables the
   shield for 5 seconds.
@@ -113,11 +120,15 @@ Read from the test server, not from the bot's own counters.
   trees, and on the distance to a bastion in the Nether.
 - Starting in or beside open water is slow.
 - It can lose a player who runs over steep hills or near the sea.
-- Not tested: the End, and any server with real network delay.
+- Not tested: the End, and fights with real network delay.
 - The control port listens on this computer only, but every program on it can
   steer the bot. `say` never runs a server command.
 
 ## Tests
+
+`test/saves.js` copies the world while a bot plays, at every new stage and
+whenever the bot repeats the same failure. A copy can be played again on its own
+server, with other code.
 
 `node test/hands.js` and `node test/safety.js` need no server. Each of the others
 needs a local server on port 25570 with RCON on 25575 (see `test/lib.js`).
