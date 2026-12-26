@@ -317,6 +317,35 @@ try {
     return { pass: rows.every((r) => r.low > 6 && r.froze < 1500), rows }
   })
 
+  // In deep water beside a cliff, with two that throw tridents.
+  await scenario('trident', async () => {
+    await fresh()
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 5); i++) {
+      for (const c of [`fill ${X - 14} 190 ${Z - 14} ${X + 14} 197 ${Z + 14} stone`, `fill ${X - 14} 198 ${Z - 14} ${X + 14} 205 ${Z + 14} stone`, `fill ${X - 13} 191 ${Z - 13} ${X + 13} 200 ${Z + 13} water`, `fill ${X - 13} 201 ${Z - 13} ${X + 13} 205 ${Z + 13} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cooked_beef 16', 'cobblestone 64', 'diamond_pickaxe'])
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      await cmd(`tp ${NAME} ${X - 12.5} 200 ${Z + 0.5}`)
+      await sleep(1000)
+      for (const [x, z] of [[-3, 0], [-4, 5]].slice(0, Number(process.env.THROWERS ?? 1))) await cmd(`summon drowned ${X + x} 197 ${Z + z} {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:trident",count:1}}}`)
+      await bot.act('walls', { on: true })
+      let low = 20
+      const t0 = Date.now()
+      for (let left = 1; left && Date.now() - t0 < 40000;) {
+        await sleep(200)
+        low = Math.min(low, (await bot.state()).health)
+        left = num(await cmd(`execute positioned ${X} 195 ${Z} if entity @e[type=drowned,distance=..40]`), /ount: (\d+)/) || 0
+      }
+      rows.push({ low: Math.round(low * 10) / 10, s: Math.round((Date.now() - t0) / 1000) })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=!player]')
+    }
+    await cmd(`fill ${X - 14} 190 ${Z - 14} ${X + 14} 197 ${Z + 14} air`)
+    await cmd(`fill ${X - 14} 198 ${Z - 14} ${X + 14} 205 ${Z + 14} air`)
+    return { pass: rows.every((r) => r.low > 4), rows }
+  })
+
   // Zombies among trees, with the wall left on after the Nether: a fight, not
   // eight seconds of laying blocks.
   await scenario('forest', async () => {

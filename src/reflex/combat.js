@@ -222,6 +222,7 @@ export class CombatReflex {
       if (!e) return
       this.lastHurt.set(e.id, this.cd.tick)
       if (e === bot.entity && source?.name === 'iron_golem') golems.set(source.id, Date.now() + 40000)
+      if (e === bot.entity && source?.name === 'drowned') this.speared = this.cd.tick
       if (e === bot.entity && source?.name === 'creeper') { this.stats.blastHits++; this.blastPending = true; this.log('combat', 'hit by a creeper blast') }
       // Whoever hits one of our team has hit us.
       if (this.mate(e) && source?.type === 'player' && source !== bot.entity && !this.mate(source)) this.hitsBy.set(source.id, { n: 2, at: this.cd.tick, hit: this.cd.tick })
@@ -568,11 +569,15 @@ export class CombatReflex {
       if (this.fightBack && e.type !== 'player' && hd > 4) continue // a player is after us: only what bites us now
       if (this.ignored.get(e.id) > Date.now() && e.position.distanceTo(me) > 3.5) continue
       const sniper = shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)
+      // In the water with one that throws tridents near by nothing helps but to swim at
+      // him and hit: four throws killed a bot in diamond that looked for a way ashore.
+      const thrower = sniper && e.name === 'drowned' && this.bot.entity.isInWater && this.cd.tick - (this.speared ?? -1000) < 200 && dy <= 9
       // On foot we only get at what stands about level with us. For one up on a
       // ledge, in the air or with a trident down the beach it takes a bow, and
       // for that our head must get out of the water.
       const ok = dy <= 4 && (hd < this.cfg.defendRadius || e.name === 'creeper' && hd < this.cfg.creeperRadius || e.name === 'evoker' && hd < 16 && this.canSee(e) ||
           sniper && (RANGED.has(e.name) || e.equipment?.[0]?.name === 'crossbow') && e.name !== 'ghast' || attacker && hd < 24 && this.canSee(e)) ||
+        thrower ||
         sniper && !(this.bot.entity.isInWater && this.wet(me.offset(0, 2.6, 0))) && !this.wet(e.position.offset(0, 1, 0)) && this.bow.armed(e)
       if (!ok) continue
       // Behind our own walls: what we cannot see cannot hit us.

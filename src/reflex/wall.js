@@ -45,6 +45,8 @@ export class WallReflex {
     const golem = this.combat.explicit ? null : this.golem()
     const from = golem || archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
     if (!from || this.afloat() || this.creeper(5)) return
+    // In the water blocks find no hold, and the shield stops a trident at once.
+    if (bot.entity.isInWater && from.name === 'drowned' && from.equipment?.[0]?.name === 'trident') return
     const open = this.open().length
     const stones = this.survival.stones().reduce((n, i) => n + i.count, 0)
     if (open && stones <= open && Date.now() - (this.told ?? 0) > 10000) { this.told = Date.now(); this.log('survival', `${from.name} at ${from.position.distanceTo(this.bot.entity.position).toFixed(1)}: ${stones} blocks do not close ${open} gaps`) }
