@@ -19,6 +19,7 @@ import { digDownPillar, dropJunk, vacate } from '../src/lib/survival/core.js'
 import { watchGifts } from '../src/lib/survival/loot.js'
 import { enchantsOf } from '../src/lib/enchants.js'
 import { watchDesync } from '../src/reflex/resync.js'
+import { fastSearch } from '../src/reflex/search.js'
 
 const reg = registry('1.21.11')
 const quiet = () => {}
@@ -249,6 +250,41 @@ const tests = {
     await later(900)
     bot.emit('end')
     assert.deepEqual(got, [])
+  },
+  'the quick block search finds the same as mineflayer, in the same order'() {
+    const require = createRequire(import.meta.url)
+    const bot = Object.assign(new EventEmitter(), { _client: new EventEmitter(), registry: reg, supportFeature: (f) => reg.supportFeature(f), game: { minY: -64, height: 384 }, entity: { position: new Vec3(9.5, 70, -5.2) } })
+    require('mineflayer/lib/plugins/blocks')(bot, { version: '1.21.11', hideErrors: true })
+    const Chunk = require('prismarine-chunk')(reg)
+    bot.world = new (require('prismarine-world')(reg))(null).sync
+    let seed = 7
+    const rnd = (n) => (seed = seed * 48271 % 2147483647) % n
+    const names = ['oak_log', 'birch_log', 'oak_leaves', 'water', 'stone', 'dirt', 'sugar_cane']
+    const states = reg.blocksArray.slice(1, 400).map((b) => b.defaultState)
+    for (let cx = -4; cx <= 4; cx++) for (let cz = -4; cz <= 4; cz++) {
+      const c = new Chunk({ minY: -64, worldHeight: 384 })
+      for (let k = 0; k < 700; k++) c.setBlockStateId(new Vec3(rnd(16), 40 + rnd(60), rnd(16)), reg.blocksByName[names[rnd(names.length)]].defaultState)
+      if (cx === 0 && cz === 0) for (let k = 0; k < 3000; k++) c.setBlockStateId(new Vec3(rnd(16), 48 + rnd(16), rnd(16)), states[rnd(states.length)]) // too many kinds for a palette
+      bot.world.setColumn(cx, cz, c)
+    }
+    const id = (n) => reg.blocksByName[n].id
+    const asks = [
+      { matching: id('sugar_cane'), maxDistance: 64, count: 400 }, { matching: [id('oak_log'), id('water')], maxDistance: 20, count: 30 },
+      { matching: (b) => /_log$/.test(b.name), maxDistance: 48, count: 200 }, { matching: (b) => b.name === 'water' && b.metadata === 0, maxDistance: 5, count: 40 },
+      { matching: id('stone'), maxDistance: 30, count: 50, useExtraInfo: (b) => b.position.y > 66 }, { matching: id('sculk'), maxDistance: 60, count: 5 }, { matching: id('dirt') },
+      { matching: (b) => b.boundingBox === 'empty' && b.name !== 'water', maxDistance: 9, count: 5000, point: new Vec3(-20.4, 55, 30) },
+    ]
+    const list = () => asks.map((q) => bot.findBlocks(q).map(String))
+    let t = performance.now()
+    const old = list()
+    const slow = performance.now() - t
+    fastSearch(bot)
+    t = performance.now()
+    assert.deepEqual(list(), old)
+    const quick = performance.now() - t
+    assert.ok(old[0].length > 100 && old[2].length === 200 && old[4].length === 50 && !old[5].length && old[6].length === 1 && old[7].length > 1000, String(old.map((l) => l.length)))
+    if (process.env.VERBOSE) console.log(`     ${slow.toFixed(0)} ms before, ${quick.toFixed(0)} ms now`)
+    assert.ok(quick < slow / 2, `${slow.toFixed(0)} ms before, ${quick.toFixed(0)} ms now`)
   },
   'the same failure six times is a problem, five times or old ones are not'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))
