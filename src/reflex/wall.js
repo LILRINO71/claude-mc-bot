@@ -45,6 +45,9 @@ export class WallReflex {
     const golem = this.combat.explicit ? null : this.golem()
     const from = golem || archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
     if (!from || this.afloat() || this.creeper(5) || this.inside()) return
+    // An enderman steps into every gap: four hits while we laid stones, and as many
+    // of ours would have killed him.
+    if (from.name === 'enderman' && from.position.distanceTo(bot.entity.position) < 5 && this.open().length > 1) return
     // In the water blocks find no hold, and the shield stops a trident at once.
     if (bot.entity.isInWater && from.name === 'drowned' && from.equipment?.[0]?.name === 'trident') return
     const open = this.open().length

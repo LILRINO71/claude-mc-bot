@@ -286,6 +286,8 @@ export class SurvivalReflex {
       this.log('survival', `ate ${food.name} (food ${bot.food}, hp ${bot.health.toFixed(1)})`)
     } catch (err) {
       this.log('survival', `eat failed: ${err.message}`)
+      // What we take for food may be gone on the server's side: ask, or the same try fails for ever.
+      if (/something else/.test(err.message)) await Promise.race([bot._syncWindow(bot.inventory), new Promise((r) => setTimeout(r, 600))]).catch(() => {})
     } finally {
       bot.handBusy = false
       this.eating = false

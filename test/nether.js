@@ -435,6 +435,40 @@ try {
     return { pass: rows.every((r) => r.low > 4 && r.s < 38), rows }
   })
 
+  // An angry enderman and a bot that is hurt: he stands in every gap of the wall.
+  await scenario('enderman', async () => {
+    await fresh()
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 6); i++) {
+      for (const c of [`fill ${X - 16} 199 ${Z - 16} ${X + 16} 199 ${Z + 16} stone`, `fill ${X - 16} 200 ${Z - 16} ${X + 16} 206 ${Z + 16} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16'])
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      const hp = Number(process.env.HP ?? 10)
+      await cmd(`damage ${NAME} ${20 - hp} minecraft:generic_kill`)
+      const uuid = (await cmd(`data get entity ${NAME} UUID`)).match(/\[I;[^\]]*\]/)[0]
+      await cmd(`summon enderman ${X + 2} 200 ${Z} {PersistenceRequired:1b,angry_at:${uuid},anger_end_time:99999999999L}`)
+      let low = 20
+      const d0 = await deaths()
+      const t0 = Date.now()
+      let gone = false
+      while (!gone && Date.now() - t0 < 30000 && await deaths() === d0) {
+        await sleep(150)
+        low = Math.min(low, (await bot.state()).health)
+        gone = !/passed/.test(await cmd('execute if entity @e[type=enderman]'))
+      }
+      rows.push({ low: await deaths() > d0 ? 'died' : Math.round(low * 10) / 10, s: Math.round((Date.now() - t0) / 1000), gone })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=!player]')
+      await sleep(1500)
+    }
+    await cmd(`fill ${X - 16} 199 ${Z - 16} ${X + 16} 206 ${Z + 16} air`)
+    return { pass: rows.every((r) => r.low !== 'died'), rows }
+  })
+
   // Two archers shoot while creepers come: the wall must not hold us still for them.
   await scenario('creeper_archer', async () => {
     await fresh()

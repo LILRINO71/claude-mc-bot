@@ -24,6 +24,7 @@ import { buildBase, goHome, larder, leaveNether, store, tendField, watchWay } fr
 import { armourPoints } from '../reflex/wall.js'
 import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
+import { enchantsOf } from '../lib/enchants.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
 const ARMOR = { helmet: ['head', 5], chestplate: ['torso', 8], leggings: ['legs', 7], boots: ['feet', 4] }
@@ -603,7 +604,10 @@ export async function install(bot, log) {
   // the night, the mine and everything else.
   const starving = () => bot.food <= 6 && !foodCount(bot)
   S.starving = starving
-  const nightReady = () => starving() || bot.health >= 12 && armourPoints(bot) >= 14 && tierOf(bestTool(bot, 'sword')?.name ?? '') >= 2
+  // Plain diamond is not that good: two dozen monsters in a desert wore one down from
+  // 20 to nothing in half a minute. Enchanted, or netherite.
+  const hardened = () => [5, 6, 7, 8].filter((s) => { const i = bot.inventory.slots[s]; return i && (/^netherite_/.test(i.name) || enchantsOf(bot, i).some((e) => /protection|thorns/.test(e.name))) }).length >= 2
+  const nightReady = () => starving() || hardened() && bot.health >= 12 && armourPoints(bot) >= 14 && tierOf(bestTool(bot, 'sword')?.name ?? '') >= 2
   S.nightReady = nightReady
 
   // The night is for mining, not for sitting in a hole. False when there is
@@ -708,7 +712,8 @@ export async function install(bot, log) {
     if (S.recovering || S.guarding || S.hurry || inWater(bot)) return
     await feed()
     if (bot.health > 10) return
-    if (!canHeal(bot)) { // would not heal: no use hiding, find something to eat
+    // Would not heal: no use hiding, find something to eat. In the dark it is of use all the same.
+    if (!canHeal(bot) && !(isNight(bot) && exposed(bot) && !starving())) {
       if (S.foraging || /nether|end/.test(bot.game.dimension) || Date.now() - (S.foraged ?? 0) < 120000) return
       S.foraging = true
       try { await stockUp() } finally { S.foraging = false; S.foraged = Date.now() }
