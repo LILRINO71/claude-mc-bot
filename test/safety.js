@@ -16,6 +16,7 @@ import { remember } from '../src/lib/survival/remember.js'
 import { Recorder } from '../src/recorder.js'
 import { dropJunk, vacate } from '../src/lib/survival/core.js'
 import { enchantsOf } from '../src/lib/enchants.js'
+import { watchDesync } from '../src/reflex/resync.js'
 
 const reg = registry('1.21.11')
 const quiet = () => {}
@@ -145,6 +146,24 @@ const tests = {
     }
     await vacate({ bot }, new Vec3(1, 64, 0))
     assert.ok(entity.position.x + 0.3 <= 1, `still at x ${entity.position.x}`)
+  },
+  async 'asking for the real blocks gives the hand back'() {
+    // A bot that keeps a busy hand neither fights nor eats: a drowned killed it in diamond.
+    for (const owned of [true, false]) {
+      const pickaxe = { type: 1, name: 'diamond_pickaxe' }
+      const bot = new EventEmitter()
+      Object.assign(bot, {
+        handBusy: owned, heldItem: null, entity: { position: new Vec3(0.5, 64, 0.5) }, inventory: { items: () => [pickaxe] },
+        _client: { write() {} }, _nextSequence: () => 1,
+        async equip() { await later(20); bot.heldItem = pickaxe },
+      })
+      watchDesync(bot, quiet)
+      for (let i = 0; i < 4; i++) bot.emit('forcedMove')
+      assert.equal(bot.handBusy, true)
+      if (owned) bot.handBusy = false // whoever had the hand is done with it
+      await later(60)
+      assert.equal(bot.handBusy, false, owned ? 'taken again after the owner let go' : 'kept')
+    }
   },
   async 'a loop that never lets go is written down once'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))

@@ -50,7 +50,11 @@ export function watchDesync(bot, log) {
       log('survival', `stuck in ${b.name} at ${b.position}: breaking it`)
       if (bot.targetDigBlock) bot.stopDigging()
       await bot.dig(b, true)
-    } catch {} finally { bot.handBusy = hand; busy = false }
+    } catch {} finally {
+      // Whoever had the hand lets go of it himself, and may have done so by now.
+      if (!hand) bot.handBusy = false
+      busy = false
+    }
   }
 
   // Ask about one block, with a tool in the hand.
