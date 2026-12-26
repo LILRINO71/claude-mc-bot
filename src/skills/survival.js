@@ -24,7 +24,6 @@ import { buildBase, goHome, larder, leaveNether, store, tendField, watchWay } fr
 import { armourPoints } from '../reflex/wall.js'
 import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
-import { enchantsOf } from '../lib/enchants.js'
 
 const TOOL_KINDS = { pickaxe: 3, axe: 3, sword: 2, shovel: 1 }
 const ARMOR = { helmet: ['head', 5], chestplate: ['torso', 8], leggings: ['legs', 7], boots: ['feet', 4] }
@@ -588,7 +587,7 @@ export async function install(bot, log) {
     // Healthy with a tree close by, and armed or nobody about: quicker to just
     // get the wood. Without any we could not even make a pickaxe.
     const sword = bestTool(bot, 'sword')
-    if (bot.health >= 14 && (sword && tierOf(sword.name) >= 1 || !hostiles(bot, 20).length)) {
+    if (bot.health >= 14 && (sword && tierOf(sword.name) >= 1 || !hostiles(bot, 20).length) && !bestTool(bot, 'pickaxe')) {
       const tree = bot.findBlock({ matching: (b) => isLog(b.name), maxDistance: sword ? 16 : 28 })
       if (tree) return
     }
@@ -634,15 +633,13 @@ export async function install(bot, log) {
     } finally { S.foraging = false }
   }
 
-  // Good armour and a good sword: the night is no reason to stop.
   // An empty stomach takes the last heart as well on hard: then meat comes before
   // the night, the mine and everything else.
   const starving = () => bot.food <= 6 && !foodCount(bot)
   S.starving = starving
-  // Plain diamond is not that good: two dozen monsters in a desert wore one down from
-  // 20 to nothing in half a minute. Enchanted, or netherite.
-  const hardened = () => [5, 6, 7, 8].filter((s) => { const i = bot.inventory.slots[s]; return i && (/^netherite_/.test(i.name) || enchantsOf(bot, i).some((e) => /protection|thorns/.test(e.name))) }).length >= 2
-  const nightReady = () => starving() || hardened() && bot.health >= 12 && armourPoints(bot) >= 14 && tierOf(bestTool(bot, 'sword')?.name ?? '') >= 2
+  // No armour is a reason to stay out: four in full diamond, three of them enchanted,
+  // were killed on the surface at night, the last by a siege of twenty in a village.
+  const nightReady = starving
   S.nightReady = nightReady
 
   // The night is for mining, not for sitting in a hole. False when there is

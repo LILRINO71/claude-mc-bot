@@ -119,6 +119,7 @@ export async function walkNear(S, to, r = 6) {
   const far = () => Math.hypot(to.x - bot.entity.position.x, to.z - bot.entity.position.z)
   for (let i = 0; i < 25 && far() > r; i++) {
     check(S)
+    if (!S.hurry) await S.nightGuard?.()
     const was = far()
     const o = bot.entity.position.clone()
     await travel(S, (x, z) => {
