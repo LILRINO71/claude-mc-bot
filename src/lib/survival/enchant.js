@@ -52,7 +52,14 @@ async function cutCane(S) {
   const here = () => canes(S, 6).filter((p) => p.offset(0.5, 0.5, 0.5).distanceTo(eye()) < 4.3)
   if (!here().length && !(await travelToAny(S, far, { reach: 2, what: 'sugar cane' }))) { for (const p of far) S.bad.add(key(p)); return false }
   const list = here()
-  if (!list.length) { for (const p of canes(S, 8)) S.bad.add(key(p)); return true }
+  if (!list.length) {
+    // Beside it on the map, but far above or below us. The nearest one goes in any
+    // case: with nothing crossed off, the same look round went on for ever.
+    const me = bot.entity.position
+    const flat = (p) => Math.hypot(p.x + 0.5 - me.x, p.z + 0.5 - me.z)
+    for (const p of [...canes(S, 8), far.reduce((a, b) => (flat(b) < flat(a) ? b : a))]) S.bad.add(key(p))
+    return true
+  }
   for (const p of list) {
     check(S)
     await waitCombat(S)
@@ -70,7 +77,12 @@ async function takeShelves(S) {
   const list = bot.findBlocks({ matching: bot.registry.blocksByName.bookshelf.id, maxDistance: 64, count: 64 }).filter((p) => !S.bad.has(key(p)))
   if (!list.length) return false
   S.log('survival', `${list.length} bookshelves close by`)
-  try { await tunnel(S, (b) => nextTo(b, list)) } catch (err) { if (err instanceof Abort) throw err; for (const p of list) S.bad.add(key(p)); return true }
+  try { await tunnel(S, (b) => nextTo(b, list)) } catch (err) {
+    if (err instanceof Abort) throw err
+    S.log('survival', `bookshelves: ${err.message}`)
+    for (const p of list) S.bad.add(key(p))
+    return true
+  }
   const eye = bot.entity.position.offset(0, 1.62, 0)
   for (const p of list.filter((q) => q.offset(0.5, 0.5, 0.5).distanceTo(eye) < 4.3)) {
     try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err }
@@ -92,8 +104,9 @@ export async function gatherBooks(S, { maxMs = 45 * 60000 } = {}) {
     await S.nightGuard?.()
     await dropJunk(bot)
     try {
+      if (await takeShelves(S)) continue // a library under ground has them all
       if (!exposed(bot)) { await explore(S, 24); continue }
-      if (await takeShelves(S)) continue
+      if (bot.food <= 12) await S.stockUp?.() // we walk for an hour: one bot starved on the way
       if (leatherLeft(bot) && game(S, LEATHER, 48).length) { await hunt(S, LEATHER, 48); continue }
       if (caneLeft(bot) && await cutCane(S)) continue
       if (leatherLeft(bot) && game(S, LEATHER, 100).length) { await hunt(S, LEATHER, 100); continue }

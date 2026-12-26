@@ -111,3 +111,15 @@ export function realKnockback(bot) {
     if (entityId === bot.entity?.id) bot.entity.velocity.set(v.x, v.y, v.z)
   })
 }
+
+// The path follower puts a tool or a block into the hand whenever its next step
+// needs one, in the middle of a meal too, and then every try to eat ends that way.
+// What it asks for during its own tick waits until we have eaten.
+export function pathWaits(bot, follow) {
+  if (!follow) return
+  const equip = bot.equip
+  let asks = false
+  bot.off('physicsTick', follow)
+  bot.prependListener('physicsTick', () => { asks = true; try { follow() } finally { asks = false } })
+  bot.equip = (item, destination) => (asks && bot.meal ? bot.meal.then(() => equip(item, destination)) : equip(item, destination))
+}

@@ -245,7 +245,7 @@ export class SurvivalReflex {
 
   async eat() {
     const bot = this.bot
-    if (this.eating || bot.handBusy || bot.hazard || this.combat.fleeing) return
+    if (this.eating || bot.handBusy || bot.hazard && bot.hazard !== 'siege' || this.combat.fleeing) return
     // Natural regen needs food >= 18, so top up early, like a pro does.
     const hungry = bot.food <= 17 || (bot.health < 20 && bot.food < 20)
     const urgent = bot.health <= 8 && bot.food < 20
@@ -269,8 +269,12 @@ export class SurvivalReflex {
     // Golden apples are for a fight that goes badly, not for a small hunger.
     const food = (bot.health > 10 ? foods.find((i) => !/golden_apple/.test(i.name)) : besieged ? foods.find((i) => /golden_apple/.test(i.name)) : null) ?? foods[0]
     if (!food) return
+    // With food in the hand the server refuses the block a path is digging.
+    if (bot.targetDigBlock) { if (!urgent) return; bot.stopDigging() }
     this.eating = true
     bot.handBusy = true
+    let eaten
+    bot.meal = new Promise((r) => { eaten = r })
     try {
       // The server starts no meal while the shield is in use. Always send the
       // release: combat can have forgotten a shield that is still up.
@@ -284,6 +288,8 @@ export class SurvivalReflex {
     } finally {
       bot.handBusy = false
       this.eating = false
+      bot.meal = null
+      eaten()
     }
   }
 

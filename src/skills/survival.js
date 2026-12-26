@@ -707,6 +707,8 @@ export async function install(bot, log) {
     }
   }
 
+  S.stockUp = stockUp
+
   async function foodGuard() {
     if (bot.food > 12 || foodCount(bot) > 0) return
     try { await hunt(S, undefined, 24) } catch (err) { if (err instanceof Abort) throw err }

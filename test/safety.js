@@ -14,7 +14,7 @@ import { Actions } from '../src/actions.js'
 import { Vec3 } from 'vec3'
 import { remember } from '../src/lib/survival/remember.js'
 import { Recorder } from '../src/recorder.js'
-import { dropJunk, vacate } from '../src/lib/survival/core.js'
+import { digDownPillar, dropJunk, vacate } from '../src/lib/survival/core.js'
 import { enchantsOf } from '../src/lib/enchants.js'
 import { watchDesync } from '../src/reflex/resync.js'
 
@@ -137,6 +137,22 @@ const tests = {
     assert.deepEqual(enchantsOf({ registry: reg }, book), [{ name: 'mending', level: 1 }])
     const sword = { name: 'iron_sword', componentMap: new Map(), enchants: { enchantments: [{ id, level: 1 }] } }
     assert.deepEqual(enchantsOf({ registry: reg }, sword), [{ name: 'mending', level: 1 }])
+  },
+  async 'in a hole it does not dig down, on a pillar it does'() {
+    for (const hole of [true, false]) {
+      const gone = new Set()
+      const solid = (p) => !gone.has(`${p}`) && (p.y < 60 || (hole || p.x === 0 && p.z === 0) && p.y < (p.x === 0 && p.z === 0 ? 64 : 70))
+      const entity = { position: new Vec3(0.5, 64, 0.5), width: 0.6, height: 1.8, onGround: true, isInWater: false }
+      const blockAt = (p) => ({ name: solid(p) ? 'dirt' : 'air', type: 1, position: p, boundingBox: solid(p) ? 'block' : 'empty', diggable: true, hardness: 0.5, shapes: [], digTime: () => 1 })
+      let dug = 0
+      const bot = Object.assign(new EventEmitter(), {
+        registry: reg, entity, entities: {}, health: 20, food: 20, inventory: { items: () => [], slots: [] }, blockAt,
+        findBlocks: () => [], pathfinder: { setGoal() {}, bestHarvestTool: () => null }, setControlState() {}, async lookAt() {},
+        async dig(b) { dug++; gone.add(`${b.position}`); entity.position = entity.position.offset(0, -1, 0) },
+      })
+      await digDownPillar({ bot, log: quiet, task: {}, bad: new Set() }).catch(() => {})
+      assert.equal(dug > 0, !hole, hole ? 'dug down in a hole' : 'stayed on the pillar')
+    }
   },
   async 'over the edge of a block is in the way of it'() {
     const entity = { position: new Vec3(0.8, 64, 0.5), width: 0.6, height: 1.8 }

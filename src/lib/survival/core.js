@@ -673,12 +673,15 @@ function dropAt(bot, p, most = 64) {
 // Alone on top of a pillar, with a drop on every side: dig it away under our own
 // feet, block by block, as long as there is firm ground below. False when we do
 // not stand like that, or it is not safe.
-async function digDownPillar(S) {
+export async function digDownPillar(S) {
   const { bot } = S
   const start = bot.entity.position.y
   const stranded = () => {
     const f = bot.entity.position.offset(0, 0.2, 0).floored()
-    return bot.entity.onGround && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([x, z]) => dropAt(bot, f.offset(x, 0, z), 3) > 2) ? f : null // the path search drops two
+    const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => f.offset(x, 0, z))
+    // Walls all round are no pillar but a hole: down is the wrong way out of it.
+    if (!sides.some((q) => bot.blockAt(q)?.boundingBox === 'empty')) return null
+    return bot.entity.onGround && sides.every((q) => dropAt(bot, q, 3) > 2) ? f : null // the path search drops two
   }
   for (let f = stranded(), i = 0; f && i < 64; f = stranded(), i++) {
     const p = f.offset(0, -1, 0)

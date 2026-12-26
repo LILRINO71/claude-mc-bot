@@ -48,7 +48,29 @@ export class WallReflex {
     if (open && this.survival.stones().reduce((n, i) => n + i.count, 0) > open) this.close(from).then((shut) => {
       if (shut && archer) this.leaveArchers()
       return shut && this.fight()
-    })
+    }).then(() => this.heal())
+  }
+
+  // Nobody goes out of a closed wall half dead: a bot with 2.7 health dug on at
+  // once, and the next arrow killed it. Until we are well, no longer get any
+  // better, or the wall has a hole. The task waits: bot.hazard says 'siege'.
+  async heal() {
+    const { bot } = this
+    if (this.busy || bot.health <= 0 || bot.health >= 16 || this.open().length) return
+    this.busy = true
+    const from = bot.health
+    const t0 = Date.now()
+    let best = from
+    let food = bot.food
+    let at = t0
+    try {
+      while (bot.health > 0 && bot.health < 16 && bot.health > best - 0.5 && !this.open().length && Date.now() - at < 9000 && Date.now() - t0 < 60000) {
+        if (bot.health > best || bot.food > food) { best = Math.max(best, bot.health); at = Date.now() }
+        food = bot.food
+        await sleep(100)
+      }
+    } finally { this.busy = false }
+    this.log('survival', `behind the wall for ${((Date.now() - t0) / 1000).toFixed(0)} s: health ${from.toFixed(1)} -> ${bot.health.toFixed(1)}`)
   }
 
   // The nearest archer that sees us and that no sword reaches.

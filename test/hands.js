@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import registry from 'prismarine-registry'
 import { Vec3 } from 'vec3'
-import { safeHands, realKnockback } from '../src/reflex/hands.js'
+import { safeHands, realKnockback, pathWaits, steadyMeals } from '../src/reflex/hands.js'
 import { CombatReflex } from '../src/reflex/combat.js'
 import { bestMace, MaceReflex } from '../src/reflex/mace.js'
 import { SurvivalReflex } from '../src/reflex/survival.js'
@@ -51,6 +51,33 @@ const tests = {
     await assert.rejects(bot.equip(item('beef'), 'hand'))
     await bot.equip(bot.inventory.items()[0], 'hand')
     assert.equal(bot.heldItem.name, 'diamond_sword')
+  },
+  async 'a path that wants to dig waits for the meal'() {
+    const pickaxe = item('diamond_pickaxe')
+    const beef = item('cooked_beef')
+    const bot = fakeBot({ food: 10, items: [pickaxe, beef] })
+    const equip = bot.equip
+    bot.equip = async (i) => { await equip(i); bot.emit('heldItemChanged', i) }
+    bot.activateItem = () => setTimeout(() => bot._client.emit('entity_status', { entityId: 1, entityStatus: 9 }), 100)
+    bot.deactivateItem = () => {}
+    let dug = null
+    const follow = () => { if (!dug) dug = bot.equip(pickaxe, 'hand') } // asks in the middle of the meal
+    safeHands(bot, () => {})
+    steadyMeals(bot)
+    const s = new SurvivalReflex(bot, new CombatReflex(bot, cooldown, () => {}), () => {})
+    bot.removeAllListeners('physicsTick') // the reflexes stay out of this
+    pathWaits(bot, follow)
+    bot.targetDigBlock = {}
+    await s.eat()
+    assert.equal(s.stats.meals, 0, 'began a meal while digging')
+    bot.targetDigBlock = null
+    const meal = s.eat()
+    await sleep(60)
+    bot.emit('physicsTick')
+    await meal
+    assert.equal(s.stats.meals, 1, 'the pickaxe ended the meal')
+    await dug
+    assert.equal(bot.heldItem.name, 'diamond_pickaxe')
   },
   async 'plain diamond loses to enchanted netherite, and is a match for plain diamond'() {
     const set = (m, e) => ['helmet', 'chestplate', 'leggings', 'boots'].map((p) => item(`${m}_${p}`, e))
