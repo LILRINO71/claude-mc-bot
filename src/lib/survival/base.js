@@ -2,7 +2,7 @@
 // round it, and a field with water in the middle. And the way back to it.
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, clearPlant, digAt, placeAt, goto, goals, cobbleCount } from './core.js'
+import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, clearPlant, digAt, placeAt, goto, goals, cobbleCount, smelt, pickUpPlaced } from './core.js'
 import { exposed, climb, gatherWood, mine, hunt } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -28,7 +28,12 @@ export async function leaveNether(S) {
   for (let i = 0; i < 40 && !seen(); i++) await sleep(250)
   const p = seen()
   if (!p) throw new Error(`the portal at ${door} is gone`)
-  await tunnel(S, (b) => near(b, p, 2))
+  // Right in front of it and level with it, on either side: from below or from
+  // beside the frame nobody gets in.
+  const name = (q) => bot.blockAt(q)?.name
+  const alongX = [1, -1].some((d) => name(p.offset(d, 0, 0)) === 'nether_portal')
+  const front = [1, -1].map((d) => (alongX ? p.offset(0, 0, d) : p.offset(d, 0, 0)))
+  await tunnel(S, (b) => { const g = near(b, p, 1); return { ...g, end: (x, y, z) => front.some((q) => q.x === x && q.y === y && q.z === z) } })
   await enterPortal(S, p)
 }
 
@@ -81,6 +86,12 @@ const bedName = (bot) => { const w = bot.inventory.items().find((i) => i.name.en
 // n more of a family (planks, stairs), out of the wood we have most of.
 async function make(S, k, n) {
   const { bot } = S
+  // No coal: a log burns into charcoal, and one makes four torches.
+  if (k === 'torch' && !has(bot, 'coal') && !has(bot, 'charcoal')) {
+    const log = bot.inventory.items().find((i) => isLog(i.name))
+    if (log) await smelt(S, log.name, Math.min(log.count, Math.ceil(n / 4)))
+    await pickUpPlaced(S, 'furnace')
+  }
   const kinds = {}
   for (const i of bot.inventory.items()) {
     const m = /^(?:stripped_)?(\w+?)_(log|wood|planks)$/.exec(i.name)

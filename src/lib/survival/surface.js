@@ -6,7 +6,8 @@
 // to reach wins and not the nearest in a straight line; costs for water,
 // climbing and drops; and planning again from where we are when a piece fails.
 
-import { check, Abort, sleep, goto, digAt, goals, dangers, waitCombat, isLog, Vec3 } from './core.js'
+import { check, Abort, sleep, goto, digAt, goals, dangers, waitCombat, isLog, bestTool, Vec3 } from './core.js'
+import { tunnel, near } from './tunnel.js'
 
 const PASS = 0
 const SOLID = 1
@@ -323,7 +324,10 @@ export async function followSurface(S, path, careful = false) {
       while (e < path.length - 1 && e - i < 14 && !path[e + 1].water) e++
       const t = path[e]
       try {
-        await goto(S, new goals.GoalNear(t.x, t.y, t.z, e === path.length - 1 ? 1 : 2), { timeout: 20000, tries: 1, place: false })
+        // Sky above us, but at the bottom of a gorge or a deep pit: no path
+        // search finds a way up the wall in time. Dig steps.
+        if (t.y - bot.entity.position.y > 8 && bestTool(bot, 'pickaxe')) await tunnel(S, (b) => near(b, t, 2))
+        else await goto(S, new goals.GoalNear(t.x, t.y, t.z, e === path.length - 1 ? 1 : 2), { timeout: 20000, tries: 1, place: false })
         ok = true
         i = e
       } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `piece to ${t.x} ${t.y} ${t.z} failed: ${err.message}`) }

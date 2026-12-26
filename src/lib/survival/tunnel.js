@@ -439,6 +439,7 @@ async function follow(S, steps) {
     bot.setControlState('sprint', d > 1.2 && t.y === Math.floor(p.y + 0.1))
     bot.setControlState('jump', t.y > p.y + 0.5 && d < 1.3)
   }
+  const cut = (why) => { S.cut = why; return false }
   const way = new Set(steps.flatMap((s) => [...s.clear, [s.x, s.y, s.z], [s.x, s.y + 1, s.z]].map((c) => key(...c))))
   bot.on('physicsTick', drive)
   try {
@@ -453,8 +454,8 @@ async function follow(S, steps) {
       let t0 = Date.now()
       while (flat && s.how !== 'lay' ? !inReach() || !bot.entity.onGround : done < i - 1) {
         check(S)
-        if (bot.hazard || bot.reflex?.combat?.target) return false
-        if (Date.now() - t0 > 2500) return false
+        if (bot.hazard || bot.reflex?.combat?.target) return cut(bot.hazard || 'fight')
+        if (Date.now() - t0 > 2500) return cut(`not at step ${i} (${s.how ?? 'walk'} to ${s.x} ${s.y} ${s.z}): at ${me()}, steps ${JSON.stringify(steps.slice(Math.max(0, done), i + 1).map((q) => [q.x, q.y, q.z, q.how]))}, done ${done}`)
         await sleep(20)
       }
       if (s.y < me().y - 0.5) await lid(S, s)
@@ -466,26 +467,26 @@ async function follow(S, steps) {
         await meal(S)
         const b = bot.blockAt(new Vec3(...c))
         if (free(b)) continue
-        if (wetOrHot(b)) return false
+        if (wetOrHot(b)) return cut(`${b?.name} at ${c}`)
         // What fell or flowed since the plan was made can touch a liquid now.
-        if (SIX.some(([dx, dy, dz]) => /^(lava|water)$/.test(bot.blockAt(b.position.offset(dx, dy, dz))?.name ?? ''))) return false
+        if (SIX.some(([dx, dy, dz]) => /^(lava|water)$/.test(bot.blockAt(b.position.offset(dx, dy, dz))?.name ?? ''))) return cut(`liquid beside ${b.name} at ${c}`)
         const above = bot.blockAt(new Vec3(c[0], c[1] + 1, c[2]))?.name ?? ''
-        if (!(await unguarded(S, b))) return false
-        if (!(await digOne(S, b))) return false
+        if (!(await unguarded(S, b))) return cut('guards')
+        if (!(await digOne(S, b))) return cut(`cannot dig ${b.name} at ${c}`)
         // Gravel comes down a moment later: wait for it, or it lands on the way.
         if (FALLS.test(above)) for (let i = 0; i < 12 && free(bot.blockAt(b.position)); i++) await sleep(50)
         dug.push(c)
       }
-      if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return false
-      if (s.how === 'rise' && !(await rise(s))) return false
-      if (s.how === 'lay' && !(await lay(s))) return false
+      if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return cut(`step ${i} is not clear`)
+      if (s.how === 'rise' && !(await rise(s))) return cut(`cannot go up on a block at ${s.x} ${s.y} ${s.z}`)
+      if (s.how === 'lay' && !(await lay(s))) return cut(`cannot lay the floor of ${s.x} ${s.y} ${s.z}`)
       // the ground may have gone since the plan was made
       const ground = bot.blockAt(new Vec3(s.x, s.y - 1, s.z))
-      if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name) && s.how !== 'hot') return false
+      if (!ground || ground.boundingBox !== 'block' || /magma/.test(ground.name) && s.how !== 'hot') return cut(`no floor at ${s.x} ${s.y} ${s.z}: ${ground?.name}`)
       let under = ground
       while (under && FALLS.test(under.name)) under = bot.blockAt(under.position.offset(0, -1, 0))
-      if (under?.boundingBox !== 'block') return false
-      if (dug.length && /nether/.test(bot.game.dimension) && !(await seal(S, dug, way))) return false
+      if (under?.boundingBox !== 'block') return cut('loose floor')
+      if (dug.length && /nether/.test(bot.game.dimension) && !(await seal(S, dug, way))) return cut('cannot seal')
       goalStep = i
       if (i % 6 === 5) trail(S)
       if ((i % 6 === 5 || S.tunnelStop?.everyStep) && await S.tunnelStop?.()) return true
@@ -493,7 +494,7 @@ async function follow(S, steps) {
     const t0 = Date.now()
     while (done < steps.length - 1) {
       check(S)
-      if (bot.hazard || bot.reflex?.combat?.target || Date.now() - t0 > 3000) return false
+      if (bot.hazard || bot.reflex?.combat?.target || Date.now() - t0 > 3000) return cut(bot.hazard || 'late at the end')
       await sleep(20)
     }
     return true
@@ -646,9 +647,9 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
     if (!p.steps.length) return { steps: 0 }
     const t1 = Date.now()
     const ok = await follow(S, p.steps)
-    if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${ok ? 'done' : 'cut'} after ${((Date.now() - t1) / 1000).toFixed(1)} s`)
+    if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${ok ? 'done' : 'cut'} after ${((Date.now() - t1) / 1000).toFixed(1)} s${ok ? '' : `: ${S.cut}`}`)
     if (ok) return { steps: p.steps.length }
-    if (bot.entity.position.distanceTo(from) < 1 && ++still >= 4) throw new Error('the tunnel got stuck')
+    if (bot.entity.position.distanceTo(from) < 1 && ++still >= 4) throw new Error(`the tunnel got stuck: ${S.cut}`)
     await sleep(100)
   }
   throw new Error('the tunnel was cut off too often')
