@@ -9,7 +9,7 @@ import {
   Abort, Restart, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
   attacker, hostiles, waitCombat, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
-import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
+import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, game, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { roam } from '../lib/survival/surface.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
@@ -590,20 +590,24 @@ export async function install(bot, log) {
   S.nightGuard = nightGuard
 
   // Good armour and a good sword: the night is no reason to stop.
-  const nightReady = () => bot.health >= 12 && armourPoints(bot) >= 14 && tierOf(bestTool(bot, 'sword')?.name ?? '') >= 2
+  // An empty stomach takes the last heart as well on hard: then meat comes before
+  // the night, the mine and everything else.
+  const starving = () => bot.food <= 6 && !foodCount(bot)
+  S.starving = starving
+  const nightReady = () => starving() || bot.health >= 12 && armourPoints(bot) >= 14 && tierOf(bestTool(bot, 'sword')?.name ?? '') >= 2
   S.nightReady = nightReady
 
   // The night is for mining, not for sitting in a hole. False when there is
   // nothing to dig with, or nothing left to dig for.
   async function workBelow() {
     const tier = tierOf(bestTool(bot, 'pickaxe')?.name ?? '')
-    if (S.nightShift || tier < 1 || inNether(bot) || Date.now() - (S.shiftFailed ?? 0) < 120000) return false
+    if (S.nightShift || starving() || tier < 1 || inNether(bot) || Date.now() - (S.shiftFailed ?? 0) < 120000) return false
     const more = (n, k) => count(bot, n) + k
     const wants = tier < 2 ? { raw_iron: more('raw_iron', 32), coal: more('coal', 16) } : { diamond: more('diamond', 24), raw_iron: more('raw_iron', 16), coal: more('coal', 16) }
     S.nightShift = true
     log('survival', 'night: mining until the morning')
     try {
-      await gatherOres(S, wants, { extra: ['coal'], enough: () => !isNight(bot) })
+      await gatherOres(S, wants, { extra: ['coal'], enough: () => !isNight(bot) || starving() })
       return true
     } catch (err) {
       if (err instanceof Abort) throw err
@@ -662,9 +666,30 @@ export async function install(bot, log) {
     else if (!bot.actions.task && names.includes('bucket') && !has(bot, 'water_bucket')) task('fill the bucket', async () => { await fillBucket(S, 64); return 'filled' })
   })
 
+  // Running empties the stomach in five minutes, and two bots starved on the way
+  // to somewhere: an empty bag counts long before the hearts go. What grazes
+  // beside the way we take along.
+  async function feed() {
+    if (S.foraging || S.stocking || S.fetching && !starving() || /nether|end/.test(bot.game.dimension) || !exposed(bot) && !starving()) return
+    if (isNight(bot) && !nightReady()) return
+    const have = foodCount(bot)
+    const empty = !have && bot.food <= 12 && Date.now() - (S.foraged ?? 0) > (starving() ? 20000 : 120000)
+    if (!empty && !(have < 8 && Date.now() - (S.grazed ?? 0) > 15000 && game(S, undefined, 20).length)) return
+    S.foraging = true
+    try {
+      if (empty) await stockUp()
+      else for (let i = 0; i < 4 && foodCount(bot) < 8 && await hunt(S, undefined, 20); i++);
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      log('survival', `food: ${err.message}`)
+    } finally { S.foraging = false; S.grazed = Date.now(); if (empty) S.foraged = Date.now() }
+  }
+
   // Badly hurt with mobs about: wall ourselves in and heal before going on.
   async function recover() {
-    if (S.recovering || S.guarding || S.hurry || bot.health > 10 || inWater(bot)) return
+    if (S.recovering || S.guarding || S.hurry || inWater(bot)) return
+    await feed()
+    if (bot.health > 10) return
     if (!canHeal(bot)) { // would not heal: no use hiding, find something to eat
       if (S.foraging || /nether|end/.test(bot.game.dimension) || Date.now() - (S.foraged ?? 0) < 120000) return
       S.foraging = true
@@ -696,9 +721,14 @@ export async function install(bot, log) {
   S.recover = recover
 
   // Before going under ground for long: hungry, we do not heal down there.
-  async function stockUp() {
-    const low = () => bot.food < 18 && !foodCount(bot)
-    if (!low()) return
+  // `want` asks for that much meat in any case, for a long trip.
+  async function stockUp(want = 0) {
+    const low = () => foodCount(bot) < want || bot.food < 18 && !foodCount(bot)
+    if (S.stocking || !low()) return
+    S.stocking = true
+    try { await findMeat(low) } finally { S.stocking = false }
+  }
+  async function findMeat(low) {
     log('survival', `hungry (food ${bot.food}, ${bot.health.toFixed(0)} HP): looking for food first`)
     const end = Date.now() + 240000
     while (Date.now() < end && (low() || foodCount(bot) < 3)) {

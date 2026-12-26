@@ -332,6 +332,7 @@ export async function diamondMax(S, h) {
       mark('table')
       // The table goes with us to the quartz: it gives more experience than all
       // the ores down here, and netherrack is dug in no time.
+      if (!nether()) await S.stockUp?.(3) // nothing to hunt on the other side
       if (!nether()) { await h.attempt('portal', () => buildPortal(S), 4); mark('nether') }
       if (bot.reflex?.wall) bot.reflex.wall.on = true
       await h.attempt('way down', () => tunnel(S, (b) => downTo(b, 18)), 4)

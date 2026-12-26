@@ -42,6 +42,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
     if (Date.now() - t0 > maxMs) throw new Error(`mining took too long, have ${JSON.stringify(held(bot, wants))}`)
     if (inWater(bot)) { await dip(S); await escapeWater(S) }
     await waitCombat(S)
+    if (S.starving?.() && !S.nightShift && !/nether/.test(bot.game.dimension)) await S.stockUp?.()
     await dropJunk(bot)
     await toolUpkeep(S)
     if (has(bot, 'bucket') && !has(bot, 'water_bucket') && Date.now() - wet > 20000) {

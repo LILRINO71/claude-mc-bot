@@ -600,7 +600,12 @@ async function digOne(S, block) {
     const p = block.position
     if (S.dug.size > 20000) S.dug.clear()
     S.dug.add(key(p.x, p.y, p.z))
-    try { await bot.dig(block, 'ignore') } catch (err) { if (!cut) throw err } finally { clearInterval(iv) }
+    const who = () => { if (!cut) S.log('tunnel', `dig cut off by ${new Error().stack.split('\n').slice(3, 7).map((l) => l.trim().replace(/^at |\(?file:.*\/|\(.*[\\/]/g, '')).join(' < ')}`) }
+    if (process.env.DEBUG_TUNNEL) bot.on('diggingAborted', who)
+    try { await bot.dig(block, 'ignore') } catch (err) {
+      if (!cut && !/Digging aborted/.test(err.message)) throw err
+      cut = true // somebody else let go of the block: plan again
+    } finally { clearInterval(iv); bot.removeListener('diggingAborted', who) }
     return !cut
   } finally { bot.handBusy = false }
 }

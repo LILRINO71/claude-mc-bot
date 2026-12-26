@@ -1,8 +1,8 @@
 // What a player does without thinking: after dying, run back for the things, and
 // look into the bag when somebody hands something over.
 
-import { Abort, check, sleep, count, has, bestTool, tierOf, ensureItem, collectDrops, pickUpPlaced, cobbleCount, goto, goals } from './core.js'
-import { ensurePickaxe, exposed, gatherWood } from './gather.js'
+import { Abort, check, sleep, count, has, bestTool, tierOf, ensureItem, collectDrops, pickUpPlaced, cobbleCount, plankEquiv, goto, goals } from './core.js'
+import { ensurePickaxe, exposed, gatherWood, mine } from './gather.js'
 import { walkNear } from './places.js'
 import { tunnel, near, downTo } from './tunnel.js'
 
@@ -27,7 +27,7 @@ export function watchDeaths(S, onDeath) {
 
 // The best grave that is worth the way. Things on the ground last five minutes,
 // but that clock stands still while nobody is near.
-export const grave = (S) => S.graves.filter((g) => g.dim === S.bot.game.dimension && g.worth >= 6 && g.tries < 3 && g.pos.distanceTo(S.bot.entity.position) < 1000 && Date.now() - g.at < 20 * 60000).sort((a, b) => b.worth - a.worth)[0]
+export const grave = (S) => S.graves.filter((g) => g.dim === S.bot.game.dimension && g.worth >= 6 && g.tries < 3 && g.pos.distanceTo(S.bot.entity.position) < 1000 && Date.now() - g.at < 40 * 60000).sort((a, b) => b.worth - a.worth)[0]
 
 // To a spot within r blocks: through the rock with a pickaxe, else on foot.
 async function reach(S, p, r, opts) {
@@ -51,6 +51,26 @@ async function swimTo(S, it) {
   } finally { for (const c of ['forward', 'jump', 'sneak']) bot.setControlState(c, false) }
 }
 
+// The things lie far off, where their clock stands still: no hurry. Bare, hungry
+// and by night one bot died twice more on 800 blocks of way. A sword, daylight and
+// meat first.
+async function getReady(S) {
+  const { bot } = S
+  const steps = [
+    () => S.nightGuard?.(),
+    async () => { if (!bestTool(bot, 'pickaxe') && plankEquiv(bot) < 16) await gatherWood(S, 4) },
+    () => ensurePickaxe(S, 0),
+    async () => { if (cobbleCount(bot) < 24) await mine(S, 'stone', 24 - cobbleCount(bot)) },
+    () => ensurePickaxe(S, 1),
+    async () => { if (tierOf(bestTool(bot, 'sword')?.name ?? '') < 1) await ensureItem(S, 'stone_sword', 1) },
+    () => S.nightGuard?.(),
+    () => S.stockUp?.(4),
+  ]
+  for (const step of steps) {
+    try { await step() } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `before we go for our things: ${err.message}`) }
+  }
+}
+
 export async function fetchLoot(S) {
   const { bot } = S
   for (let i = 0; i < 100 && !(bot.health > 0); i++) await sleep(100)
@@ -61,6 +81,7 @@ export async function fetchLoot(S) {
   const p = g.pos.floored()
   S.log('survival', `died with things worth ${g.worth} at ${p.x} ${p.y} ${p.z}: going back for them`)
   bot.chat('I died. Going back for my stuff.')
+  if (Math.hypot(p.x - bot.entity.position.x, p.z - bot.entity.position.z) > 200) await getReady(S)
   const before = worth(all(bot))
   S.fetching = g // no hiding from the night on this way
   try {

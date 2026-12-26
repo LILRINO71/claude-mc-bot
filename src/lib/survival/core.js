@@ -76,6 +76,7 @@ const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel:
 // Toss junk so the inventory never fills up while mining. bot.wanted(name) says
 // what the task is after: that is never junk.
 const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
+const PLENTY = { redstone: 64, lapis_lazuli: 64, raw_copper: 0, coal: 64, diamond: 128, quartz: 64 }
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
   const better = bot.inventory.items().some((i) => /^(stone|copper|iron|diamond|netherite)_pickaxe$/.test(i.name))
@@ -118,6 +119,17 @@ export async function dropJunk(bot, minFree = 5) {
       extra -= n
     }
     if (bot.inventory.emptySlotCount() >= minFree + 3) return
+  }
+  // Good things as well, once there are more of them than we ever use. With 36
+  // full slots one bot dug obsidian that it could not pick up.
+  for (const [name, keep] of Object.entries(PLENTY)) {
+    if (bot.inventory.emptySlotCount() >= minFree) return
+    for (let extra = count(bot, name) - keep; extra > 0;) {
+      const it = bot.inventory.items().filter((i) => i.name === name).sort((a, b) => a.count - b.count)[0]
+      const n = Math.min(extra, it.count)
+      try { await bot.toss(it.type, null, n) } catch { break }
+      extra -= n
+    }
   }
   // A long trip with a fixed shopping list keeps what is on it, nothing else.
   if (!bot.bagKeeps) return
@@ -566,6 +578,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
   let fights = 0
   let nudges = 0
   let soaked = 0
+  let drop = 3
   const t00 = Date.now()
   const deadline = t00 + timeout * tries // interruptions never extend this
   for (let i = 0; i < tries; i++) {
@@ -574,6 +587,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     await waitCombat(S)
     if (dig) await cutBamboo(S, i > 0)
     useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater, place })
+    bot.pathfinder.movements.maxDropDown = drop
     if (goal.isEnd(bot.entity.position.offset(0, 0.2, 0).floored())) return true
     let why = null
     const t0 = Date.now()
@@ -610,7 +624,12 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
       if (S.task?.aborted) why = 'abort'
       else if (bot.hazard && bot.hazard !== 'fall') why = 'hazard'
       else if (combatNear(bot) && !passBy(S) || bears(bot, 7).length) why = 'combat'
-      else if (bot.reflex?.combat?.target && !bot.reflex.combat.explicit) dropTarget(bot.reflex.combat)
+      else if (bot.reflex?.combat?.target && !bot.reflex.combat.explicit) {
+        // Too far to stop for. The reflex would pick it again at once and take
+        // the keys each time: past an archer we crept instead of running.
+        bot.reflex.combat.ignored?.set(bot.reflex.combat.target.id, Date.now() + 1500)
+        dropTarget(bot.reflex.combat)
+      }
       else if (Date.now() - t0 > timeout || Date.now() > deadline) why = 'timeout'
       else if (noProgress()) why = 'no progress'
       if (why) bot.pathfinder.setGoal(null)
@@ -641,6 +660,10 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     }
     if (why === 'timeout' || why === 'no progress') lastErr = new Error(`path ${why}`)
     if (dig && await digDownPillar(S)) i--
+    // Up in a tree or on a rock with a longer drop all round: then we take the
+    // bruise. Ten health have to be left.
+    const deep = Math.min(9, Math.floor(bot.health) - 7)
+    if (drop === 3 && deep > 3 && /no path/i.test(lastErr?.message ?? '')) { drop = deep; i-- }
   }
   const secs = Math.round((Date.now() - t00) / 1000)
   if (secs >= 10) S.log('survival', `slow goto failed after ${secs} s: ${lastErr?.message}`)
@@ -785,7 +808,9 @@ export async function digBlock(S, block) {
   try {
     await bot.dig(block, true)
   } catch (err) {
-    if (!cut) throw err
+    // Somebody else let go of the block: an interruption like any other.
+    if (!cut && !/Digging aborted/.test(err.message)) throw err
+    cut = true
   } finally {
     clearInterval(iv)
     if (swimming) bot.setControlState('jump', false)
