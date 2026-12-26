@@ -2,7 +2,7 @@
 // upgrade template out of a bastion, and the smithing table.
 
 import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
-import { tunnel, near, ears, heard, guards, feet as me } from './tunnel.js'
+import { tunnel, near, downTo, ears, heard, guards, feet as me } from './tunnel.js'
 import { travelToAny } from './surface.js'
 import { goFar, findPool } from './netherite.js'
 
@@ -425,7 +425,12 @@ const FRAME = [[-1, 0], [-1, 1], [-1, 2], [0, 3], [1, 3], [2, 0], [2, 1], [2, 2]
 export async function buildPortal(S, { mend = false } = {}) {
   const { bot } = S
   const have = count(bot, 'obsidian')
-  const site = mend || have < 10 ? S.portalAt : portalSite(S)
+  let site = mend || have < 10 ? S.portalAt : portalSite(S)
+  if (!site && have >= 10) { // on sand or beside water: there is rock further down
+    const y = Math.floor(bot.entity.position.y) - 12
+    await tunnel(S, (b) => downTo(b, y))
+    site = portalSite(S)
+  }
   if (!site) throw new Error(have < 10 ? `a portal needs 10 obsidian, have ${have}` : 'no solid rock for a portal near by')
   const { o, d } = site // o: left inner cell at the bottom, d: direction to the right one
   const cell = (i, j) => o.offset(d.x * i, j, d.z * i)

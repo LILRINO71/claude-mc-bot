@@ -536,7 +536,16 @@ async function hallVillage(S, n) {
   await walkNear(S, best.at, 8)
 }
 
-export async function tradingHall(S, { cells = 4, minutes = 20 } = {}) {
+// What the hall is made of stays in the bag until it stands: two grindstones, a
+// composter and half the stone were thrown out again on the way to the site.
+export async function tradingHall(S, opts) {
+  const { bot } = S
+  const others = bot.wanted
+  bot.wanted = (n) => !!STATIONS[n] || /^(cobblestone|cobbled_deepslate)$/.test(n) && count(bot, n) <= 128 || !!others?.(n)
+  try { return await hall(S, opts) } finally { bot.wanted = others }
+}
+
+async function hall(S, { cells = 4, minutes = 20 } = {}) {
   const { bot } = S
   cells = Math.max(1, Math.min(10, cells))
   if (S.hall) await toVillage(S)

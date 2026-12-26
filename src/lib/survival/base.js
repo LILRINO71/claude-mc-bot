@@ -69,6 +69,14 @@ async function toPortal(S) {
   S.log('survival', `back to the portal at ${door}`)
   const id = bot.registry.blocksByName.nether_portal.id
   const seen = () => bot.findBlocks({ matching: id, maxDistance: 24, count: 12, point: door }).sort((a, b) => a.y - b.y)[0]
+  // A long way over the ground, not through the rock: 1700 blocks of tunnel took 40 minutes.
+  if (!inNether(bot) && Math.hypot(door.x - bot.entity.position.x, door.z - bot.entity.position.z) > 150) {
+    try {
+      if (!exposed(bot)) await climb(S)
+      await S.nightGuard?.()
+      await walkNear(S, { x: door.x, z: door.z, kind: 'portal' }, 24)
+    } catch (err) { if (err instanceof Abort) throw err }
+  }
   await goFar(S, door, () => false, inNether(bot) ? [8, 100] : [-60, 200])
   for (let i = 0; i < 40 && !seen(); i++) await sleep(250)
   const p = seen()
