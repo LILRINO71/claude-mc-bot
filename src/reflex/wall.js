@@ -44,7 +44,7 @@ export class WallReflex {
     const archer = (this.on || this.auto?.() || bot.actions?.task) && !this.combat.explicit && this.shot()
     const golem = this.combat.explicit ? null : this.golem()
     const from = golem || archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
-    if (!from || this.afloat() || this.creeper(5)) return
+    if (!from || this.afloat() || this.creeper(5) || this.inside()) return
     // In the water blocks find no hold, and the shield stops a trident at once.
     if (bot.entity.isInWater && from.name === 'drowned' && from.equipment?.[0]?.name === 'trident') return
     const open = this.open().length
@@ -69,7 +69,7 @@ export class WallReflex {
     let food = bot.food
     let at = t0
     try {
-      while (bot.health > 0 && bot.health < 16 && bot.health > best - 0.5 && !this.open().length && Date.now() - at < 9000 && Date.now() - t0 < 60000) {
+      while (bot.health > 0 && bot.health < 16 && bot.health > best - 0.5 && !this.open().length && !this.inside() && Date.now() - at < 9000 && Date.now() - t0 < 60000) {
         if (bot.health > best || bot.food > food) { best = Math.max(best, bot.health); at = Date.now() }
         food = bot.food
         await sleep(100)
@@ -84,6 +84,13 @@ export class WallReflex {
   creeper(r, lit = false) {
     const me = this.bot.entity.position
     return Object.values(this.bot.entities).some((e) => e.name === 'creeper' && e.isValid && e.position.distanceTo(me) < r && this.combat.canSee(e) && (!lit || this.combat.fusing(e)))
+  }
+
+  // Somebody walled in together with us. Three times in a row a husk stood in the cell
+  // and hit, and we looked for him through the hole.
+  inside() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).find((e) => e.isValid && e !== this.bot.entity && isHostile(e) && Math.abs(e.position.y - me.y) < 1.5 && Math.hypot(e.position.x - me.x, e.position.z - me.z) < 0.5 + (e.width ?? 0.6) / 2)
   }
 
   // An iron golem that is after us, near enough to get at us in a moment. It
@@ -220,6 +227,7 @@ export class WallReflex {
         if (bot.hazard && bot.hazard !== 'siege') { stop = bot.hazard; break }
         if (!this.feet().equals(f)) { stop = 'pushed out'; break }
         if (this.small()) { stop = 'something small or a creeper'; break }
+        if (this.inside()) { stop = 'one of them in here'; break }
         if (bot.health < hp - 0.5) { stop = 'hurt'; break }
         hp = Math.max(hp, bot.health)
         const foes = this.prey()

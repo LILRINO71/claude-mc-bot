@@ -4,7 +4,7 @@
 
 import { Vec3 } from 'vec3'
 import { Abort, check, sleep, waitCombat, digAt, digBlock, makeRoom, dropJunk, goto, goals, bestTool, liquidNear } from './core.js'
-import { ensurePickaxe, exposed, explore } from './gather.js'
+import { climb, ensurePickaxe, exposed, explore } from './gather.js'
 import { roam, travel, travelToAny } from './surface.js'
 import { tunnel, nextTo } from './tunnel.js'
 
@@ -103,6 +103,11 @@ export async function findPlace(S, kind, { minutes = 25, skip } = {}) {
       S.log('survival', `looking for a ${kind}: ${err.message}`)
       if (++lost > 12) throw err
       await sleep(500)
+      // The same plan from the same spot fails the same way: twelve times in three
+      // seconds once. Up into the open first, then from somewhere else.
+      if (lost > 1) {
+        try { if (!exposed(bot)) await climb(S); else await explore(S, 24 + lost * 4) } catch (e) { if (e instanceof Abort) throw e; S.log('survival', `from another spot: ${e.message}`) }
+      }
     }
   }
 }

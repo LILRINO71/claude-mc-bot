@@ -69,7 +69,7 @@ export async function openTrades(S, v) {
     if (i === 1 && !at) { await tunnel(S, (b) => near(b, v.position.floored(), 2), { tries: 1 }).catch((err) => { if (err instanceof Abort) throw err }); continue }
     await goto(S, at ? new goals.GoalBlock(at.x, at.y, at.z) : new goals.GoalNear(v.position.x, v.position.y, v.position.z, 1.6), { timeout: i ? 12000 : 7000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
   }
-  if (!close()) throw new Error('cannot get to the villager')
+  if (!close()) throw new Error(`cannot get to the villager at ${v.position.floored()} from ${bot.entity.position.floored()}`)
   bot.handBusy = true
   let w = null
   try {
@@ -419,11 +419,12 @@ function crossOff(S) {
 
 // Back to one who buys what we hold now. Cutting wood for the fletcher's sticks
 // took us past other villagers, and there we stayed with 800 sticks in the bag.
+const pays = (bot, o) => o.trades.some((t, i) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return m && o.left[i] > 0 && count(bot, m[2]) >= Number(m[1]) })
+const payable = (S) => [...(S.offers?.values() ?? [])].some((o) => o.at.distanceTo(S.bot.entity.position) < 200 && pays(S.bot, o))
 async function toBuyer(S) {
   const { bot } = S
   const far = (o) => o.at.distanceTo(bot.entity.position)
-  const pays = (o) => o.trades.some((t, i) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return m && o.left[i] > 0 && count(bot, m[2]) >= Number(m[1]) })
-  const [id, o] = [...(S.offers ?? [])].filter(([, q]) => far(q) < 200 && pays(q)).sort((a, b) => far(a[1]) - far(b[1]))[0] ?? []
+  const [id, o] = [...(S.offers ?? [])].filter(([, q]) => far(q) < 200 && pays(bot, q)).sort((a, b) => far(a[1]) - far(b[1]))[0] ?? []
   if (!o || far(o) <= 24) return
   S.log('trade', `back to the ${o.job}, who buys what we have`)
   await walkNear(S, o.at, 8).catch((err) => { if (err instanceof Abort) throw err })
@@ -494,7 +495,8 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
     try { await earn(S, jobs, want - count(bot, 'emerald'), idle) } catch (err) {
       if (err instanceof Abort) throw err
       S.log('trade', `nothing to sell: ${err.message}`)
-      if (idle > 1) await restock(S)
+      // What we did get done sells: 128 sticks waited three minutes in the bag.
+      if (idle > 1 && !payable(S)) await restock(S)
     }
     if (idle > (S.hall || suited(S) ? 6 : 3)) {
       if (S.hall || ++empty > 6) throw new Error('nobody buys anything from us')

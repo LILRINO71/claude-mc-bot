@@ -403,6 +403,38 @@ try {
     return { pass: rows.every((r) => r.low > 10 && r.s < 38), rows }
   })
 
+  // The desert riders: a husk with a spear and a parched on one camel, two husks on foot.
+  await scenario('riders', async () => {
+    await fresh()
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 6); i++) {
+      for (const c of [`fill ${X - 16} 199 ${Z - 16} ${X + 16} 199 ${Z + 16} stone`, `fill ${X - 16} 200 ${Z - 16} ${X + 16} 206 ${Z + 16} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16'])
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      const metal = process.env.ARMOUR ?? 'iron'
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:${metal}_${k}`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      await cmd(`summon camel_husk ${X + 11} 200 ${Z} {PersistenceRequired:1b,Tame:1b,Passengers:[{id:"minecraft:husk",PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:iron_spear",count:1}}},{id:"minecraft:parched",PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:bow",count:1}}}]}`)
+      for (const z of [-4, 4]) await cmd(`summon husk ${X + 9} 200 ${Z + z} {PersistenceRequired:1b}`)
+      let low = 20
+      const d0 = await deaths()
+      const t0 = Date.now()
+      for (let left = 4; left && Date.now() - t0 < 40000 && await deaths() === d0;) {
+        await sleep(150)
+        low = Math.min(low, (await bot.state()).health)
+        left = [...(await cmd(`execute positioned ${X} 200 ${Z} if entity @e[type=husk,distance=..24]`)).matchAll(/ount: (\d+)/g)].length + [...(await cmd(`execute positioned ${X} 200 ${Z} if entity @e[type=parched,distance=..24]`)).matchAll(/ount: (\d+)/g)].length
+      }
+      rows.push({ low: await deaths() > d0 ? 'died' : Math.round(low * 10) / 10, s: Math.round((Date.now() - t0) / 1000) })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=!player]')
+      await sleep(1500)
+    }
+    await cmd(`fill ${X - 16} 199 ${Z - 16} ${X + 16} 206 ${Z + 16} air`)
+    return { pass: rows.every((r) => r.low > 4 && r.s < 38), rows }
+  })
+
   // Two archers shoot while creepers come: the wall must not hold us still for them.
   await scenario('creeper_archer', async () => {
     await fresh()

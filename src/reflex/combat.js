@@ -483,6 +483,15 @@ export class CombatReflex {
     return near
   }
 
+  // The nearest mob with a spear, our target before others. It hits from four blocks,
+  // the harder the faster we run into it.
+  lancer(target) {
+    const me = this.bot.entity.position
+    const near = (e) => hdist(e.position, me) - (e === target ? 2 : 0)
+    return Object.values(this.bot.entities).filter((e) => e !== this.bot.entity && e.type !== 'player' && /_spear$/.test(e.equipment?.[0]?.name ?? '') && this.alive(e) && isHostile(e) && hdist(e.position, me) < 6 && this.canSee(e))
+      .sort((a, b) => near(a) - near(b))[0] ?? null
+  }
+
   // An evoker near by and in sight.
   caster() {
     const me = this.bot.entity.position
@@ -1514,6 +1523,10 @@ export class CombatReflex {
         // shield to it (a shield only covers the front), keep moving as planned.
         wantShield = true
         faceArcher = archer
+      } else if (kind !== 'player' && !(ready && inReach) && !(kind === 'creeper' && hd < 4.5)) {
+        // The same for a spear: most of their hits came while we fought the one beside him.
+        const lance = this.lancer(t)
+        if (lance) { wantShield = true; if (lance !== t) faceArcher = lance }
       }
       if (kind === 'player' && !chase) {
         // Its sword recharges ~12 ticks after its last swing. Cover that window
@@ -1536,8 +1549,6 @@ export class CombatReflex {
         if (ready && blocking && !baiting && inTheirReach && !axeReady) wantShield = true
       }
       if (kind === 'melee' && hd < this.mobReach(t) + 0.6 && ttr > 2) wantShield = true
-      // A lowered spear hits from four blocks, the harder the faster we run into it.
-      if (kind === 'melee' && /_spear$/.test(t.equipment?.[0]?.name ?? '') && hd < 6 && !(ready && inReach)) wantShield = true
     }
     if (cutting) this.lowerShield(); else if (wantShield) this.raiseShield(); else if (now <= this.baitUntil || !(ready && inReach)) this.lowerShield()
 
