@@ -147,14 +147,18 @@ export async function buildLibrary(S) {
     for (let r = 4; r <= 14 && !c; r++) for (let x = -r; x <= r && !c; x++) for (let z = -r; z <= r && !c; z++) for (const y of [0, -3, 3, -6, 6]) {
       if (Math.max(Math.abs(x), Math.abs(z)) !== r) continue
       const p = me.offset(x, y, z)
-      if (p.y > -58 && roomAt(bot, p)) { c = p; break }
+      if (p.y > -58 && !S.bad.has(`room ${p}`) && roomAt(bot, p)) { c = p; break }
     }
     if (!c) await tunnel(S, (b) => near(b, { x: me.x + 24, y: me.y, z: me.z }, 6))
   }
   if (!c) throw new Error('no solid rock for the enchanting room')
   S.log('survival', `enchanting room at ${c.x} ${c.y} ${c.z}`)
   const post = c.offset(-1, 0, 0)
-  await tunnel(S, (b) => near(b, { x: post.x, y: post.y, z: post.z }, 0))
+  try { await tunnel(S, (b) => near(b, { x: post.x, y: post.y, z: post.z }, 0)) } catch (err) {
+    // Behind lava: the rock around it is no better, the next try goes elsewhere.
+    for (let x = -4; x <= 4; x++) for (let y = -6; y <= 6; y++) for (let z = -4; z <= 4; z++) S.bad.add(`room ${c.offset(x, y, z)}`)
+    throw err
+  }
   const eye = () => bot.entity.position.offset(0, 1.62, 0)
   const cells = shelfCells(c)
   const n = Math.min(SHELVES, count(bot, 'bookshelf'))
@@ -186,9 +190,12 @@ function oldLibrary(bot) {
   return { table: t, post: t.offset(-1, 0, 0), shelves: [...up, ...rest] }
 }
 
+// The enchanting table is with us or near: gear that is still plain comes first.
+export const tableHere = (S) => has(S.bot, 'enchanting_table') || !!(S.library ??= oldLibrary(S.bot))
+
 // Every shelf in its place and nothing between them and the table: one block
 // there, or one shelf gone, and the table offers less than level 30.
-async function tidyLibrary(S) {
+async function tidyLibrary(S, h) {
   const { bot } = S
   const { table, post, shelves } = S.library
   const gone = shelves.filter((p) => at(bot, p) !== 'bookshelf')
@@ -197,6 +204,9 @@ async function tidyLibrary(S) {
   S.log('survival', `enchanting room: ${gone.length} shelves gone, ${inTheWay.length} blocks in the way`)
   for (const p of inTheWay) await digAt(S, p, { reach: true })
   await collectDrops(S, table, 6, 5000)
+  // Six planks a shelf, and a crafting table.
+  const planks = Math.max(0, gone.length - count(bot, 'bookshelf')) * 6
+  if (planks && plankEquiv(bot) < planks + 4) await h.ensureWood(planks + 4)
   await tunnel(S, (b) => near(b, post, 0))
   if (gone.length) await ensureItem(S, 'bookshelf', gone.length)
   await pickUpPlaced(S, 'crafting_table') // it can stand between a shelf and the table
@@ -336,7 +346,7 @@ export async function diamondMax(S, h) {
       await h.attempt('levels', () => gatherLevels(S, 27 + 3 * trip.length), 5)
       if (!nether() && count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
       await h.attempt('back to the table', () => tunnel(S, (b) => near(b, S.library.post, 0)), 5)
-      await h.attempt('tidy the room', () => tidyLibrary(S), 3)
+      await h.attempt('tidy the room', () => tidyLibrary(S, h), 3)
       for (const k of trip) {
         if (bot.experience.level < 30) break
         await h.attempt(`enchant ${k}`, () => enchantPiece(S, k), 4)

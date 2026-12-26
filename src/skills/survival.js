@@ -15,7 +15,7 @@ import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
 import { fillBucket, findWater, getObsidian, buildPortal, lootBastion, upgrade, inNether } from '../lib/survival/nether.js'
 import { netheriteArmour, gatherOres, netherWood } from '../lib/survival/netherite.js'
-import { diamondMax, buildLibrary, enchantPiece, gatherLevels, gatherBooks, plain } from '../lib/survival/enchant.js'
+import { diamondMax, tableHere, buildLibrary, enchantPiece, gatherLevels, gatherBooks, plain } from '../lib/survival/enchant.js'
 import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
 import { remember } from '../lib/survival/remember.js'
 import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo, wantBook } from '../lib/survival/villagers.js'
@@ -178,7 +178,7 @@ export async function install(bot, log) {
       if (goal === 'netherite_armor') return netheriteArmour(S, h)
       if (goal === 'diamond_max') return diamondMax(S, h)
       if (goal !== 'everything') return progress(goal)
-      const out = inNether(bot) ? {} : await diamondMax(S, h)
+      const out = inNether(bot) && !tableHere(S) ? {} : await diamondMax(S, h)
       await side('base', () => buildBase(S))
       await side('emeralds', () => gatherEmeralds(S, 32))
       await side('hall', () => tradingHall(S, { cells: 4 }))
@@ -197,7 +197,9 @@ export async function install(bot, log) {
       try {
         log('survival', `next: ${name}`)
         if (name !== 'base') await leaveNether(S)
-        else if (inNether(bot)) return
+        // In the Nether without a table we came for netherite: no house now.
+        else if (inNether(bot) && !tableHere(S)) return
+        else await leaveNether(S)
         S.sides[name] = await fn() ?? true
         bot.chat(`Done: ${name}.`)
       } catch (err) {
