@@ -58,6 +58,95 @@ function wayOut(bot, max = 6000) {
   return null
 }
 
+const WET = /^(water|kelp|kelp_plant|seagrass|tall_seagrass)$/
+
+// Standing at p: up to three blocks of rock in reach above our head and then
+// nothing but water up to the open air. Returns the rock, lowest first, or null.
+function underSea(bot, p) {
+  const rock = []
+  for (let y = 2; y < 40; y++) {
+    const b = bot.blockAt(p.offset(0, y, 0))
+    if (!b) return null
+    if (WET.test(b.name)) continue
+    if (y > 4) return isFree(b) && WET.test(bot.blockAt(p.offset(0, y - 1, 0)).name) && exposed(bot, b.position) ? rock : null
+    if (isFree(b)) continue
+    if (!isSolid(b) || LOOSE.test(b.name) || liquidNear(bot, b.position)) return null
+    rock.push(b.position)
+  }
+  return null
+}
+
+// In water under a roof, or beside it: swim through the water itself, round corners and up
+// shafts, to the nearest place with nothing above it. False when none is near.
+async function swimOut(S) {
+  const { bot } = S
+  const open = (p) => [0, 1].every((y) => { const b = bot.blockAt(p.offset(0, y, 0)); return b && (WET.test(b.name) || isFree(b)) })
+  const start = feet(bot)
+  const from = new Map([[key(start), null]])
+  const queue = [start]
+  let end = null
+  for (let i = 0; i < queue.length && i < 4000 && !end; i++) {
+    const p = queue[i]
+    if (i && exposed(bot, p)) { end = p; break }
+    for (const d of [new Vec3(0, 1, 0), ...DIRS, new Vec3(0, -1, 0)]) {
+      const q = p.plus(d)
+      // Up only through water, and never far: the air has to last.
+      if (from.has(key(q)) || !open(q) || !WET.test(bot.blockAt(q).name) || q.distanceTo(start) > 24) continue
+      from.set(key(q), p)
+      queue.push(q)
+    }
+  }
+  if (!end) return false
+  const path = []
+  for (let p = end; p; p = from.get(key(p))) path.unshift(p)
+  S.log('survival', `swimming out: ${path.length} cells to ${end}`)
+  bot.swimming = true // the drowning reflex waits until the air gets low
+  try {
+    for (let i = 1; i < path.length; i++) {
+      const c = path[i].offset(0.5, 0, 0.5)
+      for (let t = 0; ; t++) {
+        check(S)
+        const me = bot.entity.position
+        const flat = Math.hypot(c.x - me.x, c.z - me.z)
+        if (flat < 0.3 && Math.abs(c.y - me.y) < 0.6) break
+        if (t > 60) return false
+        await bot.lookAt(new Vec3(c.x, me.y + 1.62, c.z), true)
+        bot.setControlState('forward', flat > 0.15)
+        bot.setControlState('jump', c.y > me.y - 0.1)
+        bot.setControlState('sneak', c.y < me.y - 0.6)
+        await sleep(50)
+      }
+    }
+  } finally { bot.swimming = false; for (const c of ['forward', 'jump', 'sneak']) bot.setControlState(c, false) }
+  return exposed(bot)
+}
+
+// Out of a cave under the sea: dig to where only a thin roof is left, open it
+// from below and swim up through what comes in. Air lasts for 15 s, forty
+// blocks take about that.
+async function swimUp(S) {
+  const { bot } = S
+  if (await swimOut(S)) return true
+  bot.swimming = true // under water already: the air lasts for the digging too
+  try {
+    if (!underSea(bot, feet(bot))) await tunnel(S, (b) => toSky(b, (p) => exposed(b, p) || underSea(b, p)))
+    if (exposed(bot)) return true
+    const rock = underSea(bot, feet(bot))
+    if (!rock) return false
+    S.log('survival', `under the sea at ${feet(bot)}: opening the roof and swimming up`)
+    for (const q of rock) if (!(await digHere(S, q, { drop: false })) && !WET.test(bot.blockAt(q)?.name)) throw new Error(`cannot open ${q}`)
+  } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `swimming up: ${err.message}`); return false } finally { bot.swimming = false }
+  bot.swimming = true
+  try {
+    for (let t = 0; t < 400 && !exposed(bot); t++) {
+      check(S)
+      bot.setControlState('jump', true)
+      await sleep(50)
+    }
+  } finally { bot.swimming = false; bot.setControlState('jump', false) }
+  return exposed(bot)
+}
+
 // From a cave or mine back to open sky: the way we came, a way to walk, else
 // stairs up.
 // Searching for trees down there finds nothing.
@@ -76,6 +165,13 @@ export async function climb(S) {
   if (bestTool(bot, 'pickaxe') && !bot.entity.isInWater) {
     try { await tunnel(S, (b) => toSky(b, (p) => exposed(b, p))) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `going up: ${err.message}`) }
     if (exposed(bot)) return true
+    // The drowning reflex takes us to the next pocket of air: from there it can
+    // look different.
+    for (let i = 0; i < 4; i++) {
+      if (await swimUp(S)) return true
+      if (![0, 1].some((y) => DIRS.some((d) => WET.test(bot.blockAt(feet(bot).plus(d).offset(0, y, 0))?.name)))) break // a dry cave
+      await sleep(1000)
+    }
   }
   if (S.trail?.length > 1) {
     try { await goBack(S, () => exposed(bot)) } catch (err) { if (err instanceof Abort) throw err }

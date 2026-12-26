@@ -199,6 +199,7 @@ async function tidyLibrary(S) {
   await collectDrops(S, table, 6, 5000)
   await tunnel(S, (b) => near(b, post, 0))
   if (gone.length) await ensureItem(S, 'bookshelf', gone.length)
+  await pickUpPlaced(S, 'crafting_table') // it can stand between a shelf and the table
   for (const p of gone) { await digAt(S, p, { reach: true }); await placeAt(S, 'bookshelf', p) }
 }
 
@@ -268,6 +269,18 @@ export async function enchantPiece(S, kind, { min = 30 } = {}) {
 
 // ---------- all of it ----------
 
+// A pickaxe wears out in half an hour of mining. With the diamonds in the bag
+// the next one is a matter of a second.
+const COST = { chestplate: 8, leggings: 7, helmet: 5, boots: 4, sword: 2, axe: 3, shovel: 1, pickaxe: 3 }
+async function remake(S) {
+  const { bot } = S
+  for (const k of ORDER) {
+    if (pieceOf(bot, k) || count(bot, 'diamond') < COST[k]) continue
+    try { await ensureItem(S, `diamond_${k}`, 1) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `new diamond_${k}: ${err.message}`) }
+  }
+  await pickUpPlaced(S, 'crafting_table')
+}
+
 export async function diamondMax(S, h) {
   const { bot, log } = S
   const t0 = Date.now()
@@ -275,6 +288,7 @@ export async function diamondMax(S, h) {
   const nether = () => /nether/.test(bot.game.dimension)
   const mark = (k) => { marks[k] = Math.round((Date.now() - t0) / 1000); log('survival', `enchanted: ${k} at ${marks[k]} s`) }
   bot.wanted = (n) => WANTED.test(n)
+  await remake(S)
   S.library ??= oldLibrary(bot)
   if (!ORDER.every((k) => pieceOf(bot, k)) || !S.library && plain(bot).length) await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
   bot.bagKeeps = BAG
@@ -317,6 +331,7 @@ export async function diamondMax(S, h) {
     // Two pieces a trip: level 33, then 30. More levels at once cost far more.
     while (plain(bot).length) {
       check(S)
+      await remake(S)
       const trip = plain(bot).slice(0, 2)
       await h.attempt('levels', () => gatherLevels(S, 27 + 3 * trip.length), 5)
       if (!nether() && count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
