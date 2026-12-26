@@ -9,7 +9,7 @@ import { Abort, check, sleep, count, has, findItem, plankEquiv, ensureItem, plac
 import { exposed, explore, hunt, game } from './gather.js'
 import { roam, travelToAny } from './surface.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
-import { getObsidian, findWater } from './nether.js'
+import { getObsidian, findWater, buildPortal } from './nether.js'
 import { diamondSet, gatherOres, findPool, KEEPS } from './netherite.js'
 import { enchantsOf } from '../enchants.js'
 
@@ -160,18 +160,46 @@ export async function buildLibrary(S) {
   const n = Math.min(SHELVES, count(bot, 'bookshelf'))
   const open = [...inner(c), ...cells.slice(0, n)].sort((a, b) => a.distanceTo(eye()) - b.distanceTo(eye()))
   for (const p of open) { await digAt(S, p, { reach: true }); await dropJunk(bot, 3) }
-  let up = 0
+  const up = []
   for (const p of cells) {
-    if (up >= n) break
+    if (up.length >= n) break
     try {
       if (at(bot, p) !== 'bookshelf') await digAt(S, p, { reach: true })
       await placeAt(S, 'bookshelf', p)
-      up++
+      up.push(p)
     } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `shelf at ${p}: ${err.message}`) }
   }
   await placeAt(S, 'enchanting_table', c)
-  S.log('survival', `enchanting room: ${up} bookshelves around the table`)
+  S.log('survival', `enchanting room: ${up.length} bookshelves around the table`)
   return (S.library = { table: c, post, shelves: up })
+}
+
+// The room we built before a restart, when it is near: a table with at least
+// half of its shelves. The missing ones count as gone.
+function oldLibrary(bot) {
+  const t = bot.findBlock({ matching: bot.registry.blocksByName.enchanting_table.id, maxDistance: 64 })?.position
+  if (!t) return null
+  const cells = shelfCells(t)
+  const up = cells.filter((p) => at(bot, p) === 'bookshelf')
+  if (up.length < 8) return null
+  const rest = cells.filter((p) => at(bot, p) !== 'bookshelf').slice(0, Math.max(0, SHELVES - up.length))
+  return { table: t, post: t.offset(-1, 0, 0), shelves: [...up, ...rest] }
+}
+
+// Every shelf in its place and nothing between them and the table: one block
+// there, or one shelf gone, and the table offers less than level 30.
+async function tidyLibrary(S) {
+  const { bot } = S
+  const { table, post, shelves } = S.library
+  const gone = shelves.filter((p) => at(bot, p) !== 'bookshelf')
+  const inTheWay = inner(table).filter((p) => !p.equals(table) && bot.blockAt(p)?.boundingBox === 'block')
+  if (!gone.length && !inTheWay.length) return
+  S.log('survival', `enchanting room: ${gone.length} shelves gone, ${inTheWay.length} blocks in the way`)
+  for (const p of inTheWay) await digAt(S, p, { reach: true })
+  await collectDrops(S, table, 6, 5000)
+  await tunnel(S, (b) => near(b, post, 0))
+  if (gone.length) await ensureItem(S, 'bookshelf', gone.length)
+  for (const p of gone) { await digAt(S, p, { reach: true }); await placeAt(S, 'bookshelf', p) }
 }
 
 // ---------- experience ----------
@@ -244,22 +272,26 @@ export async function diamondMax(S, h) {
   const { bot, log } = S
   const t0 = Date.now()
   const marks = {}
+  const nether = () => /nether/.test(bot.game.dimension)
   const mark = (k) => { marks[k] = Math.round((Date.now() - t0) / 1000); log('survival', `enchanted: ${k} at ${marks[k]} s`) }
   bot.wanted = (n) => WANTED.test(n)
-  if (!ORDER.every((k) => pieceOf(bot, k)) || plain(bot).length) await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
+  S.library ??= oldLibrary(bot)
+  if (!ORDER.every((k) => pieceOf(bot, k)) || !S.library && plain(bot).length) await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
   bot.bagKeeps = BAG
   try {
     mark('diamond_set')
     if (!S.library && plain(bot).length) {
-      if (tableLeft(bot) && count(bot, 'obsidian') < 4) {
+      // The table takes four, the portal ten.
+      const stone = tableLeft(bot) * 4 + (nether() ? 0 : 10)
+      if (count(bot, 'obsidian') < stone) {
         await h.attempt('obsidian', async () => {
           if (!has(bot, 'water_bucket')) await findWater(S)
           await findPool(S)
-          await getObsidian(S, 4)
+          await getObsidian(S, stone)
         }, 6)
         mark('obsidian')
       }
-      await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 24 }), 3)
+      if (!nether()) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 24 }), 3)
       mark('lapis')
       if (booksLeft(bot)) {
         await h.attempt('books', () => gatherBooks(S), 3)
@@ -274,7 +306,11 @@ export async function diamondMax(S, h) {
         await pickUpPlaced(S, 'crafting_table')
       }, 4)
       mark('table')
-      await h.attempt('way down', () => tunnel(S, (b) => downTo(b, -48)), 4)
+      // The table goes with us to the quartz: it gives more experience than all
+      // the ores down here, and netherrack is dug in no time.
+      if (!nether()) { await h.attempt('portal', () => buildPortal(S), 4); mark('nether') }
+      if (bot.reflex?.wall) bot.reflex.wall.on = true
+      await h.attempt('way down', () => tunnel(S, (b) => downTo(b, 18)), 4)
       await h.attempt('room', () => buildLibrary(S), 4)
       mark('room')
     }
@@ -283,8 +319,9 @@ export async function diamondMax(S, h) {
       check(S)
       const trip = plain(bot).slice(0, 2)
       await h.attempt('levels', () => gatherLevels(S, 27 + 3 * trip.length), 5)
-      if (count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
+      if (!nether() && count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
       await h.attempt('back to the table', () => tunnel(S, (b) => near(b, S.library.post, 0)), 5)
+      await h.attempt('tidy the room', () => tidyLibrary(S), 3)
       for (const k of trip) {
         if (bot.experience.level < 30) break
         await h.attempt(`enchant ${k}`, () => enchantPiece(S, k), 4)
