@@ -1168,6 +1168,17 @@ async function emptyCursor(bot, always = false) {
 // Many at once, as a player does it: whole stacks spread over the grid, then the
 // result clicked again and again. The server does the arithmetic and tells us the
 // outcome. One stack of each ingredient a round; returns how often it crafted.
+// A table does not open for one who sneaks with something in either hand, and the
+// shield always is: seven tries at a pickaxe, a minute under water, and drowned.
+// Chests and furnaces are the same.
+export function standToOpen(bot) {
+  const use = bot.activateBlock
+  bot.activateBlock = async (block, ...rest) => {
+    if (bot.getControlState('sneak') && USABLE.test(block.name)) { bot.setControlState('sneak', false); await sleep(150) }
+    return use(block, ...rest)
+  }
+}
+
 async function craftMany(S, recipe, table, times) {
   const bot = S.bot
   await makeRoom(bot, 3)
@@ -1267,6 +1278,7 @@ async function craftOnce(S, recipe, table) {
     await Promise.race([bot._syncWindow(bot.inventory), sleep(3000)])
     dropped = Object.values(bot.entities).some((e) => e.name === 'item' && e.position.distanceTo(bot.entity.position) < 3)
     failure = err
+    if (table) S.log('survival', `the table: ${bot.blockAt(table.position)?.name} ${eyeDist(bot, table.position).toFixed(1)} away, holding ${bot.heldItem?.name}, keys ${Object.keys(bot.controlState).filter((k) => bot.controlState[k])}`)
   } finally {
     bot.handBusy = false
   }
