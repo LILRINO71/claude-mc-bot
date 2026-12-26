@@ -201,9 +201,11 @@ export class CombatReflex {
       if (!e) return
       this.lastHurt.set(e.id, this.cd.tick)
       if (e === bot.entity && source?.name === 'creeper') { this.stats.blastHits++; this.blastPending = true; this.log('combat', 'hit by a creeper blast') }
+      // Whoever hits one of our team has hit us.
+      if (this.mate(e) && source?.type === 'player' && source !== bot.entity && !this.mate(source)) this.hitsBy.set(source.id, { n: 2, at: this.cd.tick, hit: this.cd.tick })
       if (e === bot.entity && source) {
         this.fruitless.delete(source.id) // it can get at us after all
-        if (source.type === 'player' && source !== bot.entity) {
+        if (source.type === 'player' && source !== bot.entity && !this.mate(source)) {
           const h = this.hitsBy.get(source.id)
           // While we fight a mob beside him, one hit can be meant for the mob.
           const t = this.target
@@ -344,6 +346,8 @@ export class CombatReflex {
   }
 
   alive(e) { return e.isValid && !this.dead.has(e.id) }
+
+  mate(e) { return e.type === 'player' && !!this.bot.team?.has(e.username) }
 
   // A player who hit us. Standing still afterwards does not make him a friend: it
   // is over when one of us is dead or gone, or 45 seconds after the last hit of

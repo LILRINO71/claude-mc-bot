@@ -13,6 +13,7 @@ import armorManager from 'mineflayer-armor-manager'
 import { Cooldown } from './cooldown.js'
 import { CombatReflex } from './reflex/combat.js'
 import { SurvivalReflex } from './reflex/survival.js'
+import { depthStrider } from './reflex/strider.js'
 import { safeHands, calmClicks, steadyMeals, pathWaits, quickPlace, quickUse, realKnockback } from './reflex/hands.js'
 import { WallReflex } from './reflex/wall.js'
 import { watchDesync } from './reflex/resync.js'
@@ -36,6 +37,7 @@ const cfg = {
   version: args.version ?? '1.21.11',
   memory: args.memory ?? process.env.BOT_MEMORY ?? 'memory', // a folder, or off
   logs: args.logs ?? process.env.BOT_LOGS ?? 'logs', // the same
+  team: new Set((args.team ?? '').split(',').filter(Boolean)), // names we fight beside
 }
 const recorder = cfg.logs === 'off' ? null : new Recorder(cfg.logs, cfg.username)
 
@@ -83,6 +85,7 @@ function createBot() {
   // Biome names in the server's order; mineflayer only gives their numbers.
   const me = bot
   bot.memoryDir = cfg.memory === 'off' ? null : cfg.memory
+  bot.team = cfg.team
   bot._client.on('login', (p) => { me.worldId = String(p.worldState?.hashedSeed ?? '').replace(/[^\w-]+/g, '_') })
   bot._client.on('registry_data', (p) => { if (p.id === 'minecraft:worldgen/biome') me.biomeNames = p.entries.map((e) => e.key.replace('minecraft:', '')) })
   bot.loadPlugin(pathfinder)
@@ -106,6 +109,7 @@ function createBot() {
     const combat = new CombatReflex(bot, cooldown, log)
     const survival = new SurvivalReflex(bot, combat, log)
     calmClicks(bot)
+    depthStrider(bot)
     safeHands(bot, log)
     steadyMeals(bot)
     pathWaits(bot, bot.listeners('physicsTick').find((f) => f.name === 'monitorMovement'))
