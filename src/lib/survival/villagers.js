@@ -261,6 +261,19 @@ async function toVillage(S) {
   throw new Error('nobody lives here')
 }
 
+// Back to one who buys what we hold now. Cutting wood for the fletcher's sticks
+// took us past other villagers, and there we stayed with 800 sticks in the bag.
+async function toBuyer(S) {
+  const { bot } = S
+  const far = (o) => o.at.distanceTo(bot.entity.position)
+  const pays = (o) => o.trades.some((t, i) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return m && o.left[i] > 0 && count(bot, m[2]) >= Number(m[1]) })
+  const [id, o] = [...(S.offers ?? [])].filter(([, q]) => far(q) < 200 && pays(q)).sort((a, b) => far(a[1]) - far(b[1]))[0] ?? []
+  if (!o || far(o) <= 24) return
+  S.log('trade', `back to the ${o.job}, who buys what we have`)
+  await walkNear(S, o.at, 8).catch((err) => { if (err instanceof Abort) throw err })
+  if (far(o) > 24 || !villagers(bot, 48).some((v) => (v.uuid ?? v.id) === id)) S.offers.delete(id) // not there any more
+}
+
 // Hay bales are nine wheat each, and a village has dozens of them.
 async function takeHay(S, n = 24) {
   const { bot } = S
@@ -297,6 +310,7 @@ export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
       S.log('trade', `${err.message}: on to the next village`)
       continue
     }
+    await toBuyer(S)
     await dropJunk(bot, 6)
     const before = count(bot, 'emerald')
     if (idle === 0) { await takeHay(S); await harvestCrops(S, 48) }

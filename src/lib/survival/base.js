@@ -82,7 +82,12 @@ async function houseParts(S) {
     const miss = need()
     const keys = Object.keys(miss).filter((k) => k !== 'log')
     if (!keys.length) break
-    for (const k of keys) await make(S, k, miss[k])
+    try { for (const k of keys) await make(S, k, miss[k]) } catch (err) {
+      quiet(err)
+      if (i === 3) throw err
+      S.log('base', `${err.message}: more wood`) // the last trees gave less than we counted on
+      await gatherWood(S, 8)
+    }
   }
   if (logs()) await gatherWood(S, logs())
 }

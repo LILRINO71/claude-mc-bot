@@ -730,7 +730,12 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
     } finally { S.tunnelStop = null }
   }
   const vein = [] // connected ore blocks still to dig: finish a vein first
-  while (got() < n) {
+  const rest = () => {
+    if (plain || !room() || Date.now() - t0 > maxMs) return false
+    vein.splice(0, vein.length, ...vein.filter((q) => ids.includes(bot.blockAt(q)?.type) && !S.bad.has(key(q)) && !liquidNear(bot, q, ['lava'])))
+    return vein.length > 0
+  }
+  while (got() < n || rest()) {
     check(S)
     // Every round takes real time. Without this a round in which all steps
     // return at once spins and freezes the whole bot, control API included.

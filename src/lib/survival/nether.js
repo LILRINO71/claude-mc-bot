@@ -22,6 +22,12 @@ export async function getObsidian(S, n) {
   const { bot } = S
   const start = count(bot, 'obsidian')
   const need = () => n - count(bot, 'obsidian')
+  // Once we are there we take the whole pool, not only what we came for. Up to a
+  // stack, and never the last of the pickaxe.
+  const more = () => {
+    const left = bot.inventory.items().filter((i) => /^(diamond|netherite)_pickaxe$/.test(i.name)).reduce((k, i) => k + i.maxDurability - (i.durabilityUsed ?? 0), 0)
+    return Math.max(need(), Math.min(64 - count(bot, 'obsidian'), left - 200))
+  }
   if (tierOf(bestTool(bot, 'pickaxe')?.name ?? '') < 3) throw new Error('obsidian needs a diamond pickaxe')
   for (let round = 0; need() > 0; round++) {
     check(S)
@@ -55,8 +61,23 @@ export async function getObsidian(S, n) {
         post.release()
         await scoop(S, here)
       }
-      if (deep || !has(bot, 'water_bucket')) { post.hold = true; await digObsidian(S, here, need, post, deep) }
-      else await digDry(S, here, need)
+      if (deep || !has(bot, 'water_bucket')) { post.hold = true; await digObsidian(S, here, more, post, deep) }
+      else {
+        await digDry(S, here, more)
+        // What is left lies over lava, where a drop burns. Under water it does not,
+        // and the lava below hardens too: that is quicker than another pool.
+        const id = bot.registry.blocksByName.obsidian.id
+        if (more() > 0 && bot.findBlocks({ matching: id, maxDistance: 9, count: 60 }).filter((p) => p.y === here.y - 1 && p.distanceTo(here) < 7.5).length >= 2) {
+          S.log('survival', 'obsidian: the rest lies over lava, digging it under water')
+          // The pool is full of holes by now, some with lava in them.
+          if (!(await walk(S, here))) await goto(S, new goals.GoalBlock(here.x, here.y, here.z), { timeout: 10000, tries: 2, dig: false })
+          await pour(S, here)
+          await sleep(2500)
+          post.cell = here
+          post.hold = true
+          await digObsidian(S, here, more, post, true)
+        }
+      }
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `obsidian: ${err.message}, going on`)
@@ -539,6 +560,7 @@ async function light(S, floor, inside) {
 export async function enterPortal(S, cell) {
   const { bot } = S
   const from = bot.game.dimension
+  S.crossing = Date.now() + 60000 // this change of dimension is our own
   for (let i = 0; i < 4 && bot.game.dimension === from; i++) {
     await walk(S, cell, 3000)
     for (let k = 0; k < 100 && bot.game.dimension === from; k++) { check(S); await sleep(100) }

@@ -393,6 +393,13 @@ export class CombatReflex {
     return Object.values(this.bot.entities).find((e) => e.name === 'warden' && this.alive(e) && e.position.distanceTo(me) < range) ?? null
   }
 
+  // Somebody in creative mode who hits us: nothing we do hurts him, so get away.
+  bully() {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).find((e) => e.type === 'player' && e !== this.bot.entity && this.bot.players[e.username]?.gamemode === 1 &&
+      this.cd.tick - (this.hitsBy.get(e.id)?.hit ?? -1000) < 100 && hdist(e.position, me) < 12)
+  }
+
   // Would this player kill us with less than half the hits that we need for him?
   outmatched(t, health = this.bot.health) {
     if (this.tricks.busy) return false // the elytra is on for a moment, where the chestplate was
@@ -862,6 +869,9 @@ export class CombatReflex {
     if (t && hd < 3.5 && this.bot.health > 6) return false
     // breakAway gets us clear of a player first, unless it has just given up.
     if (t?.type === 'player' && hd < 6 && this.cd.tick >= this.awayAfter && this.bot.inventory.items().some((i) => i.name === 'ender_pearl')) return false
+    // He hits us two or three times through a meal, and an apple does not make up
+    // for that. A totem in the hand does more: fight on.
+    if (t?.type === 'player' && hd < 4 && this.offhand()?.name === 'totem_of_undying') return false
     // Absorption and regeneration do not show in the health yet. Eating on
     // would empty the bag without one hit back.
     if (this.cd.tick < this.gappleAfter && (this.bot.health > 4 || t && hd < 3.5)) return false
@@ -1349,6 +1359,9 @@ export class CombatReflex {
       }
       if (pick && pick !== this.target && this.worthSwitch(pick)) this.engage(pick, { explicit: false })
     }
+
+    const bully = !this.target && !bot.actions?.task && !bot.handBusy && this.bully()
+    if (bully) { this.flee(bully, 10); return }
 
     const t = this.target
     if (!t) { this.bow.stop(); if (this.owned) this.releaseControls(); if (!this.guardIdle()) this.lowerShield(); return }

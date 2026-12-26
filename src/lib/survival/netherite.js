@@ -35,9 +35,13 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
   let fails = 0
   let dir = null
   let wet = 0
+  // What is left of the vein we are in: that is taken whole, also when we have
+  // enough. Walking to the next one costs far more.
+  let vein = []
+  const rest = () => (vein = vein.filter((q) => /_ore$|debris/.test(bot.blockAt(q)?.name ?? '') && !S.bad.has(`${q.x},${q.y},${q.z}`) && !liquidNear(bot, q, ['lava', 'water'])))
   // `extra` is taken along while we are at it, never searched for: coal is rare
   // where the diamonds are.
-  while (!enough?.() && Object.keys(wants).some((d) => !extra.includes(d) && count(bot, d) < wants[d])) {
+  while (!enough?.() && (Object.keys(wants).some((d) => !extra.includes(d) && count(bot, d) < wants[d]) || rest().length && Date.now() - t0 < maxMs)) {
     check(S)
     await sleep(20)
     if (Date.now() - t0 > maxMs) throw new Error(`mining took too long, have ${JSON.stringify(held(bot, wants))}`)
@@ -50,9 +54,9 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
       wet = Date.now()
       try { await fillBucket(S, 48); S.log('survival', 'filled the bucket on the way') } catch (err) { if (err instanceof Abort) throw err }
     }
-    const list = seen().slice(0, 32)
+    const list = rest().length ? [...vein] : seen().slice(0, 32)
     try {
-      await ensurePickaxe(S, Math.max(...left().map((o) => o.tier))) // worn out half way: make another
+      if (left().length) await ensurePickaxe(S, Math.max(...left().map((o) => o.tier))) // worn out half way: make another
       if (list.length) {
         await tunnel(S, (b) => nextTo(b, list))
         const here = feet(bot)
@@ -77,6 +81,10 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
           if (total() !== had || !(await refused(S, p))) break
         }
         if (total() === had) { await collectDrops(S, p, 5, 3000); if (total() === had) { S.bad.add(`${p.x},${p.y},${p.z}`); await dropJunk(bot, 8) } }
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+          const q = p.offset(dx, dy, dz)
+          if (bot.blockAt(q)?.name.replace('deepslate_', '') === ore?.replace('deepslate_', '') && !vein.some((v) => v.equals(q))) vein.push(q)
+        }
         S.log('survival', `${ore}: now ${JSON.stringify(held(bot, wants))}`)
         fails = 0
         continue
@@ -298,7 +306,7 @@ async function chain(S, h) {
           if (count(bot, 'raw_iron')) jobs.push(await smeltStart(S, 'raw_iron', count(bot, 'raw_iron'), { ...fast(bot, 5), per: 5 }))
           for (const raw of ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit']) {
             if (count(bot, raw) < 2 || !has(bot, 'coal')) continue
-            try { jobs.push(await smeltStart(S, raw, count(bot, raw), { fuel: 'coal', maxFurnaces: 2, per: 5, beside: jobs })) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
+            try { jobs.push(await smeltStart(S, raw, Math.min(20, count(bot, raw)), { fuel: 'coal', maxFurnaces: 4, per: 5, beside: jobs })) } catch (err) { if (err instanceof Abort) throw err; log('survival', `cooking: ${err.message}`) }
           }
           for (const job of jobs) await smeltFinish(S, job)
         }

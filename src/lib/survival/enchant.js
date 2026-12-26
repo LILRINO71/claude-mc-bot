@@ -61,13 +61,20 @@ async function cutCane(S) {
     for (const p of [...canes(S, 8), far.reduce((a, b) => (flat(b) < flat(a) ? b : a))]) S.bad.add(key(p))
     return true
   }
-  for (const p of list) {
+  // The whole patch, also when that is more than we need: walking to the next one
+  // costs far more than what is left standing here.
+  let fails = 0
+  for (let i = 0; i < 80 && fails < 4 && bot.inventory.emptySlotCount(); i++) {
     check(S)
     await waitCombat(S)
+    const p = canes(S, 14).sort((a, b) => a.distanceTo(eye()) - b.distanceTo(eye()))[0]
+    if (!p) break
+    // Pick up before we walk on: they stand by the water, and it carries them off.
+    if (p.offset(0.5, 0.5, 0.5).distanceTo(eye()) > 4.3) await collectDrops(S, bot.entity.position.clone(), 7, 6000)
     try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err }
-    if (at(bot, p) === 'sugar_cane') S.bad.add(key(p))
+    if (at(bot, p) === 'sugar_cane') { S.bad.add(key(p)); fails++ }
   }
-  await collectDrops(S, bot.entity.position.clone(), 7, 6000)
+  await collectDrops(S, bot.entity.position.clone(), 9, 8000)
   S.log('survival', `sugar cane: ${paper(bot)}, leather: ${count(bot, 'leather')}, books to go: ${booksLeft(bot)}`)
   return true
 }
@@ -235,6 +242,8 @@ export async function gatherLevels(S, level) {
 
 // ---------- the table ----------
 
+const sync = (bot) => Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+
 // Enchant one piece with the best of the three offers. Returns what it got.
 export async function enchantPiece(S, kind, { min = 30 } = {}) {
   const { bot } = S
@@ -242,6 +251,7 @@ export async function enchantPiece(S, kind, { min = 30 } = {}) {
   const c = S.library?.table
   const t = c && at(bot, c) === 'enchanting_table' ? bot.blockAt(c) : bot.findBlock({ matching: bot.registry.blocksByName.enchanting_table.id, maxDistance: 5 })
   if (!t) throw new Error('no enchanting table here')
+  if (count(bot, 'lapis_lazuli') < 3) await sync(bot) // what the table gave back can come late
   if (count(bot, 'lapis_lazuli') < 3) throw new Error('no lapis')
   const [slot, dest] = SLOT[kind] ?? []
   if (slot && bot.inventory.slots[slot]?.name === name) { await makeRoom(bot, 1); await bot.unequip(dest) }
@@ -271,7 +281,7 @@ export async function enchantPiece(S, kind, { min = 30 } = {}) {
     // closing gives the piece and the lapis back
     if (w) { try { bot.closeWindow(w) } catch {} }
     await sleep(300)
-    await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+    await sync(bot)
     bot.handBusy = false
     const item = slot && findItem(bot, name)
     if (item && !bot.inventory.slots[slot]) { try { await bot.equip(item, dest) } catch (err) { S.log('survival', `equip ${name}: ${err.message}`) } }
@@ -352,10 +362,12 @@ export async function diamondMax(S, h) {
       await remake(S)
       const trip = plain(bot).slice(0, 2)
       await h.attempt('levels', () => gatherLevels(S, 27 + 3 * trip.length), 5)
+      if (count(bot, 'lapis_lazuli') < 3 * trip.length && nether()) await h.attempt('home for lapis', () => throughPortal(S), 3)
       if (!nether() && count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
       if (S.library.nether !== nether()) await h.attempt('to the side of the table', () => throughPortal(S), 3)
       await h.attempt('back to the table', () => tunnel(S, (b) => near(b, S.library.post, 0)), 5)
       await h.attempt('tidy the room', () => tidyLibrary(S, h), 3)
+      await sync(bot)
       for (const k of trip) {
         if (bot.experience.level < 30) break
         await h.attempt(`enchant ${k}`, () => enchantPiece(S, k), 4)

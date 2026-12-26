@@ -93,7 +93,7 @@ export async function install(bot, log) {
         } catch (err) {
           if (!(err instanceof Restart) || t.aborted) throw err
           died = err.why === 'died' || died
-          log('survival', died ? `${name}: died, starting over from what is left` : `${name}: got something, looking at the bag again`)
+          log('survival', died ? `${name}: died, starting over from what is left` : err.why === 'moved' ? `${name}: in ${bot.game.dimension} all of a sudden, planning again` : `${name}: got something, looking at the bag again`)
           Object.assign(S, { restart: null, cookingUntil: 0, tunnelStop: null, roamStop: null, ironJob: null, hurry: false, guarding: false, recovering: false, byHand: false, lightTunnels: false, nightShift: false, foraging: false })
           bot.handBusy = false
           bot.pathfinder.setGoal(null)
@@ -653,6 +653,14 @@ export async function install(bot, log) {
     else if (!bot.actions.task && grave(S)) setTimeout(() => { if (!bot.actions.task) task('get our things back', () => fetchLoot(S)) }, 1500)
   })
   remember(S, bot.memoryDir)
+  // Somebody took us to another dimension: nothing the plan was after is here.
+  let world = null
+  bot.on('game', () => {
+    const now = bot.game.dimension
+    if (world && now !== world && S.busy && S.planning && !(Date.now() < S.crossing)) S.restart ??= 'moved'
+    world = now
+    S.crossing = 0
+  })
   // Something handed to us: wear it, say so, and plan again from what we hold.
   watchGifts(S, async (gifts) => {
     log('gift', Object.entries(gifts).map(([n, c]) => `${c} ${n}`).join(', '))

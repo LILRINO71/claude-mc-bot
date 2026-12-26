@@ -14,6 +14,7 @@ import { Cooldown } from './cooldown.js'
 import { CombatReflex } from './reflex/combat.js'
 import { SurvivalReflex } from './reflex/survival.js'
 import { depthStrider } from './reflex/strider.js'
+import { moveRiders } from './reflex/riders.js'
 import { safeHands, calmClicks, steadyMeals, pathWaits, quickPlace, quickUse, realKnockback } from './reflex/hands.js'
 import { WallReflex } from './reflex/wall.js'
 import { watchDesync } from './reflex/resync.js'
@@ -110,6 +111,7 @@ function createBot() {
     const survival = new SurvivalReflex(bot, combat, log)
     calmClicks(bot)
     depthStrider(bot)
+    moveRiders(bot)
     safeHands(bot, log)
     steadyMeals(bot)
     pathWaits(bot, bot.listeners('physicsTick').find((f) => f.name === 'monitorMovement'))
