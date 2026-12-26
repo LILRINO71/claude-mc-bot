@@ -19,8 +19,9 @@ const quiet = (err) => { if (err instanceof Abort) throw err }
 export async function leaveNether(S) {
   const { bot } = S
   if (!inNether(bot)) return
-  const door = S.portals?.[bot.game.dimension]
-  if (!door) throw new Error('no way back known: the portal was not ours')
+  // After a restart without a memory any portal in sight will do.
+  const door = S.portals?.[bot.game.dimension] ?? bot.findBlock({ matching: bot.registry.blocksByName.nether_portal.id, maxDistance: 128 })?.position
+  if (!door) throw new Error('no way back known: no portal in sight')
   S.log('survival', `back to the portal at ${door}`)
   const id = bot.registry.blocksByName.nether_portal.id
   const seen = () => bot.findBlocks({ matching: id, maxDistance: 24, count: 12, point: door }).sort((a, b) => a.y - b.y)[0]

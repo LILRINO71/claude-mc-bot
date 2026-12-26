@@ -1157,8 +1157,21 @@ async function craftMany(S, recipe, table, times) {
     if (w) { try { bot.closeWindow(w) } catch {} }
     bot.inventory.selectedItem = null
     await resync(bot)
+    await quiet(bot)
     bot.handBusy = false
   }
+}
+
+// The server answers every click of ours with the whole bag. The first answer
+// after a row of clicks is an old one, with the rest of the logs still in the
+// grid: "need 4 birch_log", and 58 of them in the bag a moment later. The last
+// one is right: wait until no more come.
+async function quiet(bot) {
+  let last = Date.now()
+  const note = () => { last = Date.now() }
+  bot._client.on('window_items', note)
+  for (const end = last + 1500; Date.now() - last < 120 && Date.now() < end;) await sleep(20)
+  bot._client.off('window_items', note)
 }
 
 async function craftOnce(S, recipe, table) {
