@@ -1484,7 +1484,10 @@ export async function smeltFinish(S, job) {
         const left = fw.inputItem()?.count ?? 0
         remaining += left
         // out of fuel with input left: top it up
-        if (left && !fw.fuelItem() && !(fw.fuel > 0)) await loadFuel(S, fw, left, job.input, job.fuel)
+        if (left && !fw.fuelItem() && !(fw.fuel > 0)) {
+          // Nothing more to burn: take the rest back and go on without it.
+          if (fuelAvailable(bot, [job.input]) < 1) { await fw.takeInput(); remaining -= left } else await loadFuel(S, fw, left, job.input, job.fuel)
+        }
       })
     }
     if (remaining === 0) break
