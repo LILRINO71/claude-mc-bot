@@ -1,7 +1,7 @@
 // Gathering: wood, stone, ores (with a safe staircase down and strip
 // tunnels), food, shelter and sleep. All take the context S from core.js.
 
-import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
+import { tunnel, nextTo, downTo, near, feet, toSky } from './tunnel.js'
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk, makeRoom,
   goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
@@ -71,6 +71,12 @@ export async function climb(S) {
   }
   if (!S.fetching) await S.gearBelow?.()
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
+  // The digging planner knows the way in no time, where the path search gives up
+  // after ten seconds in a big cave. It cannot cross water.
+  if (bestTool(bot, 'pickaxe') && !bot.entity.isInWater) {
+    try { await tunnel(S, (b) => toSky(b, (p) => exposed(b, p))) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `going up: ${err.message}`) }
+    if (exposed(bot)) return true
+  }
   if (S.trail?.length > 1) {
     try { await goBack(S, () => exposed(bot)) } catch (err) { if (err instanceof Abort) throw err }
     if (exposed(bot)) return true

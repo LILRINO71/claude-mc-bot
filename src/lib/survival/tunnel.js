@@ -336,6 +336,11 @@ export function downTo(bot, y1) {
   const p = pace(bot)
   return { end: (x, y) => y <= y1, h: (x, y) => Math.max(0, y - y1) * p.down }
 }
+// Up to where `done` says so, which is open sky. Few surfaces lie below the sea.
+export function toSky(bot, done) {
+  const p = pace(bot)
+  return { end: (x, y, z) => done(new Vec3(x, y, z)), h: (x, y) => Math.max(0, 63 - y) * p.up * 0.6 }
+}
 export function near(bot, b, r = 2) {
   const p = pace(bot)
   return {
