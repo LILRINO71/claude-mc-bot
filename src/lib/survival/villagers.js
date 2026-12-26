@@ -368,7 +368,8 @@ async function earn(S, jobs, short) {
     } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
   }
   if (jobs.has('fletcher') && buys('stick')) {
-    const sticks = Math.min(short, 16) * 32
+    const sticks = Math.min(short, 16) * 32 - count(bot, 'stick')
+    if (sticks <= 0) return
     const logs = Math.ceil(sticks / 8)
     if (plankEquiv(bot) < logs * 4) await gatherWood(S, Math.min(32, Math.ceil(logs - plankEquiv(bot) / 4)))
     for (let left = Math.min(sticks, plankEquiv(bot) * 2); left > 0; left -= 64) await ensureItem(S, 'stick', count(bot, 'stick') + Math.min(64, left))

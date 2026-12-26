@@ -2,7 +2,7 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, plainPickaxe, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { leaveNether, throughPortal } from './base.js'
@@ -56,7 +56,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
     }
     const list = rest().length ? [...vein] : seen().slice(0, 32)
     try {
-      if (left().length) await ensurePickaxe(S, Math.max(...left().map((o) => o.tier))) // worn out half way: make another
+      if (left().length) { const tier = Math.max(...left().map((o) => o.tier)); await ensurePickaxe(S, tier); if (tier < 3) await plainPickaxe(S, tier) } // worn out half way: make another
       if (list.length) {
         await tunnel(S, (b) => nextTo(b, list))
         const here = feet(bot)

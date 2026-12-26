@@ -76,7 +76,7 @@ const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel:
 // Toss junk so the inventory never fills up while mining. bot.wanted(name) says
 // what the task is after: that is never junk.
 const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
-const PLENTY = { redstone: 64, lapis_lazuli: 64, raw_copper: 0, coal: 64, diamond: 128, quartz: 64, stone: 64, deepslate: 64 }
+const PLENTY = { stick: 256, redstone: 64, lapis_lazuli: 64, raw_copper: 0, coal: 64, diamond: 128, quartz: 64, stone: 64, deepslate: 64 }
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
   const better = bot.inventory.items().some((i) => /^(stone|copper|iron|diamond|netherite)_pickaxe$/.test(i.name))
@@ -752,6 +752,16 @@ export function plainStoneTool(bot, block, tool) {
 
 // Equip the fastest tool that can harvest `block`. Returns false when the
 // block needs a tool we do not have.
+export const silky = (bot, i) => enchantsOf(bot, i).some((e) => e.name === 'silk_touch')
+// Before digging for what falls out: a pickaxe without Silk Touch.
+export async function plainPickaxe(S, tier) {
+  const { bot } = S
+  const picks = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe') && tierOf(i.name) >= tier)
+  if (!picks.length || picks.some((i) => !silky(bot, i))) return
+  const k = tier >= 2 ? 'iron_pickaxe' : tier === 1 && cobbleCount(bot) >= 3 ? 'stone_pickaxe' : 'wooden_pickaxe'
+  S.log('survival', `our pickaxe has Silk Touch: a ${k} for this`)
+  await ensureItem(S, k, count(bot, k) + 1)
+}
 export async function equipFor(S, block) {
   const bot = S.bot
   let tool = null
@@ -762,6 +772,10 @@ export async function equipFor(S, block) {
     if (!tool) return false
   }
   tool = plainStoneTool(bot, block, tool)
+  // Silk Touch brings stone and ore home as blocks, which nothing here can use.
+  if (tool && silky(bot, tool) && /stone$|deepslate|_ore$/.test(block.name)) {
+    tool = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe') && !silky(bot, i) && (!block.harvestTools || block.harvestTools[i.type])).sort((a, b) => tierOf(b.name) - tierOf(a.name))[0] ?? tool
+  }
   if (tool && bot.heldItem?.type !== tool.type) await bot.equip(tool, 'hand')
   return true
 }

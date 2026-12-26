@@ -3,7 +3,7 @@
 
 import { tunnel, nextTo, downTo, near, feet, toSky } from './tunnel.js'
 import {
-  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk, makeRoom,
+  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, plainPickaxe, tierOf, bestTool, dropJunk, makeRoom,
   goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
@@ -747,7 +747,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
       continue
     }
     await toolUpkeep(S)
-    if (pick) await ensurePickaxe(S, spec.tier)
+    if (pick) { await ensurePickaxe(S, spec.tier); await plainPickaxe(S, spec.tier) }
     trail(S)
     await maybeTorch(S)
     const me = bot.entity.position
