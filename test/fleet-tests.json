@@ -5540,5 +5540,39 @@
   },
   "why": "a patrol follows a player without armour and shoots until he is dead",
   "area": "early_game"
+ },
+ {
+  "name": "librarian_beside_one_who_has_traded",
+  "area": "trading",
+  "where": "sky",
+  "kit": [
+   "iron_axe",
+   "lectern 2",
+   "cooked_beef 8"
+  ],
+  "gear": "none",
+  "setup": [
+   "fill ~2 ~ ~-3 ~8 ~2 ~3 glass",
+   "fill ~3 ~ ~-2 ~7 ~2 ~2 air",
+   "fill ~2 ~ ~ ~2 ~1 ~ air",
+   "setblock ~5 ~ ~ lectern",
+   "setblock ~7 ~ ~2 lectern",
+   "summon villager ~7 ~ ~1 {Tags:[\"TAG\"],Xp:10,VillagerData:{profession:\"minecraft:librarian\",level:2,type:\"minecraft:plains\"}}",
+   "summon villager ~5 ~ ~-1 {Tags:[\"TAG\"]}"
+  ],
+  "act": {
+   "action": "librarian",
+   "args": {
+    "enchantment": "sharpness|smite|efficiency|unbreaking|protection|power|fortune|looting",
+    "tries": 50
+   }
+  },
+  "seconds": 220,
+  "pass": {
+   "taskDone": true,
+   "alive": true,
+   "says": "sells"
+  },
+  "why": "the offers of the wrong one were read, and the lectern given up"
  }
 ]

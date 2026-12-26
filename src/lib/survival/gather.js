@@ -4,7 +4,7 @@
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import {
   check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, tierOf, bestTool, dropJunk, makeRoom,
-  goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
+  goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
@@ -183,7 +183,10 @@ export async function gatherWood(S, n) {
       cut = 0
       // They lie in the treetops, out of reach: not one tree more for the last two.
       if (count(bot, isLog) > had) lost = 0
-      else if (++lost >= 2 && n > 4 && count(bot, isLog) >= target - 2) return count(bot, isLog)
+      else if (++lost >= 2 && n > 4 && count(bot, isLog) >= target - 2) {
+        S.log('survival', `wood: ${target - count(bot, isLog)} short, the rest is out of reach`)
+        return count(bot, isLog)
+      }
       continue
     }
     if (!near.length) {
@@ -393,27 +396,6 @@ function stepSafe(bot, f, down) {
   const fl = bot.blockAt(floor)
   if (!fl || LIQ.includes(fl.name) || liquidNear(bot, floor, ['lava'])) return false
   return true
-}
-
-// tight: our hitbox (0.3 each side) must not stick into the next block, or
-// the server refuses to place there. Sneaking gives the precision.
-async function center(bot, tight = false) {
-  const far = tight ? 0.15 : 0.25
-  const near = tight ? 0.1 : 0.2
-  const p = bot.entity.position
-  const c = p.floored().offset(0.5, 0, 0.5)
-  if (Math.abs(p.x - c.x) < far && Math.abs(p.z - c.z) < far) return
-  await bot.lookAt(c.offset(0, bot.entity.eyeHeight ?? 1.62, 0), true)
-  bot.setControlState('forward', true)
-  if (tight) bot.setControlState('sneak', true)
-  const end = Date.now() + (tight ? 1500 : 600)
-  while (Date.now() < end) {
-    const q = bot.entity.position
-    if (Math.abs(q.x - c.x) < near && Math.abs(q.z - c.z) < near) break
-    await sleep(25)
-  }
-  bot.setControlState('forward', false)
-  if (tight) { bot.setControlState('sneak', false); await sleep(150) }
 }
 
 async function stepTo(S, f) {

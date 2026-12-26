@@ -14,7 +14,8 @@ import { Actions } from '../src/actions.js'
 import { Vec3 } from 'vec3'
 import { remember } from '../src/lib/survival/remember.js'
 import { Recorder } from '../src/recorder.js'
-import { dropJunk } from '../src/lib/survival/core.js'
+import { dropJunk, vacate } from '../src/lib/survival/core.js'
+import { enchantsOf } from '../src/lib/enchants.js'
 
 const reg = registry('1.21.11')
 const quiet = () => {}
@@ -128,6 +129,22 @@ const tests = {
     assert.equal(start(20).home, undefined, 'the same seed, made anew')
     assert.equal(start(1500, 'seed2').home, undefined, 'another world')
     fs.rmSync(dir, { recursive: true })
+  },
+  async 'the enchantments of a book are read, and those of a sword'() {
+    const id = reg.enchantmentsByName.mending.id
+    const book = { name: 'enchanted_book', componentMap: new Map([['stored_enchantments', { data: { enchantments: [{ id, level: 1 }] } }]]), enchants: [] }
+    assert.deepEqual(enchantsOf({ registry: reg }, book), [{ name: 'mending', level: 1 }])
+    const sword = { name: 'iron_sword', componentMap: new Map(), enchants: { enchantments: [{ id, level: 1 }] } }
+    assert.deepEqual(enchantsOf({ registry: reg }, sword), [{ name: 'mending', level: 1 }])
+  },
+  async 'over the edge of a block is in the way of it'() {
+    const entity = { position: new Vec3(0.8, 64, 0.5), width: 0.6, height: 1.8 }
+    const bot = {
+      entity, entities: {}, async lookAt() {},
+      setControlState(k, on) { if (k === 'forward' && on) entity.position = new Vec3(0.5, 64, 0.5) },
+    }
+    await vacate({ bot }, new Vec3(1, 64, 0))
+    assert.ok(entity.position.x + 0.3 <= 1, `still at x ${entity.position.x}`)
   },
   async 'a loop that never lets go is written down once'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))

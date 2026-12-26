@@ -225,13 +225,14 @@ async function chain(S, h) {
       }, 5)
     }
     // From the mine or by night only when starving: the surface is no place to be.
-    const starving = bot.food <= (isNight(bot) ? 4 : 9) && !foodCount(bot)
-    if (starving || foodCount(bot) < 10 && exposed(bot) && !isNight(bot)) {
+    // Asked anew all the time: after the first bite we are not starving any more.
+    const starving = () => bot.food <= (isNight(bot) ? 4 : 9) && !foodCount(bot)
+    if (starving() || foodCount(bot) < 10 && exposed(bot) && !isNight(bot)) {
       // The trip under ground is long, and nobody heals on an empty stomach. The
       // search for a template can take half an hour: one bot starved in it.
       const end = Date.now() + 150000
       // Dusk can fall while we hunt: then down to the stone, where it is safe.
-      while (foodCount(bot) < 10 && Date.now() < end && (starving || !isNight(bot))) {
+      while (foodCount(bot) < 10 && Date.now() < end && (!isNight(bot) || starving())) {
         try {
           if (!(await hunt(S, undefined, 48))) { if (foodCount(bot) >= 4) break; await seekGame(S) }
         } catch (err) { if (err instanceof Abort) throw err; await sleep(200) }

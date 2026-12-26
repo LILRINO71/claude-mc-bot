@@ -891,21 +891,40 @@ export async function clearPlant(S, pos) {
 // we sneak.
 const USABLE = /_bed$|crafting_table|furnace|smoker|chest|barrel|_door$|trapdoor|_gate$|button|lever|anvil|loom|grindstone|stonecutter|cartography_table|smithing_table|enchanting_table|shulker_box|hopper|dispenser|dropper|crafter|bell/
 
+// tight: our hitbox (0.3 each side) must not stick into the next block, or
+// the server refuses to place there. Sneaking gives the precision.
+export async function center(bot, tight = false) {
+  const far = tight ? 0.15 : 0.25
+  const near = tight ? 0.1 : 0.2
+  const p = bot.entity.position
+  const c = p.floored().offset(0.5, 0, 0.5)
+  if (Math.abs(p.x - c.x) < far && Math.abs(p.z - c.z) < far) return
+  await bot.lookAt(c.offset(0, bot.entity.eyeHeight ?? 1.62, 0), true)
+  bot.setControlState('forward', true)
+  if (tight) bot.setControlState('sneak', true)
+  const end = Date.now() + (tight ? 1500 : 600)
+  while (Date.now() < end) {
+    const q = bot.entity.position
+    if (Math.abs(q.x - c.x) < near && Math.abs(q.z - c.z) < near) break
+    await sleep(25)
+  }
+  bot.setControlState('forward', false)
+  if (tight) { bot.setControlState('sneak', false); await sleep(150) }
+}
+
 // The server refuses a block where somebody stands. We often do: we have just
 // picked up the drop of the block that was there. Others walk on by themselves.
-async function vacate(S, pos) {
+export async function vacate(S, pos) {
   const { bot } = S
-  const inIt = (e) => {
-    const p = e.position
-    const r = (e.width ?? 0.6) / 2
-    return p.x + r > pos.x && p.x - r < pos.x + 1 && p.z + r > pos.z && p.z - r < pos.z + 1 && p.y + (e.height ?? 1.8) > pos.y && p.y < pos.y + 1
-  }
-  if (inIt(bot.entity)) {
+  const inIt = (e) => occupies(e, pos)
+  const me = bot.entity.position.floored()
+  if (inIt(bot.entity) && me.x === pos.x && me.z === pos.z) {
     const goal = new GoalReach(pos, 3.8)
     const near = goal.isEnd.bind(goal)
     goal.isEnd = (n) => near(n) && !(n.x === pos.x && n.z === pos.z)
     await goto(S, goal, { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
   }
+  if (inIt(bot.entity)) await center(bot, true) // beside it, but over the edge
   const others = () => Object.values(bot.entities).some((e) => e !== bot.entity && /^(player|mob|animal|hostile|passive|water_creature|ambient)$/.test(e.type) && inIt(e))
   for (let i = 0; i < 40 && others(); i++) { check(S); await sleep(100) }
 }
@@ -968,12 +987,11 @@ export async function placeAt(S, itemName, pos) {
   return bot.blockAt(pos)
 }
 
-// Does block p overlap our hitbox (0.6 wide, 1.8 tall)? The server refuses
-// to place a block there.
-function occupiedByMe(bot, p) {
-  const me = bot.entity.position
-  const w = 0.31
-  return p.x < me.x + w && p.x + 1 > me.x - w && p.z < me.z + w && p.z + 1 > me.z - w && p.y < me.y + 1.81 && p.y + 1 > me.y
+// Does somebody's body reach into block p? The server refuses to place one there.
+function occupies(e, p) {
+  const at = e.position
+  const w = (e.width ?? 0.6) / 2 + 0.01
+  return p.x < at.x + w && p.x + 1 > at.x - w && p.z < at.z + w && p.z + 1 > at.z - w && p.y < at.y + (e.height ?? 1.8) + 0.01 && p.y + 1 > at.y
 }
 
 // Place a block somewhere near us: an empty spot on solid ground.
@@ -984,7 +1002,7 @@ export async function placeNear(S, itemName, { avoid = [] } = {}) {
   const cands = []
   for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) for (let dy = -1; dy <= 1; dy++) {
     const p = me.offset(dx, dy, dz)
-    if (occupiedByMe(bot, p) || avoid.some((a) => a.equals(p))) continue
+    if (occupies(bot.entity, p) || avoid.some((a) => a.equals(p))) continue
     if (Math.abs(dx) + Math.abs(dz) === 0) continue
     const b = bot.blockAt(p)
     if (!free(b) || !solid(bot.blockAt(p.offset(0, -1, 0)))) continue
@@ -1012,7 +1030,7 @@ export async function placeNear(S, itemName, { avoid = [] } = {}) {
     const p = me.offset(dx, dy, dz)
     const b = bot.blockAt(p)
     if (!b || avoid.some((a) => a.equals(p)) || S.placed.some((a) => a.equals(p)) || !solid(bot.blockAt(p.offset(0, -1, 0)))) continue
-    if (!solid(b) || b.name.endsWith('_ore') || liquidNear(bot, p, ['lava', 'water']) || occupiedByMe(bot, p)) continue
+    if (!solid(b) || b.name.endsWith('_ore') || liquidNear(bot, p, ['lava', 'water']) || occupies(bot.entity, p)) continue
     if (bot.registry.blocksByName[b.name]?.diggable === false) continue
     try {
       bot.handBusy = true
@@ -1135,17 +1153,19 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
       if (r.requiresTable) table = await getTable(S, [...stack, name])
       for (const g of ings) await ensureItem(S, nameOf(bot, g.id), g.need, depth + 1, [...stack, name])
       let guard = 0
+      let fails = 0 // in a row: one in a long series is nothing
       while (count(bot, name) < n) {
         check(S)
         if (++guard > 64) throw new Error(`craft loop for ${name}`)
         const ok = await craftOnce(S, r, table).catch((e) => { S.log('survival', `craft ${name}: ${e.message}`); return false })
-        if (!ok) {
+        if (ok) fails = 0
+        else {
           // the recipe may have become unavailable (an ingredient went short)
           const missing = r.delta.filter((d) => d.count < 0 && count(bot, nameOf(bot, d.id)) < -d.count)
           if (missing.length) {
             for (const d of missing) await ensureItem(S, nameOf(bot, d.id), -d.count, depth + 1, [...stack, name])
             if (r.requiresTable) table = await getTable(S, [...stack, name])
-          } else if (guard > 6) throw new Error(`crafting ${name} keeps failing`)
+          } else if (++fails > 6) throw new Error(`crafting ${name} keeps failing`)
         }
       }
       S.log('survival', `crafted ${name} (now ${count(bot, name)})`)

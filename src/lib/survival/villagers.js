@@ -124,6 +124,12 @@ async function deal(S, w, i, n) {
   return done
 }
 
+// What he offers, for the plans of `earn`.
+function noteOffers(S, v, w) {
+  S.offers ??= new Map()
+  S.offers.set(v.uuid ?? v.id, { ...villagerOf(v), at: v.position.clone(), trades: w.trades.map(show), left: w.trades.map(usesLeft) })
+}
+
 // ---------- other offers ----------
 
 // A villager nobody has traded with yet draws new offers when his station is
@@ -134,28 +140,42 @@ export async function reroll(S, station, good, tries = 20) {
   const table = bot.blockAt(station)?.name
   const job = STATIONS[table]
   if (!job) throw new Error(`no work station at ${station}`)
-  const at = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && v.position.distanceTo(station) < 12).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))[0]
+  // Another one of the same trade may work right beside this station: not him.
+  let others = new Set()
+  const workers = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && !others.has(v.id) && v.position.distanceTo(station) < 12).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))
+  const at = () => workers()[0]
   const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { check(S); await waitCombat(S); if (fn()) return true; await sleep(100) } return false }
   for (let i = 1; i <= tries; i++) {
     if (!(await until(at, 20000))) throw new Error(`nobody took the ${table}`)
     const v = at()
     const w = await openTrades(S, v)
     const list = w.trades.map((t) => t)
-    S.offers ??= new Map()
-    S.offers.set(v.uuid ?? v.id, { ...villagerOf(v), at: v.position.clone(), trades: w.trades.map(show), left: w.trades.map(usesLeft) })
+    noteOffers(S, v, w)
     await closeTrades(S, w)
     S.log('trade', `${job}, offer ${i}: ${list.map(show).join('; ')}`)
     if (list.some(good)) return v
-    if (list.some((t) => t.nbTradeUses > 0) || villagerOf(v).level > 1) return null // he keeps these for good
+    if (list.some((t) => t.nbTradeUses > 0) || villagerOf(v).level > 1) { // he keeps these for good
+      others.add(v.id)
+      if (await until(at, 5000)) continue
+      return null
+    }
     if (i === tries) break
+    others = new Set()
+    const all = workers()
     await digAt(S, station, { reach: true })
     await collectDrops(S, station, 5, 3000)
     if (!has(bot, table)) await ensureItem(S, table, 1)
-    await until(() => villagerOf(v).job === 'none', 10000)
-    // He may stand right there, with nothing to do and nowhere to go.
+    // Whoever loses his work now is the one of this station.
+    const his = await until(() => all.some((e) => villagerOf(e).job !== job), 10000)
+    others = new Set(all.filter((e) => villagerOf(e).job === job).map((e) => e.id))
+    // He may stand right there, with nothing to do and nowhere to go: step in and
+    // push him out.
     for (let k = 0; ; k++) {
       try { await placeAt(S, table, station); break } catch (err) { if (err instanceof Abort || k > 3 || !/refused/.test(err.message)) throw err }
+      await goto(S, new goals.GoalBlock(station.x, station.y, station.z), { timeout: 4000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+      await sleep(400)
     }
+    if (!his) return null // it belongs to one who keeps his work without it
   }
   return null
 }
@@ -166,7 +186,8 @@ export async function wantBook(S, name, { level = 1, max = 64, tries = 100 } = {
   const { bot } = S
   const id = bot.registry.blocksByName.lectern.id
   for (const p of bot.findBlocks({ matching: id, maxDistance: 32, count: 6 })) {
-    const v = await reroll(S, p, (t) => t.realPrice <= max && t.outputItem.name === 'enchanted_book' && enchantsOf(bot, t.outputItem).some((e) => new RegExp(`^(${name})$`).test(e.name) && e.level >= level), tries)
+    // One without a librarian is no reason to leave out the rest.
+    const v = await reroll(S, p, (t) => t.realPrice <= max && t.outputItem.name === 'enchanted_book' && enchantsOf(bot, t.outputItem).some((e) => new RegExp(`^(${name})$`).test(e.name) && e.level >= level), tries).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
     if (v) return `the librarian at ${p} sells ${name}`
   }
   throw new Error(`no lectern here gave ${name}`)
@@ -183,8 +204,7 @@ export async function sellTo(S, v) {
     const w = await openTrades(S, v)
     let sold = 0
     try {
-      S.offers ??= new Map()
-      S.offers.set(v.uuid ?? v.id, { ...villagerOf(v), at: v.position.clone(), trades: w.trades.map(show), left: w.trades.map(usesLeft) })
+      noteOffers(S, v, w)
       for (const [i, t] of w.trades.entries()) {
         if (t.outputItem.name !== 'emerald' || t.hasItem2) continue
         sold += await deal(S, w, i, Math.floor(spare(bot, t.inputItem1.name) / t.realPrice))
