@@ -247,6 +247,9 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       best.set(id, g)
       heap.push({ x: nx, y: ny, z: nz, g, f: g + weight * goal.h(nx, ny, nz), from: c, clear, how, laid: c.laid + (how && how !== 'hot' ? 1 : 0) })
     }
+    // On top of an enchanting table a jump is too low, and a click opens a menu
+    // instead of placing a block: off it first.
+    const firm = !MENU.test(bot.registry.blocksByStateId[at(x, y - 1, z)]?.name ?? '')
     for (const [dx, dz] of FOUR) {
       const a = x + dx
       const b = z + dz
@@ -276,14 +279,14 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       // Where we stand now the roof cannot be opened from beside: with two loose
       // blocks on it, the second one falls on our head. One cell aside first.
       const buried = !c.from && kind[at(x, y + 2, z)] === DIG && falls[at(x, y + 3, z)] && falls[at(x, y + 4, z)]
-      if (!buried && floor(a, y, b)) {
+      if (!buried && firm && floor(a, y, b)) {
         const roof = cost(x, y + 2, z)
         const over = cost(a, y + 2, b)
         if (roof < Infinity && over < Infinity) add(a, y + 1, b, 8 + roof + over + head, [[x, y + 2, z], [a, y + 2, b], [a, y + 1, b]])
       }
     }
     // Straight up, on a block we put under us: half the digging of a stair.
-    if (c.laid < stones && floor(x, y - 1, z) && !falls[at(x, y + 3, z)]) {
+    if (firm && c.laid < stones && floor(x, y - 1, z) && !falls[at(x, y + 3, z)]) {
       const roof = cost(x, y + 2, z)
       if (roof < Infinity) add(x, y + 1, z, 14 + roof, [[x, y + 2, z]], 'rise')
     }
@@ -506,6 +509,7 @@ async function follow(S, steps) {
 }
 
 // Brutes and hoglins close to a cell.
+const MENU = /(_table|chest|furnace|smoker|barrel|anvil|_bed|shulker_box|lectern|stonecutter|grindstone)$/
 const GUARD = /^(piglin_brute|hoglin|zoglin|ravager|warden)$/
 export function guards(bot, p, r = 5) {
   return Object.values(bot.entities).filter((e) => e.isValid && GUARD.test(e.name ?? '') && Math.abs(e.position.y - p.y) < 3 && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < r)
