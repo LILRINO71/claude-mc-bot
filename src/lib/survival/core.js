@@ -76,7 +76,7 @@ const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel:
 // Toss junk so the inventory never fills up while mining. bot.wanted(name) says
 // what the task is after: that is never junk.
 const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
-const PLENTY = { redstone: 64, lapis_lazuli: 64, raw_copper: 0, coal: 64, diamond: 128, quartz: 64 }
+const PLENTY = { redstone: 64, lapis_lazuli: 64, raw_copper: 0, coal: 64, diamond: 128, quartz: 64, stone: 64, deepslate: 64 }
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
   const better = bot.inventory.items().some((i) => /^(stone|copper|iron|diamond|netherite)_pickaxe$/.test(i.name))
@@ -905,7 +905,7 @@ export async function collectDrops(S, pos, radius = 6, maxMs = 8000) {
   await sleep(250)
   // With a full bag the drops stay where they are: one bot starved beside the
   // meat of nine pigs.
-  if (!bot.inventory.emptySlotCount()) await dropJunk(bot, 3)
+  if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 3)
   const tried = new Set()
   while (Date.now() < end) {
     check(S)
