@@ -112,7 +112,7 @@ const tests = {
   async 'on a trip with a shopping list emeralds and enchanted books stay'() {
     const slots = ['emerald', 'enchanted_book', 'white_wool'].map((name) => ({ name, type: reg.itemsByName[name].id, count: 1, stackSize: name === 'enchanted_book' ? 1 : 64, enchants: [] }))
     const out = []
-    await dropJunk({ registry: reg, bagKeeps: /diamond/, inventory: { slots: Array(46).fill(null), items: () => slots, emptySlotCount: () => 0 }, tossStack: async (i) => { out.push(i.name) }, toss: async () => {} })
+    await dropJunk({ registry: reg, bagKeeps: /diamond/, inventory: { slots: Array(46).fill(null), items: () => [...slots], emptySlotCount: () => 0 }, tossStack: async (i) => { out.push(...slots.splice(slots.indexOf(i), 1).map((k) => k.name)) }, toss: async () => {} })
     assert.deepEqual(out, ['white_wool'])
   },
   async 'a full bag does not throw out what we are making'() {
