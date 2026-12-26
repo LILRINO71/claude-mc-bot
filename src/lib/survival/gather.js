@@ -161,6 +161,9 @@ export async function climb(S) {
   }
   if (!S.fetching) await S.gearBelow?.()
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
+  // In a river under an overhang the open sky was four blocks away, over the water. No
+  // path search looks there: ten minutes of drowning and coming up again.
+  if (inWater(bot) && await swimOut(S)) return true
   // The digging planner knows the way in no time, where the path search gives up
   // after ten seconds in a big cave. It cannot cross water.
   if (!bot.entity.isInWater) {
@@ -429,6 +432,7 @@ async function leaveWater(S) {
   const bot = S.bot
   if (!inWater(bot)) return true
   S.log('survival', 'in water: getting out')
+  if (!exposed(bot)) await swimOut(S)
   if (exposed(bot)) {
     // Open sea, no land in sight: the only dry places near us are caves under
     // the sea floor. Stay up here, the caller has to swim on.
