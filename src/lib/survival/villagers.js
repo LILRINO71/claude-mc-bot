@@ -47,6 +47,17 @@ export const villagers = (bot, range = 64) => Object.values(bot.entities)
 
 // ---------- the trade window ----------
 
+// Our own walls against the night stay standing in front of a cell: from behind two blocks
+// of dirt nobody trades, and the hall of four was given up for it.
+async function clearFront(S, at) {
+  for (const y of [1, 0]) {
+    const p = at.offset(0, y, 0)
+    if (S.bot.blockAt(p)?.boundingBox !== 'block') continue
+    await goto(S, new goals.GoalNear(at.x, at.y, at.z + 1, 1), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+    try { await digAt(S, p, { reach: true }); S.log('hall', `cleared the front of a cell at ${p}`) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `front at ${p}: ${err.message}`) }
+  }
+}
+
 let theBot = null // for the names of enchantments
 export async function openTrades(S, v) {
   const { bot } = S
@@ -65,6 +76,7 @@ export async function openTrades(S, v) {
     if (bot.entity.isInWater) await S.escapeWater?.() // a field has water in the middle
     const cell = S.hall?.cells.find((c) => inCell(c, v))
     const at = cell ? cell.plus(S.hall.front) : null
+    if (at) await clearFront(S, at)
     // He sits behind a door or down in a pit: through the wall then, once.
     if (i === 1 && !at) { await tunnel(S, (b) => near(b, v.position.floored(), 2), { tries: 1 }).catch((err) => { if (err instanceof Abort) throw err }); continue }
     await goto(S, at ? new goals.GoalBlock(at.x, at.y, at.z) : new goals.GoalNear(v.position.x, v.position.y, v.position.z, 1.6), { timeout: i ? 12000 : 7000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
@@ -197,6 +209,7 @@ export async function reroll(S, station, good, tries = 20) {
   let shy = 0 // times in a row that he did not trade
   const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { check(S); await waitCombat(S); if (fn()) return true; await sleep(100) } return false }
   if (walled) {
+    await clearFront(S, station.offset(0, 0, 1))
     await goto(S, new goals.GoalNear(station.x, station.y, station.z + 1, 1), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
     await lid(S, station)
   }
@@ -273,6 +286,7 @@ export async function reroll(S, station, good, tries = 20) {
     for (let k = 0; k < 3 && !has(bot, table); k++) {
       if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, station)
       const front = station.offset(0, 0, 1)
+      if (walled) await clearFront(S, front)
       if (walled) await goto(S, new goals.GoalBlock(front.x, front.y, front.z), { timeout: 6000, tries: 2, dig: false }).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `to the front of the cell: ${err.message}`) })
       if (walled) await digAt(S, station.offset(0, 1, 0), { reach: true })
       if (walled) await lean(S, station, () => has(bot, table))
