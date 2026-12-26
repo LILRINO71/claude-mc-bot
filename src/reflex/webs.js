@@ -108,7 +108,7 @@ export class Webs {
     if (!c.cfg.webs || c.cd.tick < this.nextAt || bot.handBusy || bot.usingHeldItem || this.digging || c.swapping || c.equipping || bot.currentWindow) return false
     const slot = c.hotbarSlotOf((n) => n === 'cobweb')
     if (slot < 0) { this.fetch(); return false }
-    if (hd < 1.8 || hd > 4 || this.around(t).length) return false
+    if (hd < 1.2 || hd > 4 || this.around(t).length) return false
     const v = bot.reflex?.mace?.tracker.velocity(t) ?? { x: 0, z: 0 }
     const at = t.position.offset(v.x * 2, 0.01, v.z * 2).floored()
     const below = bot.blockAt(at.offset(0, -1, 0))

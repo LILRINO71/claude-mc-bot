@@ -839,6 +839,9 @@ export class CombatReflex {
     const apple = bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))
     if (hd >= (!apple ? 24 : now < this.gappleAfter ? 14 : 8)) return false
     if (now - this.awaySince > (apple ? 100 : 300)) { this.awaySince = null; this.awayAfter = now + 60; return false }
+    // He has just come by pearl and cannot throw the next one for a second: in a web
+    // he is held for that long, and that is the time a meal takes.
+    if (this.webs.trap(t, hd)) return true
     if (hd < 7 && this.pearls.away(t)) return true
     this.flee(t, 10)
     return true
