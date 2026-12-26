@@ -232,6 +232,36 @@ try {
     return { pass: rows.every((r) => r.ate !== null && !r.died), rows }
   })
 
+  // String and planks become a bed by day, and the bed ends the night at work.
+  await scenario('nights', async () => {
+    await freshSpot(...SPOT.craft)
+    // Natural ground: the test platform hangs in the sky.
+    await cmd('gamerule advance_time true') // without it nobody sleeps through a night
+    await cmd('forceload add 4 18')
+    await sleep(3000)
+    await cmd(`execute positioned 4 0 18 positioned over motion_blocking_no_leaves run tp ${NAME} ~ ~ ~`)
+    await cmd(`clear ${NAME}`)
+    for (const it of ['string 12', 'oak_planks 24', 'stone_sword', 'bread 16', 'dirt 32']) await cmd(`give ${NAME} minecraft:${it}`)
+    await cmd('time set 1000')
+    await sleep(800)
+    const out = {}
+    const job = run('gather_wood', { count: 40 }, 150000)
+    const bag = async (k) => (await serverInv())[k] ?? 0
+    for (let i = 0; i < 30 && !out.made; i++) { await sleep(1000); out.made = await bag('white_bed') > 0 }
+    await cmd('time set 13000')
+    const t0 = Date.now()
+    const time = async () => Number((await cmd('time query daytime')).match(/(\d+)/)[1])
+    while (Date.now() - t0 < 60000 && out.slept === undefined) { await sleep(500); if (await time() < 12000) out.slept = Math.round((Date.now() - t0) / 1000) }
+    await sleep(4000)
+    out.bedBack = await bag('white_bed') > 0
+    await bot.act('stop').catch(() => {})
+    out.job = (await job.catch((e) => ({ error: e.message })))?.error ?? 'ok'
+    await cmd('time set 1000')
+    await cmd('gamerule advance_time false')
+    await cmd('forceload remove 4 18')
+    return { pass: !!(out.made && out.slept !== undefined && out.bedBack), ...out }
+  })
+
   await scenario('smelt', async () => {
     await freshSpot(...SPOT.craft)
     await cmd(`give ${NAME} minecraft:raw_iron 6`)

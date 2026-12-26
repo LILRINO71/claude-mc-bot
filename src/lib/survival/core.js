@@ -91,7 +91,7 @@ export async function dropJunk(bot, minFree = 5) {
   const better = bot.inventory.items().some((i) => /^(stone|copper|iron|diamond|netherite)_pickaxe$/.test(i.name))
   for (const it of bot.inventory.items()) {
     if (!LITTER.test(it.name) || it.name === 'wooden_pickaxe' && !better || bot.wanted?.(it.name)) continue
-    if (it.name.endsWith('_wool') && it.count >= 3) continue // enough for a bed
+    if (it.name.endsWith('_wool') && !bot.inventory.items().some((i) => i.name.endsWith('_bed'))) continue // for a bed
     try { await bot.tossStack(it) } catch {}
   }
   // a second helmet or sword is dead weight; a second pickaxe is not

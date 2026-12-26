@@ -567,7 +567,22 @@ export async function install(bot, log) {
   // Before surface work at night: sleep if we can, otherwise hide. This never
   // ends a run: when nothing works we carry on, away from the mobs.
   async function nightGuard() {
-    if (!isNight(bot) || !exposed(bot) || S.guarding || S.fetching || S.nightShift || nightReady()) return
+    if (!isNight(bot) || !exposed(bot) || S.guarding || S.fetching || S.nightShift) return
+    // Alone on the server a bed ends the night in seconds. Gear does not: two in
+    // enchanted diamond were worn down by a dozen monsters beside their own house.
+    if (hasBed() && !starving() && Date.now() - (S.bedFailed ?? 0) > 60000 && !inWater(bot) && !attacker(bot, 16)) {
+      S.guarding = true
+      try {
+        await sleepInBed(S)
+        for (let i = 0; i < 30 && isNight(bot); i++) await sleep(100) // the clock comes once a second
+        if (!isNight(bot)) return
+      } catch (err) {
+        if (err instanceof Abort) throw err
+        log('survival', `night: bed failed: ${err.message}`)
+      } finally { S.guarding = false }
+      S.bedFailed = Date.now()
+    }
+    if (nightReady()) return
     if (S.guardFailed && Date.now() - S.guardFailed < 60000) return
     if (inWater(bot) && !(await escapeWater(S))) { S.guardFailed = Date.now(); return } // at sea: keep swimming
     // Healthy with a tree close by, and armed or nobody about: quicker to just
@@ -581,10 +596,7 @@ export async function install(bot, log) {
     S.guarding = true
     try {
       log('survival', 'night on the surface')
-      const wool = bot.inventory.items().some((i) => i.name.endsWith('_wool') && i.count >= 3)
       const ways = [['burrow', () => burrow(S)], ['box', () => shelter(S)], ['pillar', () => pillar(S)]]
-      // only with a bed at hand: hunting sheep in the dark is how bots die
-      if (wool || findItem(bot, (n) => n.endsWith('_bed'))) ways.unshift(['bed', () => sleepInBed(S)])
       for (const [name, fn] of ways) {
         if (!isNight(bot)) return
         try { await fn(); return } catch (err) {
@@ -598,6 +610,29 @@ export async function install(bot, log) {
     } finally { S.guarding = false }
   }
   S.nightGuard = nightGuard
+
+  const hasBed = () => !!findItem(bot, (n) => n.endsWith('_bed'))
+  // A bed for the bag, from the sheep and the string on our way.
+  async function bedding() {
+    if (hasBed() || S.foraging || S.guarding || S.fetching || S.nightShift || /nether|end/.test(bot.game.dimension) || isNight(bot) || bot.health < 14 || attacker(bot, 16) || Date.now() - (S.bedded ?? 0) < 20000) return
+    S.bedded = Date.now()
+    const wool = () => bot.inventory.items().find((i) => i.name.endsWith('_wool') && i.count >= 3)
+    S.foraging = true
+    try {
+      if (!wool() && count(bot, 'string') < 12) {
+        if (!exposed(bot) || !bestTool(bot, 'sword')) return
+        for (let i = 0; i < 4 && !wool() && game(S, ['sheep'], 24).length; i++) await hunt(S, ['sheep'], 24)
+      }
+      if (!wool() && count(bot, 'string') < 12 || plankEquiv(bot) < 8) return
+      if (!wool()) await ensureItem(S, 'white_wool', 3)
+      await ensureItem(S, wool().name.replace('_wool', '_bed'), 1)
+      await pickUpPlaced(S, 'crafting_table')
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      S.bedded = Date.now() + 120000
+      log('survival', `a bed for the nights: ${err.message}`)
+    } finally { S.foraging = false }
+  }
 
   // Good armour and a good sword: the night is no reason to stop.
   // An empty stomach takes the last heart as well on hard: then meat comes before
@@ -711,6 +746,7 @@ export async function install(bot, log) {
   async function recover() {
     if (S.recovering || S.guarding || S.hurry || inWater(bot)) return
     await feed()
+    await bedding()
     if (bot.health > 10) return
     // Would not heal: no use hiding, find something to eat. In the dark it is of use all the same.
     if (!canHeal(bot) && !(isNight(bot) && exposed(bot) && !starving())) {

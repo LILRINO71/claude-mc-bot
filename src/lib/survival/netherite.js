@@ -190,7 +190,7 @@ export async function getFlint(S, n = 1) {
   if (count(bot, 'flint') < n) throw new Error('no flint')
 }
 
-export const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|bow$|^arrow$|potion|totem|_pickaxe$/
+export const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|_bed$|bow$|^arrow$|potion|totem|_pickaxe$/
 
 // The same road, but it ends with diamond armour, diamond tools and whatever else
 // `diamonds` says, still in the overworld.
