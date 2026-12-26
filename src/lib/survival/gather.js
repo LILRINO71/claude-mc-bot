@@ -1070,6 +1070,7 @@ async function waitMorning(S, { force = false, maxWaitMs, until = null, leave = 
     check(S)
     if (force && !until && Date.now() - t0 > 3000 && !isNight(bot)) break
     if (bot.health < hp - 5) throw new Error('the shelter is not safe') // something gets at us
+    if (bot.entity.isInWater) throw new Error('no shelter here, we are in the water') // it floated there all night
     await sleep(500)
   }
   // The sun needs a while to burn the undead: do not step out among them. After
@@ -1209,6 +1210,7 @@ export async function shelter(S, { force = false, maxWaitMs = 12 * 60000, leave 
   }
   const sealed = walls.every((p) => isSolid(bot.blockAt(p)))
   S.log('survival', `shelter at ${here}: placed ${placed}, sealed=${sealed}`)
+  if (walls.filter((p) => !isSolid(bot.blockAt(p))).length > 2) throw new Error('the shelter stays open')
   const clear = await waitMorning(S, { force, maxWaitMs, until, leave })
   if (leave && (until || !isNight(bot)) && (clear || !(await slipOut(S)))) {
     // Open a side where no water or lava waits behind the wall, best one that we

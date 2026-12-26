@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
+import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -50,7 +50,13 @@ export async function openTrades(S, v) {
   const { bot } = S
   theBot = bot
   const eye = () => bot.entity.position.offset(0, 1.62, 0)
-  const close = () => v.position.offset(0, 1, 0).distanceTo(eye()) < 2.9
+  // To the nearest part of him, as the server measures it.
+  const close = () => {
+    const e = eye()
+    const p = v.position
+    const gap = (n, lo, hi) => Math.max(lo - n, 0, n - hi)
+    return Math.hypot(gap(e.x, p.x - 0.3, p.x + 0.3), gap(e.y, p.y, p.y + 1.95), gap(e.z, p.z - 0.3, p.z + 0.3)) < 2.7
+  }
   for (let i = 0; i < 4 && !close(); i++) {
     check(S)
     await waitCombat(S)
@@ -78,6 +84,7 @@ export async function openTrades(S, v) {
 }
 async function closeTrades(S, w) {
   try { S.bot.closeWindow(w) } catch {}
+  S.bot._client.removeAllListeners('trade_list') // mineflayer only takes it off when the server closes the window
   await sleep(250)
   S.bot.handBusy = false
 }
@@ -202,6 +209,8 @@ export async function sellTo(S, v) {
   const { bot } = S
   const before = count(bot, 'emerald')
   for (let round = 0; round < 4; round++) {
+    // The emeralds need a place, or he takes nothing from us.
+    if (!has(bot, 'emerald') && !(await makeRoom(bot, 1))) throw new Error('no room for emeralds')
     const w = await openTrades(S, v)
     let sold = 0
     try {
@@ -327,7 +336,12 @@ export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
     S.log('trade', `emeralds: ${count(bot, 'emerald')} of ${want}`)
     if (count(bot, 'emerald') >= want) break
     idle = made ? 1 : idle + 1
-    await earn(S, jobs, want - count(bot, 'emerald'))
+    // One errand that comes to nothing is not the end of the trade.
+    try { await earn(S, jobs, want - count(bot, 'emerald'), idle) } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('trade', `nothing to sell: ${err.message}`)
+      if (idle > 1) await restock(S)
+    }
     if (idle > 6) throw new Error('nobody buys anything from us')
   }
   return count(bot, 'emerald')
@@ -335,7 +349,17 @@ export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
 
 // Something to sell that we can always make: sticks for the fletcher, else what
 // the offers we have seen ask for.
-async function earn(S, jobs, short) {
+// Planks of each kind that we have or can saw: two kinds do not mix in a recipe.
+function planksByKind(bot) {
+  const wood = {}
+  for (const i of bot.inventory.items().filter((k) => isLog(k.name) || isPlanks(k.name))) {
+    const kind = i.name.replace(/^stripped_|_(log|wood|stem|hyphae|planks)$/g, '')
+    wood[kind] = (wood[kind] ?? 0) + i.count * (isLog(i.name) ? 4 : 1)
+  }
+  return Object.values(wood).sort((a, b) => b - a)
+}
+
+async function earn(S, jobs, short, idle = 0) {
   const { bot } = S
   const asks = asked(S)
   const buys = (n) => asks.some((o) => new RegExp(`^\\d+ ${n} `).test(o.t))
@@ -343,7 +367,7 @@ async function earn(S, jobs, short) {
   // we can bring: sticks first, then coal, then crops.
   const work = [['fletcher', 'fletching_table', /^\d+ stick /], ['toolsmith', 'smithing_table', /^\d+ coal /], ['farmer', 'composter', /^\d+ (wheat|potato|carrot|beetroot) /]]
   for (const [job, table, good] of jobs.has('none') ? work : []) {
-    if (asks.some((o) => good.test(o.t))) continue
+    if (idle < 2 && asks.some((o) => good.test(o.t))) continue // those we have are sold out: one more of them
     try {
       if (!has(bot, table)) {
         if (table === 'fletching_table' && count(bot, 'flint') < 2) {
@@ -352,6 +376,8 @@ async function earn(S, jobs, short) {
           if (!bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40, useExtraInfo: (b) => b.position.y > y })) continue
           await getFlint(S, 2)
         }
+        // Four planks of one kind, and as many for a table to make it on.
+        if (Math.max(0, ...planksByKind(bot)) < 8) await gatherWood(S, 3)
         await ensureItem(S, table, 1)
       }
       const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !S.bad.has(`jobless ${e.id}`))
@@ -369,17 +395,31 @@ async function earn(S, jobs, short) {
     } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
   }
   if (jobs.has('fletcher') && buys('stick')) {
-    const sticks = Math.min(short, 16) * 32 - count(bot, 'stick')
-    if (sticks <= 0) return
-    const logs = Math.ceil(sticks / 8)
-    if (plankEquiv(bot) < logs * 4) await gatherWood(S, Math.min(32, Math.ceil(logs - plankEquiv(bot) / 4)))
-    for (let left = Math.min(sticks, plankEquiv(bot) * 2); left > 0; left -= 64) await ensureItem(S, 'stick', count(bot, 'stick') + Math.min(64, left))
+    // Four stacks at a time: a full bag throws out what is more than that.
+    const sticks = Math.min(short, 8) * 32 - count(bot, 'stick')
+    if (sticks <= 0) { if (idle) await restock(S); return }
+    const lots = () => planksByKind(bot).map((p) => Math.floor(p / 2) * 4)
+    const lacking = sticks - lots().reduce((a, b) => a + b, 0)
+    if (lacking > 0) await gatherWood(S, Math.min(32, Math.ceil(lacking / 8)))
+    let left = sticks
+    for (let n of lots()) {
+      for (; n > 0 && left > 0; n -= 64) {
+        const make = Math.min(64, n, left)
+        await ensureItem(S, 'stick', count(bot, 'stick') + make)
+        left -= make
+      }
+    }
     return
   }
   if (buys('coal')) { await mine(S, 'coal', 30); return }
   if (buys('iron_ingot')) { await mine(S, 'iron', 16); await smelt(S, 'raw_iron', 16); await pickUpPlaced(S, 'furnace'); return }
+  await restock(S)
+}
+
+// They fill up again twice a day, two minutes apart at the least.
+async function restock(S) {
   S.log('trade', 'waiting for them to restock')
-  for (const end = Date.now() + 60000; Date.now() < end;) { check(S); await waitCombat(S); await sleep(500) }
+  for (const end = Date.now() + 120000; Date.now() < end;) { check(S); await waitCombat(S); await sleep(500) }
 }
 
 // ---------- the hall ----------

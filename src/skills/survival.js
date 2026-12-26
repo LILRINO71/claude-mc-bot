@@ -662,7 +662,7 @@ export async function install(bot, log) {
     S.crossing = 0
   })
   // Something handed to us: wear it, say so, and plan again from what we hold.
-  watchGifts(S, async (gifts) => {
+  watchGifts(S, async (gifts, fresh) => {
     log('gift', Object.entries(gifts).map(([n, c]) => `${c} ${n}`).join(', '))
     bot.chat(`Thanks for the ${Object.keys(gifts).slice(0, 3).map((n) => n.replace(/_/g, ' ')).join(', ')}!`)
     const names = Object.keys(gifts)
@@ -670,7 +670,7 @@ export async function install(bot, log) {
       for (let i = 0; i < 50 && (bot.handBusy || bot.currentWindow || bot.hazard); i++) await sleep(100)
       await wearArmor()
     }
-    if (S.planning && names.some((n) => !/^(dirt|cobble\w*|stone|sand|gravel|torch|arrow|snowball|egg)$|_egg$|seeds$/.test(n))) S.restart ??= 'gift'
+    if (S.planning && fresh && names.some((n) => !/^(dirt|cobble\w*|stone|sand|gravel|torch|arrow|snowball|egg)$|_egg$|seeds$/.test(n))) S.restart ??= 'gift'
     else if (!bot.actions.task && names.includes('bucket') && !has(bot, 'water_bucket')) task('fill the bucket', async () => { await fillBucket(S, 64); return 'filled' })
   })
 

@@ -128,10 +128,12 @@ export async function fetchLoot(S) {
 }
 
 // Tells when something is suddenly in the bag that we neither dug, picked up,
-// crafted nor took out of a chest: somebody gave it to us (/give).
+// crafted nor took out of a chest: somebody gave it to us (/give). `fresh`: we
+// held none of it in the last minute.
 export function watchGifts(S, onGift) {
   const { bot } = S
   const own = new Map() // name -> when we last picked one up
+  const held = new Map() // name -> when we last had one
   let ours = 0 // crafting, chests and furnaces until then
   const craft = bot.craft
   bot.craft = async (...a) => { ours = Infinity; try { return await craft(...a) } finally { ours = Date.now() + 3000 } }
@@ -145,9 +147,13 @@ export function watchGifts(S, onGift) {
   let seen = null // name -> [count, when]: the most we held in the last seconds
   const sums = () => { const m = {}; for (const i of [...all(bot), bot.inventory.selectedItem].filter(Boolean)) m[i.name] = (m[i.name] ?? 0) + i.count; return m }
   bot.once('end', () => clearInterval(timer))
+  let at = Date.now()
   const timer = setInterval(() => {
-    if (!bot.entity || !(bot.health > 0)) return
     const now = Date.now()
+    // Nothing ran for a while: what came in meanwhile may well be our own.
+    if (now - at > 2000) ours = Math.max(ours, now + 3000)
+    at = now
+    if (!bot.entity || !(bot.health > 0)) return
     const have = sums()
     const quiet = now > ours && now - (own.get('*') ?? 0) > 3000
     const gifts = {}
@@ -156,9 +162,13 @@ export function watchGifts(S, onGift) {
       // Our own bucket, emptied or filled a moment ago.
       const poured = /bucket$/.test(n) && Object.keys(seen).some((o) => o !== n && /bucket$/.test(o) && (have[o] ?? 0) < Math.max(0, ...seen[o].map(([k]) => k)))
       if (quiet && c > most && !poured && now - (own.get(n) ?? 0) > 3000) gifts[n] = c - most
+      // Our own pickaxe, out of sight for a moment while the hands changed.
+      if (gifts[n] && now - (held.get(n) ?? 0) < 60000 && bot.registry.itemsByName[n]?.stackSize === 1) delete gifts[n]
     }
+    const fresh = Object.keys(gifts).some((n) => now - (held.get(n) ?? 0) > 60000)
+    for (const n of Object.keys(have)) held.set(n, now)
     seen ??= {}
     for (const n of new Set([...Object.keys(have), ...Object.keys(seen)])) seen[n] = [...(seen[n] ?? []).filter(([, t]) => now - t < 5000), [have[n] ?? 0, now]]
-    if (Object.keys(gifts).length) onGift(gifts)
+    if (Object.keys(gifts).length) onGift(gifts, fresh)
   }, 400).unref()
 }

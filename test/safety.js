@@ -16,6 +16,7 @@ import { createRequire } from 'node:module'
 import { freeze, thaw, remember } from '../src/lib/survival/remember.js'
 import { Recorder } from '../src/recorder.js'
 import { digDownPillar, dropJunk, vacate } from '../src/lib/survival/core.js'
+import { watchGifts } from '../src/lib/survival/loot.js'
 import { enchantsOf } from '../src/lib/enchants.js'
 import { watchDesync } from '../src/reflex/resync.js'
 
@@ -217,6 +218,37 @@ const tests = {
     assert.equal(found.length, 1)
     assert.match(found[0].text, /engaging zombie/)
     fs.rmSync(dir, { recursive: true })
+  },
+  async 'what comes in while nothing runs is no gift'() {
+    const Item = createRequire(import.meta.url)('prismarine-item')(reg)
+    const items = [null, null, null, null, null] // crafting comes first in a bag
+    const bot = Object.assign(new EventEmitter(), { registry: reg, entity: {}, health: 20, inventory: { slots: items, items: () => items.filter(Boolean) } })
+    let got = []
+    watchGifts({ bot }, (g) => got.push(...Object.keys(g)))
+    await later(900)
+    items.push(new Item(reg.itemsByName.diamond.id, 1))
+    await later(900)
+    assert.deepEqual(got, ['diamond'])
+    got = []
+    items.push(new Item(reg.itemsByName.gold_ingot.id, 1))
+    for (const end = Date.now() + 2500; Date.now() < end;);
+    await later(900)
+    bot.emit('end')
+    assert.deepEqual(got, [])
+  },
+  async 'our own pickaxe out of sight for a moment is no gift'() {
+    const Item = createRequire(import.meta.url)('prismarine-item')(reg)
+    const items = [null, null, null, null, null, new Item(reg.itemsByName.diamond_pickaxe.id, 1)]
+    const bot = Object.assign(new EventEmitter(), { registry: reg, entity: {}, health: 20, inventory: { slots: items, items: () => items.filter(Boolean) } })
+    const got = []
+    watchGifts({ bot }, (g) => got.push(...Object.keys(g)))
+    await later(900)
+    const it = items.pop()
+    await later(5600)
+    items.push(it)
+    await later(900)
+    bot.emit('end')
+    assert.deepEqual(got, [])
   },
   'the same failure six times is a problem, five times or old ones are not'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))
