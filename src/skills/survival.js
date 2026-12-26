@@ -774,7 +774,7 @@ export async function install(bot, log) {
             }
             await ensurePickaxe(S, 0)
           } else if (/need \d+ (cobblestone|cobbled_deepslate|blackstone)|need a pickaxe/.test(m)) await mine(S, 'stone', 8)
-          else if (/stuck|goto failed|path|cannot clear|liquid|no luck|failures/.test(m)) {
+          else if (/stuck|goto failed|path|cannot clear|liquid|no luck|failures|no way to dig|no solid rock/.test(m)) {
             S.stairDir = null
             S.stripDir = null
             if (exposed(bot)) await explore(S, 24)

@@ -5,6 +5,7 @@
 import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
+import { leaveNether, throughPortal } from './base.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { watchNether, nextSquare, bastionsSeen, watchWater } from './structures.js'
 import { getObsidian, poolSpots, fillBucket, findWater, dip, waterNear, buildPortal, lootBastion, bastionChests, upgrade, inNether } from './nether.js'
@@ -174,6 +175,7 @@ export const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_pla
 
 // The same road, but it ends with diamond armour, diamond tools and whatever else
 // `diamonds` says, still in the overworld.
+// It ends on the surface side: there are no diamonds in the Nether.
 export async function diamondSet(S, h, { diamonds = 0, keeps = KEEPS } = {}) {
   S.bot.bagKeeps = keeps
   try { return await chain(S, { ...h, only: { diamonds } }) } finally { S.bot.bagKeeps = null }
@@ -221,6 +223,13 @@ async function chain(S, h) {
     if (!waterNear(S, 100).length) await tunnel(S, (b) => near(b, p, 30)) // right under it
   }
   await h.wearArmor()
+  // There are no diamonds in the Nether, and without a diamond pickaxe no debris:
+  // home for them, and back by the same portal.
+  const away = inNether(bot) && (h.only ? diamonds() > count(bot, 'diamond') : !hasPick(3))
+  if (away) {
+    log('survival', 'no diamonds on this side: home for them')
+    await h.attempt('way home', () => leaveNether(S), 3)
+  } else if (h.only && inNether(bot)) return { marks }
   if (!inNether(bot)) {
     // ---------- on the surface ----------
     // Water is easiest to see from up here; the bucket comes later.
@@ -335,7 +344,8 @@ async function chain(S, h) {
     }, 5)
     mark('diamond_armour')
     if (h.only) return { marks }
-    if (count(bot, 'obsidian') < 10) {
+    if (away) await h.attempt('way back', () => throughPortal(S), 3)
+    if (!away && count(bot, 'obsidian') < 10) {
       await h.attempt('obsidian', async () => {
         S.tunnelStop = null
         if (!has(bot, 'water_bucket')) { await toLake(300); await findWater(S) }
@@ -344,7 +354,7 @@ async function chain(S, h) {
       }, 6)
       mark('obsidian')
     }
-    await h.attempt('portal', () => buildPortal(S), 4)
+    if (!away) await h.attempt('portal', () => buildPortal(S), 4)
     mark('nether')
   }
 

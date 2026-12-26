@@ -11,6 +11,7 @@ import { roam, travelToAny } from './surface.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { getObsidian, findWater, buildPortal } from './nether.js'
 import { diamondSet, gatherOres, findPool, KEEPS } from './netherite.js'
+import { throughPortal } from './base.js'
 import { enchantsOf } from '../enchants.js'
 
 const LEATHER = ['cow', 'mooshroom', 'horse', 'donkey', 'mule', 'llama']
@@ -175,7 +176,7 @@ export async function buildLibrary(S) {
   }
   await placeAt(S, 'enchanting_table', c)
   S.log('survival', `enchanting room: ${up.length} bookshelves around the table`)
-  return (S.library = { table: c, post, shelves: up })
+  return (S.library = { table: c, post, shelves: up, nether: /nether/.test(bot.game.dimension) })
 }
 
 // The room we built before a restart, when it is near: a table with at least
@@ -187,7 +188,7 @@ function oldLibrary(bot) {
   const up = cells.filter((p) => at(bot, p) === 'bookshelf')
   if (up.length < 8) return null
   const rest = cells.filter((p) => at(bot, p) !== 'bookshelf').slice(0, Math.max(0, SHELVES - up.length))
-  return { table: t, post: t.offset(-1, 0, 0), shelves: [...up, ...rest] }
+  return { table: t, post: t.offset(-1, 0, 0), shelves: [...up, ...rest], nether: /nether/.test(bot.game.dimension) }
 }
 
 // The enchanting table is with us or near: gear that is still plain comes first.
@@ -298,9 +299,15 @@ export async function diamondMax(S, h) {
   const nether = () => /nether/.test(bot.game.dimension)
   const mark = (k) => { marks[k] = Math.round((Date.now() - t0) / 1000); log('survival', `enchanted: ${k} at ${marks[k]} s`) }
   bot.wanted = (n) => WANTED.test(n)
+  const came = nether()
   await remake(S)
   S.library ??= oldLibrary(bot)
-  if (!ORDER.every((k) => pieceOf(bot, k)) || !S.library && plain(bot).length) await diamondSet(S, h, { diamonds: tableLeft(bot) * 2, keeps: BAG })
+  if (!ORDER.every((k) => pieceOf(bot, k)) || !S.library && plain(bot).length) {
+    // Three to spare on the way in: the pickaxe has to last through the quartz.
+    const table = S.library ? 0 : tableLeft(bot)
+    await diamondSet(S, h, { diamonds: table * 2 + (nether() ? 0 : 3), keeps: BAG })
+    if (came && !nether() && !S.library && !table) await h.attempt('way back', () => throughPortal(S), 3)
+  }
   bot.bagKeeps = BAG
   try {
     mark('diamond_set')
@@ -346,6 +353,7 @@ export async function diamondMax(S, h) {
       const trip = plain(bot).slice(0, 2)
       await h.attempt('levels', () => gatherLevels(S, 27 + 3 * trip.length), 5)
       if (!nether() && count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
+      if (S.library.nether !== nether()) await h.attempt('to the side of the table', () => throughPortal(S), 3)
       await h.attempt('back to the table', () => tunnel(S, (b) => near(b, S.library.post, 0)), 5)
       await h.attempt('tidy the room', () => tidyLibrary(S, h), 3)
       for (const k of trip) {
