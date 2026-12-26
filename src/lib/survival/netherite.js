@@ -230,7 +230,8 @@ async function chain(S, h) {
       // The trip under ground is long, and nobody heals on an empty stomach. The
       // search for a template can take half an hour: one bot starved in it.
       const end = Date.now() + 150000
-      while (foodCount(bot) < 10 && Date.now() < end) {
+      // Dusk can fall while we hunt: then down to the stone, where it is safe.
+      while (foodCount(bot) < 10 && Date.now() < end && (starving || !isNight(bot))) {
         try {
           if (!(await hunt(S, undefined, 48))) { if (foodCount(bot) >= 4) break; await seekGame(S) }
         } catch (err) { if (err instanceof Abort) throw err; await sleep(200) }
