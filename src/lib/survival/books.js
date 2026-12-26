@@ -1,0 +1,194 @@
+// From gear enchanted at the table to the best there is: books from librarians,
+// put on at an anvil. A librarian who sells Mending never runs out of it, so one
+// is enough for every piece. The anvil travels in the bag, and the smithing table
+// keeps all enchantments, so this works before and after the netherite.
+
+import { Abort, check, sleep, count, has, ensureItem, placeNear, pickUpPlaced, makeRoom, smelt, goto, GoalReach } from './core.js'
+import { gatherOres } from './netherite.js'
+import { gatherBooks, gatherLevels, ORDER, SLOT, pieceOf } from './enchant.js'
+import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, reroll, buy } from './villagers.js'
+import { enchantsOf } from '../enchants.js'
+
+const ALL = { unbreaking: 3, mending: 1 }
+export const WISH = {
+  helmet: { ...ALL, protection: 4, respiration: 3, aqua_affinity: 1 }, chestplate: { ...ALL, protection: 4 },
+  leggings: { ...ALL, protection: 4 }, boots: { ...ALL, protection: 4, feather_falling: 4, depth_strider: 3 },
+  sword: { ...ALL, sharpness: 5, looting: 3, fire_aspect: 2, sweeping_edge: 3 },
+  axe: { ...ALL, sharpness: 5, efficiency: 5 }, shovel: { ...ALL, efficiency: 5 }, pickaxe: { ...ALL, efficiency: 5, fortune: 3 },
+}
+
+// What `book` ([{ name, level }]) does for a piece that has `own`: how many of our
+// wishes come true or nearer. An enchantment that clashes with one on the piece
+// is lost, and two of the same level make the next one.
+export function gain(registry, kind, own, book) {
+  let n = 0
+  for (const { name, level } of book) {
+    const want = WISH[kind][name]
+    if (!want || own.some((o) => registry.enchantmentsByName[name]?.exclude.includes(o.name))) continue
+    const has = own.find((o) => o.name === name)?.level ?? 0
+    const then = has === level ? level + 1 : Math.max(has, level)
+    if (has < want && then > has) n += Math.min(then, want) === want ? 1 : 0.3
+  }
+  return n
+}
+
+// [{ kind, name, level }] that is still missing.
+export const missing = (bot) => ORDER.flatMap((kind) => {
+  const i = pieceOf(bot, kind)
+  const own = i ? enchantsOf(bot, i) : []
+  return i ? Object.entries(WISH[kind]).filter(([name, level]) => gain(bot.registry, kind, own, [{ name, level }])).map(([name, level]) => ({ kind, name, level })) : []
+})
+
+// The piece this book does most for: { kind, n } or null.
+const bestFor = (bot, book) => ORDER.map((kind) => { const i = pieceOf(bot, kind); return { kind, n: i ? gain(bot.registry, kind, enchantsOf(bot, i), book) : 0 } })
+  .reduce((a, b) => (b.n > (a?.n ?? 0) ? b : a), null)
+const isBook = (i) => i?.name === 'enchanted_book'
+
+async function getAnvil(S) {
+  const { bot } = S
+  const near = bot.findBlock({ matching: ['anvil', 'chipped_anvil', 'damaged_anvil'].map((n) => bot.registry.blocksByName[n].id), maxDistance: 8 })
+  if (near) {
+    if (near.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4) await goto(S, new GoalReach(near.position, 3.5), { timeout: 15000 })
+    return bot.blockAt(near.position)
+  }
+  const name = ['damaged_anvil', 'chipped_anvil', 'anvil'].find((n) => has(bot, n))
+  if (!name) {
+    const iron = 31 - count(bot, 'iron_ingot') - count(bot, 'iron_block') * 9
+    if (iron > 0) {
+      if (count(bot, 'raw_iron') < iron) await gatherOres(S, { raw_iron: iron, coal: Math.max(8, count(bot, 'coal')) })
+      await smelt(S, 'raw_iron', iron, { fuel: 'coal' })
+      await pickUpPlaced(S, 'furnace')
+    }
+    await ensureItem(S, 'anvil', 1)
+  }
+  const b = await placeNear(S, name ?? 'anvil')
+  S.placed.push(b.position)
+  return bot.blockAt(b.position)
+}
+
+// One book from the bag onto a piece. Returns the levels it took.
+async function applyBook(S, kind, book) {
+  const { bot } = S
+  const want = JSON.stringify(enchantsOf(bot, book))
+  const { name } = pieceOf(bot, kind)
+  const before = JSON.stringify(enchantsOf(bot, pieceOf(bot, kind)))
+  const [slot, dest] = SLOT[kind] ?? []
+  const anvil = await getAnvil(S)
+  if (slot && bot.inventory.slots[slot]?.name === name) { await makeRoom(bot, 1); await bot.unequip(dest) }
+  let cost = null
+  const bar = (p) => { if (p.property === 0) cost = p.value }
+  let w = null
+  bot.handBusy = true
+  bot._client.on('craft_progress_bar', bar)
+  try {
+    w = await bot.openBlock(anvil)
+    const put = async (to, fits) => {
+      const from = w.slots.findIndex((i, k) => k >= w.inventoryStart && k < w.inventoryEnd && i && fits(i))
+      if (from < 0) throw new Error('not in the bag any more')
+      await bot.clickWindow(from, 0, 0)
+      await bot.clickWindow(to, 0, 0)
+    }
+    await put(0, (i) => i.name === name && JSON.stringify(enchantsOf(bot, i)) === before)
+    await put(1, (i) => isBook(i) && JSON.stringify(enchantsOf(bot, i)) === want)
+    for (let i = 0; i < 40 && !(cost > 0 && (w.slots[2] || cost > bot.experience.level)); i++) await sleep(50)
+    if (!(cost > 0)) throw new Error('the anvil does not take them')
+    if (cost >= 40) throw new Error('too expensive')
+    if (cost > bot.experience.level) { S.log('survival', `${name}: the anvil wants ${cost} levels, we have ${bot.experience.level}`); return { short: cost } }
+    if (!w.slots[2]) throw new Error('nothing came out')
+    const to = w.slots.findIndex((i, k) => k >= w.inventoryStart && k < w.inventoryEnd && !i)
+    if (to < 0) throw new Error('no room in the bag')
+    await bot.clickWindow(2, 0, 0)
+    await bot.clickWindow(to, 0, 0)
+  } finally {
+    bot._client.off('craft_progress_bar', bar)
+    if (w) { try { bot.closeWindow(w) } catch {} } // gives back what still lies in it
+    await sleep(300)
+    await Promise.race([bot._syncWindow(bot.inventory), sleep(1500)])
+    bot.handBusy = false
+    const item = slot && bot.inventory.items().find((i) => i.name === name)
+    if (item && !bot.inventory.slots[slot]) { try { await bot.equip(item, dest) } catch (err) { S.log('survival', `equip ${name}: ${err.message}`) } }
+  }
+  const got = enchantsOf(bot, pieceOf(bot, kind))
+  if (JSON.stringify(got) === before) throw new Error('the anvil changed nothing')
+  S.log('survival', `${name}: ${got.map((e) => `${e.name} ${e.level}`).join(', ')} for ${cost} levels`)
+  return { cost }
+}
+
+// Every book in the bag that is of use goes on its piece.
+export async function useBooks(S) {
+  const { bot } = S
+  S.badBooks ??= new Set()
+  let used = 0
+  for (;;) {
+    check(S)
+    const book = bot.inventory.items().filter(isBook).map((i) => ({ i, e: enchantsOf(bot, i) })).map((b) => ({ ...b, to: bestFor(bot, b.e) }))
+      .filter((b) => b.to && !S.badBooks.has(`${b.to.kind} ${JSON.stringify(b.e)}`)).sort((a, b) => b.to.n - a.to.n)[0]
+    if (!book) break
+    try {
+      const { short } = await applyBook(S, book.to.kind, book.i)
+      if (!short) { used++; continue }
+      await pickUpPlaced(S, 'anvil')
+      await gatherLevels(S, short)
+    } catch (err) {
+      if (err instanceof Abort) throw err
+      S.log('survival', `book for the ${book.to.kind}: ${err.message}`)
+      S.badBooks.add(`${book.to.kind} ${JSON.stringify(book.e)}`)
+    }
+  }
+  for (const n of ['anvil', 'chipped_anvil', 'damaged_anvil']) await pickUpPlaced(S, n)
+  return used
+}
+
+// The cheapest useful book that the librarians here sell now.
+async function onOffer(S, most) {
+  const { bot } = S
+  let best = null
+  for (const v of villagers(bot).filter((e) => villagerOf(e).job === 'librarian')) {
+    let w
+    try { w = await openTrades(S, v) } catch (err) { if (err instanceof Abort) throw err; continue }
+    for (const t of w.trades) {
+      if (!isBook(t.outputItem) || t.tradeDisabled || t.realPrice > most) continue
+      const e = enchantsOf(bot, t.outputItem)
+      const n = bestFor(bot, e)?.n ?? 0
+      if (n && (!best || t.realPrice / n < best.price / best.n)) best = { price: t.realPrice, n, e, key: JSON.stringify(e) }
+    }
+    await closeTrades(S, w)
+  }
+  return best
+}
+
+export async function perfect(S, { minutes = 90, most = 45 } = {}) {
+  const { bot } = S
+  const end = Date.now() + minutes * 60000
+  const from = missing(bot).length
+  const kept = bot.wanted
+  bot.wanted = (n) => /^(book|paper|leather|sugar_cane|enchanted_book|.*anvil)$/.test(n) || !!kept?.(n)
+  try {
+    await useBooks(S)
+    while (missing(bot).length && Date.now() < end) {
+      check(S)
+      await gatherEmeralds(S, Math.max(1, Math.min(8, count(bot, 'emerald')))) // to the village, where they live
+      let offer = await onOffer(S, most)
+      if (!offer) {
+        // What most pieces lack comes first: whoever has sold once keeps his offers.
+        const lack = {}
+        for (const m of missing(bot)) lack[m.name] = (lack[m.name] ?? 0) + 1
+        const top = Math.max(...Object.values(lack))
+        const good = (t) => isBook(t.outputItem) && t.realPrice <= most && enchantsOf(bot, t.outputItem).some((e) => (lack[e.name] ?? 0) >= Math.min(top, 4) && (bestFor(bot, [e])?.n ?? 0) >= 1)
+        let found = null
+        for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100)
+        if (!found) throw new Error('no librarian here sells what we lack')
+        offer = await onOffer(S, most)
+        if (!offer) throw new Error('the librarian took his offer back')
+      }
+      if (!has(bot, 'book')) await gatherBooks(S, { leather: () => (has(bot, 'book') || has(bot, 'leather') ? 0 : 1), cane: () => (has(bot, 'book') ? 0 : Math.max(0, 3 - count(bot, 'paper') - count(bot, 'sugar_cane'))) })
+      await ensureItem(S, 'book', 1)
+      if (count(bot, 'emerald') < offer.price) await gatherEmeralds(S, offer.price)
+      await buy(S, (t) => isBook(t.outputItem) && JSON.stringify(enchantsOf(bot, t.outputItem)) === offer.key, 1, { max: offer.price + 8 })
+      await useBooks(S)
+    }
+  } finally { bot.wanted = kept }
+  const left = missing(bot)
+  S.log('survival', `gear: ${from - left.length} wishes came true, ${left.length} left`)
+  return { done: from - left.length, left: left.map((m) => `${m.kind} ${m.name} ${m.level}`) }
+}

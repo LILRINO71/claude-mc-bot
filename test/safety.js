@@ -251,7 +251,7 @@ const tests = {
     bot.emit('end')
     assert.deepEqual(got, [])
   },
-  'the quick block search finds the same as mineflayer, in the same order'() {
+  'the quick block search finds the nearest ones, also across chunk borders'() {
     const require = createRequire(import.meta.url)
     const bot = Object.assign(new EventEmitter(), { _client: new EventEmitter(), registry: reg, supportFeature: (f) => reg.supportFeature(f), game: { minY: -64, height: 384 }, entity: { position: new Vec3(9.5, 70, -5.2) } })
     require('mineflayer/lib/plugins/blocks')(bot, { version: '1.21.11', hideErrors: true })
@@ -272,17 +272,34 @@ const tests = {
       { matching: id('sugar_cane'), maxDistance: 64, count: 400 }, { matching: [id('oak_log'), id('water')], maxDistance: 20, count: 30 },
       { matching: (b) => /_log$/.test(b.name), maxDistance: 48, count: 200 }, { matching: (b) => b.name === 'water' && b.metadata === 0, maxDistance: 5, count: 40 },
       { matching: id('stone'), maxDistance: 30, count: 50, useExtraInfo: (b) => b.position.y > 66 }, { matching: id('sculk'), maxDistance: 60, count: 5 }, { matching: id('dirt') },
-      { matching: (b) => b.boundingBox === 'empty' && b.name !== 'water', maxDistance: 9, count: 5000, point: new Vec3(-20.4, 55, 30) },
+      { matching: (b) => b.boundingBox === 'empty' && b.name !== 'water' && b.name !== 'air', maxDistance: 9, count: 5000, point: new Vec3(-20.4, 55, 30) },
     ]
-    const list = () => asks.map((q) => bot.findBlocks(q).map(String))
     let t = performance.now()
-    const old = list()
+    for (const q of asks) bot.findBlocks(q)
     const slow = performance.now() - t
     fastSearch(bot)
     t = performance.now()
-    assert.deepEqual(list(), old)
+    const found = asks.map((q) => bot.findBlocks(q))
     const quick = performance.now() - t
-    assert.ok(old[0].length > 100 && old[2].length === 200 && old[4].length === 50 && !old[5].length && old[6].length === 1 && old[7].length > 1000, String(old.map((l) => l.length)))
+    for (const [i, q] of asks.entries()) { // against a look at every single block
+      const from = (q.point ?? bot.entity.position).floored()
+      const fits = typeof q.matching === 'function' ? q.matching : (b) => [q.matching].flat().includes(b.type)
+      const r = q.maxDistance ?? 16
+      const all = []
+      for (let x = -r; x <= r; x++) for (let y = Math.max(-r, 30 - from.y); y <= Math.min(r, 110 - from.y); y++) for (let z = -r; z <= r; z++) {
+        const d = Math.sqrt(x * x + y * y + z * z)
+        const b = d <= r && bot.blockAt(from.offset(x, y, z), false)
+        if (b && b.name !== 'air' && fits(b) && (!q.useExtraInfo || q.useExtraInfo(b))) all.push(d)
+      }
+      assert.deepEqual(found[i].map((p) => p.distanceTo(from)), all.sort((a, b) => a - b).slice(0, q.count ?? 1), `question ${i}`)
+      assert.equal(new Set(found[i].map(String)).size, found[i].length)
+      for (const p of found[i]) assert.ok(fits(bot.blockAt(p)))
+    }
+    assert.ok(found[0].length > 100 && found[4].length === 50 && !found[5].length && found[7].length > 20, String(found.map((l) => l.length)))
+    // One step away, but in the section across the corner.
+    bot.entity.position = new Vec3(32.5, 100, 32.5)
+    bot.world.getColumn(1, 1).setBlockStateId(new Vec3(15, 100, 15), reg.blocksByName.anvil.defaultState)
+    assert.equal(String(bot.findBlock({ matching: id('anvil'), maxDistance: 4 })?.position), '(31, 100, 31)')
     if (process.env.VERBOSE) console.log(`     ${slow.toFixed(0)} ms before, ${quick.toFixed(0)} ms now`)
     assert.ok(quick < slow / 2, `${slow.toFixed(0)} ms before, ${quick.toFixed(0)} ms now`)
   },

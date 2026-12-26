@@ -82,7 +82,7 @@ export async function openTrades(S, v) {
     throw err
   }
 }
-async function closeTrades(S, w) {
+export async function closeTrades(S, w) {
   try { S.bot.closeWindow(w) } catch {}
   S.bot._client.removeAllListeners('trade_list') // mineflayer only takes it off when the server closes the window
   await sleep(250)

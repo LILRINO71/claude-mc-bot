@@ -17,7 +17,7 @@ import { enchantsOf } from '../enchants.js'
 const LEATHER = ['cow', 'mooshroom', 'horse', 'donkey', 'mule', 'llama']
 // The pickaxe comes last: with Silk Touch it would mine no experience any more.
 export const ORDER = ['chestplate', 'leggings', 'helmet', 'boots', 'sword', 'axe', 'shovel', 'pickaxe']
-const SLOT = { helmet: [5, 'head'], chestplate: [6, 'torso'], leggings: [7, 'legs'], boots: [8, 'feet'] }
+export const SLOT = { helmet: [5, 'head'], chestplate: [6, 'torso'], leggings: [7, 'legs'], boots: [8, 'feet'] }
 const SHELVES = 15
 const BAG = new RegExp(KEEPS.source + '|leather|sugar_cane|^paper$|book|lapis|enchanting')
 const WANTED = /^(leather|sugar_cane|paper|book|bookshelf|lapis_lazuli|obsidian|enchanting_table)$/
@@ -26,7 +26,7 @@ const at = (bot, p) => bot.blockAt(p)?.name
 const key = (p) => `${p.x},${p.y},${p.z}`
 
 // [{ name, level }] of an item, read from its components.
-const pieceOf = (bot, kind) => [...bot.inventory.slots.slice(5, 9), ...bot.inventory.items()].find((i) => i?.name === `diamond_${kind}` || i?.name === `netherite_${kind}`)
+export const pieceOf = (bot, kind) => [...bot.inventory.slots.slice(5, 9), ...bot.inventory.items()].find((i) => i?.name === `diamond_${kind}` || i?.name === `netherite_${kind}`)
 export const plain = (bot) => ORDER.filter((k) => { const i = pieceOf(bot, k); return i && !enchantsOf(bot, i).length })
 
 // ---------- books ----------
@@ -101,12 +101,12 @@ async function takeShelves(S) {
 }
 
 // Cows and cane over the surface, whatever is there, until there are books enough.
-export async function gatherBooks(S, { maxMs = 45 * 60000 } = {}) {
+export async function gatherBooks(S, { maxMs = 45 * 60000, leather = () => leatherLeft(S.bot), cane = () => caneLeft(S.bot) } = {}) {
   const { bot } = S
   const end = Date.now() + maxMs
-  while (leatherLeft(bot) || caneLeft(bot)) {
+  while (leather() || cane()) {
     check(S)
-    if (Date.now() > end) throw new Error(`books: ${leatherLeft(bot)} leather and ${caneLeft(bot)} sugar cane short`)
+    if (Date.now() > end) throw new Error(`books: ${leather()} leather and ${cane()} sugar cane short`)
     await sleep(50)
     await waitCombat(S)
     await S.nightGuard?.()
@@ -115,11 +115,11 @@ export async function gatherBooks(S, { maxMs = 45 * 60000 } = {}) {
       if (await takeShelves(S)) continue // a library under ground has them all
       if (!exposed(bot)) { await explore(S, 24); continue }
       if (bot.food <= 12) await S.stockUp?.() // we walk for an hour: one bot starved on the way
-      if (leatherLeft(bot) && game(S, LEATHER, 48).length) { await hunt(S, LEATHER, 48); continue }
-      if (caneLeft(bot) && await cutCane(S)) continue
-      if (leatherLeft(bot) && game(S, LEATHER, 100).length) { await hunt(S, LEATHER, 100); continue }
+      if (leather() && game(S, LEATHER, 48).length) { await hunt(S, LEATHER, 48); continue }
+      if (cane() && await cutCane(S)) continue
+      if (leather() && game(S, LEATHER, 100).length) { await hunt(S, LEATHER, 100); continue }
       // On to new ground, and stop as soon as there is something to take.
-      S.roamStop = () => leatherLeft(bot) > 0 && game(S, LEATHER, 40).length > 0 || caneLeft(bot) > 0 && canes(S, 48).length > 0
+      S.roamStop = () => leather() > 0 && game(S, LEATHER, 40).length > 0 || cane() > 0 && canes(S, 48).length > 0
       try { if (!(await roam(S, 90))) await explore(S, 60) } finally { S.roamStop = null }
     } catch (err) {
       if (err instanceof Abort) throw err

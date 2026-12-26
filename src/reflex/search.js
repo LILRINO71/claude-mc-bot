@@ -2,13 +2,14 @@
 // mineflayer builds a whole block, with light, biome and block entity, for every
 // cell of a section: a search for logs in a forest took two seconds in which
 // nothing else ran, and a bot in full diamond died in one of those among zombies.
-// Same results in the same order.
+// It also leaves out sections that touch ours only at an edge or a corner when the
+// distance is small: an anvil a step away across two chunk borders was not there.
+// This one returns the nearest ones there are, nearest first.
 
 import { createRequire } from 'node:module'
 import { Vec3 } from 'vec3'
 
 const require = createRequire(import.meta.url)
-const { OctahedronIterator } = require('prismarine-world').iterators
 
 export function fastSearch(bot) {
   const slow = bot.findBlocks
@@ -30,33 +31,36 @@ export function fastSearch(bot) {
     const most = options.maxDistance || 16
     const count = options.count || 1
     const minY = bot.game.minY
-    const start = new Vec3(point.x >> 4, point.y >> 4, point.z >> 4)
-    const it = new OctahedronIterator(start, Math.ceil((most + 8) / 16))
-    const seen = new Set() // the iterator can come by the same section again
-    const out = []
+
+    // The sections in reach that hold one, nearest first.
     const off = (v, from) => Math.max(from - v, v - from - 15, 0) // from v to the nearest cell of a section
-    let layer = 0
-    for (let at = start; at; at = it.next()) {
-      const x0 = at.x * 16
-      const y0 = at.y * 16
-      const z0 = at.z * 16
-      const k = `${at.x},${at.y},${at.z}`
-      if (!seen.has(k)) {
-        seen.add(k)
-        const data = off(point.x, x0) ** 2 + off(point.y, y0) ** 2 + off(point.z, z0) ** 2 <= most * most &&
-          bot.world.getColumn(at.x, at.z)?.sections[(y0 - minY) >> 4]?.data
-        if (data && (data.palette ? data.palette.some(fits) : data.value === undefined || fits(data.value))) {
-          for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) {
-            if (!fits(data.get(y << 8 | z << 4 | x))) continue
-            const p = new Vec3(x0 + x, y0 + y, z0 + z)
-            if (p.distanceTo(point) <= most && (!extra || extra(bot.blockAt(p)))) out.push(p)
-          }
-        }
+    const sections = []
+    for (let cx = (point.x - most) >> 4; cx <= (point.x + most) >> 4; cx++) for (let cz = (point.z - most) >> 4; cz <= (point.z + most) >> 4; cz++) {
+      const flat = off(point.x, cx * 16) ** 2 + off(point.z, cz * 16) ** 2
+      const col = flat <= most * most && bot.world.getColumn(cx, cz)
+      if (!col) continue
+      for (const [i, s] of col.sections.entries()) {
+        const y0 = minY + i * 16
+        const d = flat + off(point.y, y0) ** 2
+        const data = s?.data
+        if (!data || d > most * most) continue
+        if (data.palette ? data.palette.some(fits) : data.value === undefined || fits(data.value)) sections.push({ d: Math.sqrt(d), x0: cx * 16, y0, z0: cz * 16, data })
       }
-      // A layer that was begun is finished, or we would miss closer ones.
-      if (layer !== it.apothem && out.length >= count) break
-      layer = it.apothem
     }
-    return out.sort((a, b) => a.distanceTo(point) - b.distanceTo(point)).slice(0, count)
+    sections.sort((a, b) => a.d - b.d)
+
+    const out = []
+    let limit = Infinity // with enough of them, no section further than the furthest can add a nearer one
+    for (const { d, x0, y0, z0, data } of sections) {
+      if (d > limit) break
+      for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) {
+        if (!fits(data.get(y << 8 | z << 4 | x))) continue
+        const p = new Vec3(x0 + x, y0 + y, z0 + z)
+        const far = p.distanceTo(point)
+        if (far <= most && (!extra || extra(bot.blockAt(p)))) out.push({ p, far })
+      }
+      if (limit === Infinity && out.length >= count) limit = out.reduce((n, o) => Math.max(n, o.far), 0)
+    }
+    return out.sort((a, b) => a.far - b.far).slice(0, count).map((o) => o.p)
   }
 }
