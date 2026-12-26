@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, planksByKind, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
+import { Abort, check, sleep, count, has, findItem, plankEquiv, planksByKind, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -735,6 +735,10 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
     let list = await takeStations(S, 99)
     // Two of a trade only when there is nothing else.
     list = [...new Set(list)].concat(list.filter((k, i) => list.indexOf(k) !== i))
+    // The ones we lack are made of wood, and in the Nether nobody picked any up.
+    if (new Set(list).size < cells && plankEquiv(bot) < 16) {
+      try { await gatherWood(S, 5) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `wood: ${err.message}`) }
+    }
     for (const k of ['fletching_table', 'composter', 'smithing_table', 'barrel']) {
       if (new Set(list).size >= cells) break
       if (list.includes(k)) continue

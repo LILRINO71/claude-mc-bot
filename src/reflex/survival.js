@@ -55,6 +55,8 @@ const swallows = (b) => {
 
 // A right click uses these instead of placing against them.
 const OPENS = /chest|barrel|shulker|crafting_table|furnace|smoker|smithing|anvil|loom|stonecutter|grindstone|cartography|enchanting|brewing|beacon|hopper|dispenser|dropper|crafter|lever|button|door|gate|_bed$|bell|note_block|jukebox|respawn_anchor/
+// How high lava stands in its block.
+const lavaTop = (b) => { const l = Number(b.getProperties().level ?? b.metadata); return (l >= 8 ? 8 : 8 - l) / 9 }
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new Vec3(x, 0, z))
 
 export class SurvivalReflex {
@@ -583,7 +585,12 @@ export class SurvivalReflex {
     const inLava = me.isInLava || (feet && feet.name === 'lava') || (head && head.name === 'lava')
     // Once out, keep going until no lava is under or beside us: standing on
     // the rim with fire on us is how bots die after "escaping".
-    if (!inLava && !(this.lavaSince != null && this.lavaNear(me.position))) { this.lavaSince = this.lavaYaw = null; return null }
+    // Our physics leaves out the outer tenth of the body, the server does not: one
+    // stood on firm ground beside a pool, burned for half a minute and died of it.
+    const grazed = !inLava && !this.hasFireResistance() && this.touched().some((b) => b.name === 'lava' && me.position.y < b.position.y + lavaTop(b))
+    // Lava on all sides, and no better place in reach: untouched for five seconds will do.
+    const stay = me.onGround && this.tickN - this.lavaSince > 100
+    if (!inLava && !grazed && !(this.lavaSince != null && this.lavaNear(me.position) && !stay)) { this.lavaSince = this.lavaYaw = null; return null }
     if (this.lavaSince == null) { this.lavaSince = this.tickN; this.stats.lavaEscapes++
       this.pausePath()
       if (bot.targetDigBlock) bot.stopDigging()
@@ -625,6 +632,7 @@ export class SurvivalReflex {
     }
     if (inLava && nearer) { this.steerTo(this.cliff.c, { jump: true }); return 'lava' }
     if (process.env.DEBUG_LAVA && this.tickN % 5 === 0) this.log('debug', `lava: pos ${me.position.x.toFixed(2)} ${me.position.y.toFixed(2)} ${me.position.z.toFixed(2)} in ${inLava} safe ${safe}`)
+    if (!safe && grazed) safe = me.position.floored()
     if (safe) this.steerTo(safe, { jump: inLava })
     else {
       // No shore in sight: one way all the time gets us to one, floating does not.

@@ -194,6 +194,30 @@ try {
     return { pass: rows.every((r) => r.out !== null && r.low > 4), rows }
   })
 
+  // On firm ground, a finger's breadth over the edge of the lava beside us: the
+  // server burns us, and our own physics sees nothing.
+  await scenario('lava_edge', async () => {
+    const rows = []
+    for (const [dx, src] of [[0.75, 1], [0.75, 4], [0.78, 4], [0.72, 4]]) {
+      await fresh()
+      await give(['diamond_pickaxe', 'cobblestone 32', 'cooked_beef 8'])
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      const y = -40
+      // A trench with lava in it; the bot stands before its open end.
+      for (const c of [`fill ${X - 6} ${y - 5} ${Z - 6} ${X + 8} ${y + 7} ${Z + 6} deepslate`, `fill ${X - 4} ${y} ${Z - 2} ${X} ${y + 3} ${Z + 2} air`, `fill ${X + 1} ${y} ${Z} ${X + src} ${y + 1} ${Z} air`, `tp ${NAME} ${X + dx} ${y} ${Z + 0.5}`, `setblock ${X + src} ${y} ${Z} lava`]) await cmd(`execute in overworld run ${c}`)
+      let low = 20
+      let touched = 0 // counts from the start: the lava takes four seconds to come
+      for (let k = 0; k < 60; k++) {
+        await sleep(200)
+        low = Math.min(low, (await bot.state()).health)
+        const x = Number((await cmd(`data get entity ${NAME} Pos[0]`)).match(/(-?[\d.]+)d/)?.[1])
+        if (x + 0.299 > X + 1) touched++
+      }
+      rows.push({ dx, src, low, touching: touched / 5 })
+    }
+    return { pass: rows.every((r) => r.low > 10 && r.touching < 6), rows }
+  })
+
   // Out on a lava lake: a cliff six blocks away, a flat shore fourteen.
   await scenario('lava_cliff', async () => {
     const rows = []
