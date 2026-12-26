@@ -343,6 +343,7 @@ export async function ensurePickaxe(S, minTier = 0) {
   if (p && tierOf(p.name) >= minTier) return p
   // the cheapest that does the job: diamonds are for armor
   const opts = []
+  let why = null
   if (cobbleCount(bot) >= 3) opts.push('stone_pickaxe')
   // In the Nether wood is what runs out: iron lasts twice as long on the same sticks.
   if (count(bot, 'iron_ingot') >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
@@ -355,9 +356,9 @@ export async function ensurePickaxe(S, minTier = 0) {
       await pickUpPlaced(S, 'crafting_table')
       S.log('survival', `new ${name}`)
       return findItem(bot, name)
-    } catch (err) { if (err instanceof Abort) throw err }
+    } catch (err) { if (err instanceof Abort) throw err; why ??= err.message }
   }
-  throw new Error(`need a pickaxe of tier ${minTier}`)
+  throw Object.assign(new Error(`need a pickaxe of tier ${minTier}`), { why })
 }
 
 // Before digging for what falls out: a pickaxe without Silk Touch. For iron we

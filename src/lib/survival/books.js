@@ -200,7 +200,10 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
         const good = (t) => isBook(t.outputItem) && t.realPrice <= most && enchantsOf(bot, t.outputItem).some((e) => (lack[e.name] ?? 0) >= Math.min(top, 4) && (bestFor(bot, [e])?.n ?? 0) >= 1)
         let found = null
         for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
-        if (!found && S.hall && !S.hall.stations.includes('lectern')) found = await reroll(S, await ownLibrarian(S), good, 100)
+        if (!found && S.hall && !S.hall.stations.includes('lectern')) {
+          const p = await ownLibrarian(S)
+          for (let k = 0; k < 3 && !found; k++) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort || k > 1) throw err; S.log('trade', `our librarian: ${err.message}`); return null })
+        }
         if (!found) throw new Error('no librarian here sells what we lack')
         offer = await onOffer(S, most)
         if (!offer) throw new Error('the librarian took his offer back')

@@ -346,6 +346,39 @@ try {
     return { pass: rows.every((r) => r.low > 6 && r.s < 40), rows }
   })
 
+  // Two archers shoot while creepers come: the wall must not hold us still for them.
+  await scenario('creeper_archer', async () => {
+    await fresh()
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 4); i++) {
+      for (const c of [`fill ${X - 16} 199 ${Z - 16} ${X + 16} 199 ${Z + 16} stone`, `fill ${X - 16} 200 ${Z - 16} ${X + 16} 206 ${Z + 16} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16'])
+      for (const [slot, k] of [['chest', 'iron_chestplate'], ['legs', 'diamond_leggings'], ['feet', 'diamond_boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:${k}`)
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      for (const [x, z] of [[12, 0], [11, 5], [11, -5]]) await cmd(`fill ${X + x} 200 ${Z + z} ${X + x} 202 ${Z + z} stone`)
+      for (const [x, z] of [[12, 0], [11, 5], [11, -5]]) await cmd(`summon skeleton ${X + x} 203 ${Z + z} {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:bow",count:1},head:{id:"minecraft:iron_helmet",count:1}}}`)
+      // As soon as an arrow has hit, and close: that is when the wall begins.
+      let low = 20
+      for (const end = Date.now() + 12000; Date.now() < end && (await bot.state()).health > 18.5;) await sleep(50)
+      await cmd(`execute at ${NAME} run summon creeper ~-3.5 200 ~1 {PersistenceRequired:1b}`)
+      await cmd(`execute at ${NAME} run summon creeper ~-2 200 ~-3.5 {PersistenceRequired:1b}`)
+      const t0 = Date.now()
+      for (let left = 5; left > 3 && Date.now() - t0 < 20000;) {
+        await sleep(200)
+        low = Math.min(low, (await bot.state()).health)
+        left = num(await cmd(`execute positioned ${X} 200 ${Z} if entity @e[type=!player,type=!item,type=!experience_orb,type=!arrow,distance=..40]`), /ount: (\d+)/) || 0
+      }
+      rows.push({ low: Math.round(low * 10) / 10, s: Math.round((Date.now() - t0) / 1000) })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=!player]')
+    }
+    await cmd(`fill ${X - 16} 199 ${Z - 16} ${X + 16} 206 ${Z + 16} air`)
+    return { pass: rows.every((r) => r.low > 0), rows }
+  })
+
   // An iron golem beside the zombie we fight: a sweep must not hit it. Then one
   // that is after us.
   await scenario('golem', async () => {

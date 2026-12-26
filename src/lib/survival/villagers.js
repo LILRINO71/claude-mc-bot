@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
+import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -527,7 +527,29 @@ async function earn(S, jobs, short, idle = 0) {
 }
 
 // They fill up again twice a day, two minutes apart at the least.
+// Without his station nobody restocks. The hall took a fletcher's table once, and we
+// waited forty minutes for him with one emerald to go.
+const keepers = (S, r = 48) => villagers(S.bot, r).filter((v) => !['none', 'nitwit'].includes(villagerOf(v).job) && !movable(S, r).includes(v))
+async function giveBack(S) {
+  const { bot } = S
+  for (const [table, job] of Object.entries(STATIONS)) {
+    const theirs = keepers(S).filter((v) => villagerOf(v).job === job)
+    if (!theirs.length) continue
+    const there = bot.findBlocks({ matching: bot.registry.blocksByName[table].id, maxDistance: 64, count: 20 }).length
+    for (const v of theirs.slice(0, Math.max(0, theirs.length - there))) {
+      try {
+        if (!has(bot, table)) await ensureItem(S, table, 1)
+        await goto(S, new goals.GoalNear(v.position.x, v.position.y, v.position.z, 2), { timeout: 15000, tries: 1, dig: false })
+        const q = (await placeNear(S, table)).position
+        S.placed.push(q)
+        S.log('trade', `a ${table} at ${q} for the ${job}, who has none to restock at`)
+      } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a ${table} for the ${job}: ${err.message}`) }
+    }
+  }
+}
+
 async function restock(S) {
+  await giveBack(S)
   S.log('trade', 'waiting for them to restock')
   for (const end = Date.now() + 120000; Date.now() < end;) { check(S); await waitCombat(S); await sleep(500) }
 }
@@ -541,6 +563,11 @@ async function takeStations(S, n) {
   const ids = Object.keys(STATIONS).map((k) => bot.registry.blocksByName[k].id)
   const mineToo = (p) => S.placed.some((q) => q.equals(p)) || S.bad.has(`station ${p}`)
   const found = bot.findBlocks({ matching: ids, maxDistance: 64, count: 40 }).filter((p) => !mineToo(p))
+  // Theirs stay who have traded: they keep the trade, and restock there.
+  for (const v of keepers(S, 64)) {
+    const i = found.map((p, k) => [k, p.distanceTo(v.position)]).filter(([k]) => STATIONS[bot.blockAt(found[k])?.name] === villagerOf(v).job).sort((a, b) => a[1] - b[1])[0]?.[0]
+    if (i !== undefined) found.splice(i, 1)
+  }
   for (const p of found) {
     check(S)
     const name = bot.blockAt(p)?.name

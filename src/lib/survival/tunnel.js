@@ -6,7 +6,7 @@
 //  - never open a block that touches lava or water;
 //  - never dig straight down unless the landing is known to be solid ground.
 
-import { Abort, check, sleep, waitCombat, equipFor, mealOver, attacker, count, findItem, tierOf, placeAt, dropJunk, bestTool, digAt, collectDrops, liquidNear, Vec3 } from './core.js'
+import { Abort, check, sleep, waitCombat, equipFor, mealOver, attacker, count, cobbleCount, findItem, tierOf, placeAt, dropJunk, bestTool, digAt, collectDrops, liquidNear, Vec3 } from './core.js'
 import { toolUpkeep, trail } from './extra.js'
 import { ensurePickaxe } from './gather.js'
 
@@ -659,7 +659,7 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
         // Netherrack gives way to bare hands in two seconds: slow, but not stuck.
         // Stone takes four times as long, so that only on the way out of a mine.
         if (err instanceof Abort || !/nether/.test(bot.game.dimension) && !S.climbing) throw err
-        if (!S.byHand) S.log('survival', 'no pickaxe and nothing to make one of: digging by hand')
+        if (!S.byHand) S.log('survival', `no pickaxe and none to be made now (${err.why ?? err.message}): digging by hand`)
         S.byHand = true
       }
     }
@@ -680,7 +680,11 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `plan ${p.steps.length} steps, ${p.cost.toFixed(0)} ticks, ${p.nodes} nodes, ${Date.now() - t0} ms`)
     if (!p.steps.length) return { steps: 0 }
     const t1 = Date.now()
-    const ok = await follow(S, p.steps)
+    // One dug by hand for ten minutes with 170 iron in the bag, because there had been
+    // no room for the crafting table at the start of the way: try again on the way.
+    const some = S.byHand && Math.max(count(bot, 'iron_ingot'), count(bot, 'diamond'), cobbleCount(bot)) >= 3 ? p.steps.slice(0, 12) : p.steps
+    const ok = await follow(S, some)
+    if (ok && some.length < p.steps.length) { i--; continue }
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${ok ? 'done' : 'cut'} after ${((Date.now() - t1) / 1000).toFixed(1)} s${ok ? '' : `: ${S.cut}`}`)
     if (ok) return { steps: p.steps.length }
     if (bot.entity.position.distanceTo(from) < 1 && ++still >= 4) throw new Error(`the tunnel got stuck: ${S.cut}`)

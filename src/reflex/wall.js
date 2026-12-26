@@ -44,7 +44,7 @@ export class WallReflex {
     const archer = (this.on || this.auto?.() || bot.actions?.task) && !this.combat.explicit && this.shot()
     const golem = this.combat.explicit ? null : this.golem()
     const from = golem || archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
-    if (!from || this.afloat()) return
+    if (!from || this.afloat() || this.creeper(5)) return
     const open = this.open().length
     const stones = this.survival.stones().reduce((n, i) => n + i.count, 0)
     if (open && stones <= open && Date.now() - (this.told ?? 0) > 10000) { this.told = Date.now(); this.log('survival', `${from.name} at ${from.position.distanceTo(this.bot.entity.position).toFixed(1)}: ${stones} blocks do not close ${open} gaps`) }
@@ -74,6 +74,14 @@ export class WallReflex {
       }
     } finally { this.busy = false }
     this.log('survival', `behind the wall for ${((Date.now() - t0) / 1000).toFixed(0)} s: health ${from.toFixed(1)} -> ${bot.health.toFixed(1)}`)
+  }
+
+  // A creeper this near that sees us: then it is the sword and the legs, not the
+  // blocks. One in half its diamond stood still behind three open sides for an archer
+  // when the fuse ran out.
+  creeper(r, lit = false) {
+    const me = this.bot.entity.position
+    return Object.values(this.bot.entities).some((e) => e.name === 'creeper' && e.isValid && e.position.distanceTo(me) < r && this.combat.canSee(e) && (!lit || this.combat.fusing(e)))
   }
 
   // An iron golem that is after us, near enough to get at us in a moment. It
@@ -405,6 +413,7 @@ export class WallReflex {
         if (bot.hazard === 'lava' || bot.hazard === 'fall') break
         let p = next()
         if (!left.length || !survival.stones().length) break
+        if (left.length > 1 && this.creeper(5, true)) { pause = 1500; break } // its fuse is shorter than our work
         if (left.length < fewest) { fewest = left.length; gain = Date.now() }
         // It does not work out here, and every second of it costs health: fight.
         if (Date.now() - gain > 2500) { pause = 8000; break }
