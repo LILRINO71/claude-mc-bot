@@ -253,7 +253,7 @@ async function swim(S, cells, careful = false) {
       const air = bot.oxygenLevel ?? 20
       const deep = [1, 2, 3].every((k) => isWater(bot.blockAt(new Vec3(p.x, t.y - k, p.z).floored())?.name ?? '') && isWater(bot.blockAt(new Vec3(t.x, t.y - k, t.z))?.name ?? ''))
       under = deep && t.water && air > (under ? 12 : 18)
-      const fast = under && p.y + 1.62 < t.y - 0.2
+      const fast = under && bot.food > 6 && p.y + 1.62 < t.y - 0.2
       bot.physics.waterInertia = fast ? 0.9 : waterInertia
       bot.setControlState('sprint', fast)
       bot.setControlState('jump', !under || p.y + 1.62 < t.y - 0.6)

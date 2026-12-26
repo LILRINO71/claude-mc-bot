@@ -195,7 +195,10 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
   const m = new Movements(bot)
   m.canDig = canDig
   m.allowParkour = false
-  m.allowSprinting = true
+  // Sprinting eats a food point every forty blocks, walking none. With nothing left
+  // to eat and nobody after us we walk: one ran a full stomach empty after rabbits.
+  const spare = () => bot.food > 14 || bot.inventory.items().some((i) => reg.foodsByName[i.name]) || hostiles(bot, 16).length > 0
+  Object.defineProperty(m, 'allowSprinting', { get: () => !(bot.food <= 6) && spare() })
   m.allow1by1towers = true
   m.maxDropDown = 3
   m.liquidCost = 4

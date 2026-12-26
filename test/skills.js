@@ -232,6 +232,33 @@ try {
     return { pass: rows.every((r) => r.ate !== null && !r.died), rows }
   })
 
+  // Nothing to eat, half a stomach: how far does a walk over open country get on it?
+  await scenario('hungry', async () => {
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 2); i++) {
+      await freshSpot(...SPOT.craft)
+      await cmd('forceload add 4 18')
+      await sleep(3000)
+      await cmd(`execute positioned 4 0 18 positioned over motion_blocking_no_leaves run tp ${NAME} ~ ~ ~`)
+      await cmd(`clear ${NAME}`)
+      await cmd(`give ${NAME} minecraft:stone_sword`)
+      await cmd(`effect give ${NAME} minecraft:hunger 30 60 true`)
+      for (let k = 0; k < 200 && (await bot.state()).food > 13; k++) await sleep(100)
+      await cmd(`effect clear ${NAME}`)
+      await sleep(500)
+      const from = (await bot.state()).food
+      let at = (await bot.state()).position
+      let far = 0
+      const job = run('find_place', { kind: 'stronghold', minutes: 3 }, 120000)
+      for (let k = 0; k < 90; k++) { await sleep(1000); const p = (await bot.state()).position; far += Math.hypot(p.x - at.x, p.z - at.z); at = p }
+      await bot.act('stop').catch(() => {})
+      await job.catch(() => {})
+      rows.push({ from, to: (await bot.state()).food, blocks: Math.round(far) })
+      await cmd('forceload remove 4 18')
+    }
+    return { pass: rows.every((r) => r.from - r.to <= 3 && r.blocks > 150), rows }
+  })
+
   // String and planks become a bed by day, and the bed ends the night at work.
   await scenario('nights', async () => {
     await freshSpot(...SPOT.craft)

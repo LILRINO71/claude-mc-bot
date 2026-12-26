@@ -88,7 +88,9 @@ export class SurvivalReflex {
     this.setKey = bot.setControlState.bind(bot)
     const clear = bot.clearControlStates.bind(bot)
     const ours = () => bot.hazard === 'lava' || bot.hazard === 'magma'
-    bot.setControlState = (key, on) => { if (!ours()) this.setKey(key, on) }
+    // The game lets nobody with six food or less sprint: mineflayer does not ask.
+    const weak = () => bot.food <= 6 && bot.game?.gameMode === 'survival'
+    bot.setControlState = (key, on) => { if (!ours()) this.setKey(key, key === 'sprint' ? on && !weak() : on) }
     bot.clearControlStates = () => { if (!ours()) clear() }
     bot.on('physicsTick', () => {
       this.tickN++
