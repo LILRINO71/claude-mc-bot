@@ -375,7 +375,7 @@ export async function plainPickaxe(S, tier) {
   try { await ensureItem(S, k, count(bot, k) + 1) } catch (err) {
     // Odd planks of several woods make no crafting table.
     if (err instanceof Abort || !/_(planks|log)|stick|crafting_table/.test(err.message)) throw err
-    await gatherWood(S, 2)
+    await gatherWood(S, 3) // table 4 planks, pickaxe 3, sticks 2
     await ensureItem(S, k, count(bot, k) + 1)
   }
   await pickUpPlaced(S, 'crafting_table')
