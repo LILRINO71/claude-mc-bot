@@ -349,6 +349,7 @@ export class WallReflex {
     if (this.busy) return false
     const { bot, survival } = this
     this.busy = true // bot.hazard says 'siege' from the next tick on: tasks wait
+    this.closing = true
     const t0 = Date.now()
     if (from) this.log('survival', `${from.name} at ${from.position.distanceTo(bot.entity.position).toFixed(1)}: walling in`)
     const failed = new Map()
@@ -408,6 +409,7 @@ export class WallReflex {
     } finally {
       bot.handBusy = false
       this.busy = false
+      this.closing = false
       this.after = Date.now() + pause
     }
     const shut = !this.open().length

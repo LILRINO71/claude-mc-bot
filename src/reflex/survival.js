@@ -246,6 +246,7 @@ export class SurvivalReflex {
   async eat() {
     const bot = this.bot
     if (this.eating || bot.handBusy || bot.hazard && bot.hazard !== 'siege' || this.combat.fleeing) return
+    if (bot.reflex?.wall?.closing) return // the hand holds the stones for the wall: food after it
     // Natural regen needs food >= 18, so top up early, like a pro does.
     const hungry = bot.food <= 17 || (bot.health < 20 && bot.food < 20)
     const urgent = bot.health <= 8 && bot.food < 20

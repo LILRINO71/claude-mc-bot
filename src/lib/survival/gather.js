@@ -957,6 +957,7 @@ export async function hunt(S, kinds = ANIMALS, range = 32) {
   bot.pathfinder.setGoal(null)
   if (combat.target === e) combat.stop()
   await collectDrops(S, last, 6, 4000)
+  if (e.isValid && !fights) (S.badMobs ??= new Set()).add(e.id) // half a minute and no nearer: the callers came back to one behind water for ever
   return !e.isValid || fights > 0 // after a fight the caller looks again
 }
 
