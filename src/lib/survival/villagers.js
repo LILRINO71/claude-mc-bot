@@ -329,6 +329,17 @@ export async function retrain(S, table) {
       // the front. As long as he is on his way nobody in the cell can have it.
       await goto(S, new goals.GoalNear(at.x, at.y, at.z + 5, 1.5), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
       for (const end = Date.now() + 240000; Date.now() < end && !him();) { check(S); await waitCombat(S); if (isNight(bot)) await S.nightGuard?.(); await sleep(200) }
+      // Nobody had been in this one, and its back is open: shut it behind him.
+      if (!shut && him()) {
+        for (const end = Date.now() + 60000; Date.now() < end && !(him() && inCell(c, him()));) { check(S); await waitCombat(S); await sleep(200) }
+        const stone = findItem(bot, (n) => /^(cobblestone|cobbled_deepslate|stone|andesite|diorite|granite|dirt)$/.test(n))?.name
+        const wall = c.plus(h.back)
+        if (him() && inCell(c, him()) && stone) {
+          await walkNear(S, wall.offset(0, 0, -2), 2)
+          for (const y of [0, 1]) if (bot.blockAt(wall.offset(0, y, 0))?.boundingBox !== 'block') await placeAt(S, stone, wall.offset(0, y, 0))
+          if (him() && inCell(c, him())) { h.closed.add(i); S.log('hall', `cell ${i + 1} is taken now: ${h.closed.size} of ${h.cells.length}`) }
+        }
+      }
       if (him()) { h.stations[i] = table; S.log('hall', `cell ${i + 1}: from ${old} to ${table}`); return spot }
       S.log('hall', `cell ${i + 1} keeps his trade (${inside ? villagerOf(inside).job : 'nobody'}, ${old})`)
       if (has(bot, old)) await swap(table, old)
@@ -701,6 +712,15 @@ async function freeThem(S) {
   return (await takeStations(S, 99)).length > before
 }
 const held = (bot) => Object.keys(STATIONS).flatMap((k) => Array(count(bot, k)).fill(k))
+
+// Is this a block of the hall? No path may go through it: one came home, dug its way
+// across two cells, and all three villagers were out.
+export function ofHall(S, p) {
+  const h = S.hall
+  if (!h) return false
+  const [x, y, z] = [p.x - h.origin.x, p.y - h.origin.y, p.z - h.origin.z]
+  return x >= 0 && x <= 2 * h.cells.length && y >= -1 && y <= 2 && z >= 0 && z <= 4
+}
 
 // n cells in a row, the front to the south: see the top of this file.
 export function hallPlan(stations) {

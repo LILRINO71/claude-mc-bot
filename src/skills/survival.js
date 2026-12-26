@@ -19,7 +19,7 @@ import { diamondMax, tableHere, buildLibrary, enchantPiece, gatherLevels, gather
 import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
 import { remember } from '../lib/survival/remember.js'
 import { perfect, useBooks } from '../lib/survival/books.js'
-import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo, wantBook } from '../lib/survival/villagers.js'
+import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo, wantBook, ofHall } from '../lib/survival/villagers.js'
 import { buildBase, goHome, larder, leaveNether, store, tendField, watchWay } from '../lib/survival/base.js'
 import { armourPoints } from '../reflex/wall.js'
 import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
@@ -64,6 +64,7 @@ export async function install(bot, log) {
   watchPlaces(bot)
   if (bot.reflex.wall) bot.reflex.wall.auto = () => S.busy
   patchPathfinder(S)
+  S.keep = (p) => ofHall(S, p)
   if (!bot._woodRecipes) { bot._woodRecipes = true; woodRecipes(bot.registry); standToOpen(bot) }
 
   // Run fn as the bot's current task; returns immediately.
