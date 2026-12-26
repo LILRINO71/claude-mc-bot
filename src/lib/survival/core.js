@@ -124,6 +124,7 @@ export async function dropJunk(bot, minFree = 5) {
   // full slots one bot dug obsidian that it could not pick up.
   for (const [name, keep] of Object.entries(PLENTY)) {
     if (bot.inventory.emptySlotCount() >= minFree) return
+    if (bot.wanted?.(name)) continue // being made right now: each lot of sticks went out as it came in
     for (let extra = count(bot, name) - keep; extra > 0;) {
       const it = bot.inventory.items().filter((i) => i.name === name).sort((a, b) => a.count - b.count)[0]
       const n = Math.min(extra, it.count)

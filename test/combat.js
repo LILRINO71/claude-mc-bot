@@ -35,6 +35,9 @@ if (process.argv[2] === '--spar') {
     }
   })
   bot.once('spawn', () => console.log('spawned'))
+  // The library loses the knockback the server sends: he stood like a rock after
+  // every hit, which no player can. SPAR_ROCK=1 brings that back.
+  if (!process.env.SPAR_ROCK) (await import('../src/reflex/hands.js')).realKnockback(bot)
   let n = 0
   bot.on('physicsTick', () => {
     if (!go || !bot.entity || bot.health <= 0) return

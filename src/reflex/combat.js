@@ -251,8 +251,11 @@ export class CombatReflex {
     })
     // An axe disabled our shield: the server puts the shield on cooldown.
     bot._client.on('set_cooldown', (p) => {
-      if (!String(p.cooldownGroup).includes('shield') || p.cooldownTicks <= 0) return
-      this.myShieldDisabledUntil = this.cd.tick + p.cooldownTicks
+      if (!String(p.cooldownGroup).includes('shield')) return
+      // The server says when it is over, with a 0. Raised a tick before that the
+      // shield is up for us only, and he hits us through it for as long as we hold it.
+      if (p.cooldownTicks <= 0) { this.myShieldDisabledUntil = this.cd.tick; return }
+      this.myShieldDisabledUntil = this.cd.tick + p.cooldownTicks + 10
       this.shieldUp = false
       this.log('combat', `our shield is disabled for ${p.cooldownTicks} ticks`)
     })
@@ -840,6 +843,10 @@ export class CombatReflex {
     // In a web we cannot dodge and he crits: sooner still.
     const low = bot.health <= (this.awaySince === null ? 8 : 10) + (pearl ? 2 : 0) + (pearl && this.webs.stuck() ? 4 : 0)
     if (!low || finish || !this.cfg.gapple || now < this.awayAfter) { this.awaySince = null; return false }
+    // Nothing to heal with and no pearl: he runs as fast as we do and hits us in the
+    // back. Hitting back wins more of these.
+    const apple = bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))
+    if (!apple && !pearl) { this.awaySince = null; return false }
     if (this.eatingGapple) {
       // He is back before the meal is half done: drop it and go, he hits us through it.
       if (hd < 4 && bot.usingHeldItem && now - this.mealFrom < 20 && this.pearls.ready(false)) this.bow.letGo()
@@ -847,7 +854,6 @@ export class CombatReflex {
     }
     this.awaySince ??= now
     // With no apple left it takes longer: the health has to come back by itself.
-    const apple = bot.inventory.items().some((i) => i.name.endsWith('golden_apple'))
     if (hd >= (!apple ? 24 : now < this.gappleAfter ? 14 : 8)) return false
     if (now - this.awaySince > (apple ? 100 : 300)) { this.awaySince = null; this.awayAfter = now + 60; return false }
     // He has just come by pearl and cannot throw the next one for a second: in a web
@@ -968,9 +974,9 @@ export class CombatReflex {
         y += vy
         if (vy < 0 && under()) { ground = true; y = Math.floor(y - 0.05) + 1 }
       }
-      if (flew && vx && side(x + vx, z)) vx = 0
+      if (vx && side(x + vx, z)) vx = 0 // on the ground too: a wall in front of a drop holds us
       x += vx
-      if (flew && vz && side(x, z + vz)) vz = 0
+      if (vz && side(x, z + vz)) vz = 0
       z += vz
       vx *= drag
       vz *= drag
@@ -1141,15 +1147,26 @@ export class CombatReflex {
   // Run from a fusing creeper: pick the open direction that gains the most
   // distance from it without running into another mob, then sprint-jump.
   // `look`: also look this many blocks ahead for walls, to not end in a corner.
-  flee(c, look = 0) {
+  flee(c, look = 0, past = false) {
+    const me = this.bot.entity.position
+    const dirYaw = this.wayOut(c, look, past) ?? Math.atan2(me.x - c.position.x, me.z - c.position.z)
+    const to = me.offset(Math.sin(dirYaw) * 4, 1.62, Math.cos(dirYaw) * 4)
+    this.lowerShield()
+    this.bot.lookAt(to, true)
+    this.drive({ forward: true, sprint: true, jump: this.bot.entity.onGround })
+  }
+
+  // The best direction away from it, or null in a corner. `past`: also by its
+  // side, for the moment after its swing.
+  wayOut(c, look = 0, past = false) {
     const me = this.bot.entity.position
     const away = Math.atan2(me.x - c.position.x, me.z - c.position.z)
     const others = Object.values(this.bot.entities).filter((e) => e !== c && e.isValid && e !== this.bot.entity && (isHostile(e) || this.attackedBy(e)) && e.position.distanceTo(me) < 10)
-    let dirYaw = away
+    let dirYaw = null
     let bestScore = -Infinity
     for (let i = 0; i < 16; i++) {
       const off = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 8)
-      if (Math.abs(off) > Math.PI * 0.6) continue
+      if (Math.abs(off) > Math.PI * (past ? 0.8 : 0.6)) continue
       const a = away + off
       const dx = Math.sin(a)
       const dz = Math.cos(a)
@@ -1159,13 +1176,23 @@ export class CombatReflex {
       for (const e of others) score -= Math.max(0, 3.5 - e.position.distanceTo(ahead))
       for (let s = 2; s <= 6; s++) if (!this.footing(me.offset(dx * s, 0, dz * s)) && !this.solid(me.offset(dx * s, 0, dz * s))) { score -= (6 - s) * 0.4; break }
       if ([1.5, 3, 4.5].some((s) => this.pool(me.offset(dx * s, 0, dz * s)))) score -= 2 // slow in there, and no way out of most holes
-      for (let s = 2; s <= look; s++) if (this.solid(me.offset(dx * s, 1, dz * s))) { score -= (look - s) * 0.3; break }
+      if (look) {
+        // How far it is to a wall, and whether there is a way on from there: a
+        // corner has none, and he has us.
+        let s = 1
+        while (s < look && !this.solid(me.offset(dx * (s + 1), 1, dz * (s + 1)))) s++
+        score -= (look - s) * 0.3
+        const end = me.offset(dx * Math.min(s, 6), 0, dz * Math.min(s, 6))
+        let open = 0
+        for (let k = 0; k < 8; k++) {
+          const b = k * Math.PI / 4
+          if ([1.5, 3, 4.5].every((n) => !this.solid(end.offset(Math.sin(b) * n, 1, Math.cos(b) * n)))) open++
+        }
+        score -= (8 - open) * 0.4
+      }
       if (score > bestScore) { bestScore = score; dirYaw = a }
     }
-    const to = me.offset(Math.sin(dirYaw) * 4, 1.62, Math.cos(dirYaw) * 4)
-    this.lowerShield()
-    this.bot.lookAt(to, true)
-    this.drive({ forward: true, sprint: true, jump: this.bot.entity.onGround })
+    return dirYaw
   }
 
   // No way to get clear of a creeper's blast in the ~25 ticks its fuse leaves:
@@ -1424,12 +1451,15 @@ export class CombatReflex {
     const shieldBack = this.myShieldDisabledUntil - now
     const axeDue = this.swingGap(t) - (now - (this.lastSwing.get(t.id) ?? -100)) // ticks to its next swing
     const freeHit = ttr <= 1 && !blocking && axeDue > 7 && dist < REACH + 0.5
-    this.kiting = this.cfg.kite && kind === 'player' && this.offhand()?.name === 'shield' && shieldBack > 0 && this.healthOf(t) > 5 && !freeHit
+    // His axe has just come down: long enough to get out of a corner past him.
+    const slip = axeDue > 12 && hd < 4.5
+    this.kiting = this.cfg.kite && kind === 'player' && this.offhand()?.name === 'shield' && shieldBack > 0 && this.healthOf(t) > 5 && !freeHit &&
+      (hd > 4.5 || this.wayOut(t, 10, slip) !== null) // in a corner we fight: standing there he hits us for nothing
     if (this.debug && kind === 'player') this.log('dbg', `t${now} hd ${hd.toFixed(2)} d ${dist.toFixed(2)} due ${axeDue} back ${shieldBack} ttr ${ttr} imm ${immuneLeft} ${this.kiting ? 'KITE' : ''} ${this.shieldUp ? 'S' + (now - this.shieldSince) : ''} gnd ${me.onGround ? 1 : 0} yv ${me.velocity.y.toFixed(2)} tg ${tGround ? 1 : 0}`)
     if (this.kiting) {
       this.closeSince = null
       if (hd > 9) { this.releaseControls(); return }
-      this.flee(t, 10)
+      this.flee(t, 10, slip)
       return
     }
 

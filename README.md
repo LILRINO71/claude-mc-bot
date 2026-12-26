@@ -94,7 +94,7 @@ Read from the test server, not from the bot's own counters.
 | Zombies, skeletons, creepers, spiders, one at a time (sword, shield, no armor) | All killed in 9 fights, no health lost |
 | Pack of 4 mixed mobs | All killed in 4 of 4 runs, 0 to 10 health lost out of 20 |
 | Sword duels against the mineflayer-pvp bot | 10 wins of 10, 20 of 20 health left each time |
-| The same bot with an axe | 5 wins of 10. An earlier version won 9 of 10 |
+| The same bot with an axe | 22 wins of 30. The version before this one won 4 of 20 in the same test |
 | Bow at three still targets, 14 to 28 blocks | 9 hits of 9 |
 | Mace and elytra strikes on moving players | 79 hits of 80, 61 on the first try |
 | Water-bucket landings, falls of 20 to 115 blocks | 20 of 20, no damage |

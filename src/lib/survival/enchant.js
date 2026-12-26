@@ -10,7 +10,7 @@ import { exposed, explore, hunt, game } from './gather.js'
 import { roam, travelToAny } from './surface.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { getObsidian, findWater, buildPortal } from './nether.js'
-import { diamondSet, gatherOres, findPool, KEEPS } from './netherite.js'
+import { diamondSet, gatherOres, findPool, goFar, KEEPS } from './netherite.js'
 import { throughPortal } from './base.js'
 import { enchantsOf } from '../enchants.js'
 
@@ -201,6 +201,13 @@ function oldLibrary(bot) {
 // The enchanting table is with us or near: gear that is still plain comes first.
 export const tableHere = (S) => has(S.bot, 'enchanting_table') || !!(S.library ??= oldLibrary(S.bot))
 
+// The digging plan ends where the loaded chunks end, so a long way goes in pieces.
+async function toTable(S) {
+  const { post } = S.library
+  await goFar(S, post, () => false, [post.y - 10, post.y + 10])
+  await tunnel(S, (b) => near(b, post, 0))
+}
+
 // Every shelf in its place and nothing between them and the table: one block
 // there, or one shelf gone, and the table offers less than level 30.
 async function tidyLibrary(S, h) {
@@ -365,7 +372,7 @@ export async function diamondMax(S, h) {
       if (count(bot, 'lapis_lazuli') < 3 * trip.length && nether()) await h.attempt('home for lapis', () => throughPortal(S), 3)
       if (!nether() && count(bot, 'lapis_lazuli') < 3 * trip.length) await h.attempt('lapis', () => gatherOres(S, { lapis_lazuli: 3 * plain(bot).length }), 3)
       if (S.library.nether !== nether()) await h.attempt('to the side of the table', () => throughPortal(S), 3)
-      await h.attempt('back to the table', () => tunnel(S, (b) => near(b, S.library.post, 0)), 5)
+      await h.attempt('back to the table', () => toTable(S), 5)
       await h.attempt('tidy the room', () => tidyLibrary(S, h), 3)
       await sync(bot)
       for (const k of trip) {

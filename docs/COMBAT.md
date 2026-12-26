@@ -186,13 +186,17 @@ equipment.
 | Splash healing at 8 HP, zombie near | Thrown, back to 20 HP, zombie killed |
 | Bow at three still targets 14, 22 and 28 blocks away | 9 arrows, 9 hits, 3 kills in 14.4 s |
 | Duel against mineflayer-pvp (sword and shield), 10 rounds | 10 of 10 won, 20 of 20 HP left each time |
-| Duel against mineflayer-pvp with an axe, 10 rounds | 5 of 10 won, 2 to 9 HP left. An earlier version won 9 of 10 |
+| Duel against mineflayer-pvp with an axe, 30 rounds | 22 of 30 won, 5 to 19 HP left. The version before won 4 of 20 |
 | Mirror, this version against itself, 4 rounds | 3 to 1 |
 
 ## Known weaknesses
 
 - An axe user is the hardest opponent, because the axe disables the shield for
-  5 seconds.
+  5 seconds. The bot keeps away until it is back, but not in a corner and not
+  with low health and nothing to heal with: running from there loses.
+- Axe duels before 2026-12-25 are not comparable: the opponent took no knockback
+  then, and neither did an early version of the bot. `SPAR_ROCK=1` brings that
+  opponent back.
 - A mirror duel is decided by the first hit chain, so it swings hard either way.
 - Combo locking barely helps against mineflayer-pvp. That bot swings on a timer
   from 3.5 blocks out, whatever knockback it took.

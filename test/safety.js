@@ -105,6 +105,24 @@ const tests = {
     assert.deepEqual(new Set(tossed), new Set([plainHelmet, plainSword]))
     assert.ok(bot.inventory.items().includes(goodSword) && bot.inventory.items().includes(oldSword))
   },
+  async 'a full bag does not throw out what we are making'() {
+    const Item = createRequire(import.meta.url)('prismarine-item')(reg)
+    const run = async (wanted) => {
+      const slots = Array(46).fill(null)
+      for (let i = 9; i < 14; i++) slots[i] = Object.assign(new Item(reg.itemsByName.stick.id, 64), { slot: i })
+      let out = 0
+      const bot = {
+        registry: reg, wanted,
+        inventory: { slots, items: () => slots.filter(Boolean), emptySlotCount: () => 0 },
+        tossStack: async () => {},
+        toss: async (type, meta, n) => { out += n },
+      }
+      await dropJunk(bot)
+      return out
+    }
+    assert.equal(await run((n) => n === 'stick'), 0)
+    assert.ok(await run(null) > 0)
+  },
   async 'what it knows outlives a restart, but not a new world'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-memory-'))
     const start = (age, worldId = 'seed1') => {
