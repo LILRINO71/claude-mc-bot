@@ -603,7 +603,14 @@ export async function enterPortal(S, cell) {
   for (let i = 0; i < 4 && bot.game.dimension === from; i++) {
     await walk(S, cell, 3000)
     for (let k = 0; k < 100 && bot.game.dimension === from; k++) { check(S); await sleep(100) }
-    if (bot.game.dimension === from) { const c = cell.offset(1, 0, 0); await walk(S, c, 1000); await sleep(1000) }
+    if (bot.game.dimension !== from) break
+    const p = bot.entity.position
+    S.log('survival', `in the portal at ${cell} for ten seconds: standing at ${p.x.toFixed(2)} ${p.y.toFixed(2)} ${p.z.toFixed(2)} in ${bot.blockAt(p)?.name}, hazard ${bot.hazard ?? 'none'}`)
+    // Whoever has just come through has to be out of it for a moment first.
+    const alongX = [1, -1].some((d) => /portal/.test(bot.blockAt(cell.offset(d, 0, 0))?.name ?? ''))
+    const d = i % 2 ? -1 : 1
+    await walk(S, alongX ? cell.offset(0, 0, d) : cell.offset(d, 0, 0), 1500)
+    await sleep(1000)
   }
   if (bot.game.dimension === from) throw new Error('the portal did not take us')
   for (let k = 0; k < 100 && !(bot.blockAt(bot.entity.position) && bot.entity.onGround); k++) await sleep(100)

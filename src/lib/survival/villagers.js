@@ -254,7 +254,7 @@ export async function reroll(S, station, good, tries = 20) {
     if (i === tries) break
     others = new Set()
     const all = workers()
-    if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2, station) // or it stays where it falls
+    if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, station) // or it stays where it falls
     const spare = count(bot, table)
     await digAt(S, station, { reach: true })
     if (walled && spare) {
@@ -270,7 +270,8 @@ export async function reroll(S, station, good, tries = 20) {
     await collectDrops(S, station, 5, 3000)
     // It may lie where it stood, out of reach from the front of the cell.
     // Off with the lid then, and into the hole: we fill it, so he stays in.
-    if (!has(bot, table)) {
+    for (let k = 0; k < 3 && !has(bot, table); k++) {
+      if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, station)
       const front = station.offset(0, 0, 1)
       if (walled) await goto(S, new goals.GoalBlock(front.x, front.y, front.z), { timeout: 6000, tries: 2, dig: false }).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `to the front of the cell: ${err.message}`) })
       if (walled) await digAt(S, station.offset(0, 1, 0), { reach: true })

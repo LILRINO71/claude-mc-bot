@@ -26,7 +26,8 @@ export function isNight(bot) {
 
 // Is the sky open above our head (nothing solid for 40 blocks)?
 export function exposed(bot, p = bot.entity.position.floored()) {
-  for (let dy = 2; dy < 40; dy++) {
+  // Down in the deepslate forty free blocks are a tall cave, not the sky.
+  for (let dy = 2; dy < 40 || p.y + dy < 90; dy++) {
     const b = bot.blockAt(p.offset(0, dy, 0))
     if (!b) return true
     if (b.boundingBox === 'block' && !b.name.includes('leaves')) return false

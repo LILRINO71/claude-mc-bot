@@ -365,11 +365,20 @@ export async function followSurface(S, path, careful = false) {
 // at, or null when there is no such place in the loaded area.
 export async function travel(S, goal, { tries = 5, what = 'target', ...opts } = {}) {
   let detours = 0
+  let up = false
   for (let t = 0; t < tries; t++) {
     check(S)
     await waitCombat(S)
     const r = await planSurface(S, goal, opts)
     if (!r) return null
+    // The plan is for the surface. From a mine under the sea it began with a swim
+    // a hundred blocks above our head, and we swam against the rock for an hour.
+    if (!up && !wet(S.bot) && r.path[0].y - S.bot.entity.position.y > 8 && !exposed(S.bot)) {
+      up = true
+      t--
+      await climb(S)
+      continue
+    }
     const end = r.path[r.path.length - 1]
     if (r.path.length > 12) S.log('survival', `heading for ${what} at ${end.x} ${end.y} ${end.z}: ${r.path.length} steps, ${r.path.filter((c) => c.water).length} through water`)
     const ok = await followSurface(S, r.path, detours < 8)

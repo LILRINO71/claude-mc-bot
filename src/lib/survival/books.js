@@ -167,7 +167,7 @@ async function onOffer(S, most) {
 }
 
 // No village need have a lectern, but one can be made for a villager of the hall.
-async function ownLibrarian(S) {
+async function lecterns(S) {
   const { bot } = S
   // Two: while one lies on the ground the other one closes the cell, see reroll.
   const need = () => 2 - count(bot, 'lectern')
@@ -177,6 +177,10 @@ async function ownLibrarian(S) {
     if (Math.max(0, ...planksByKind(bot)) < 12 * need()) await gatherWood(S, 4 * need())
     await ensureItem(S, 'lectern', 2)
   }
+}
+
+async function ownLibrarian(S) {
+  await lecterns(S)
   return retrain(S, 'lectern')
 }
 
@@ -222,6 +226,8 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
             if (!q) break
             let fail = null
             found = await reroll(S, q, good, 100).catch((err) => { if (err instanceof Abort || k > 1) throw err; fail = err; S.log('trade', `our librarian: ${err.message}`); return null })
+            // The lecterns are gone, and what they are made of grows elsewhere.
+            if (/^need .*(sugar_cane|leather|paper|book)/.test(fail?.message)) await lecterns(S)
             if (/ is empty$/.test(fail?.message)) q = await ownLibrarian(S).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `another librarian: ${err.message}`); return null })
           }
         }
