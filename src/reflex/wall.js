@@ -266,7 +266,10 @@ export class WallReflex {
       .filter(({ e, d }) => d < (HEAVY.test(e.name) ? 12 : ARCHER.test(e.name) && bot.health <= 13 ? 16 : 7) && this.combat.canSee(e))
       .sort((a, b) => a.d - b.d)
     if (!near.length) return null
-    return near.find(({ e }) => HEAVY.test(e.name))?.e ?? (near.length > 1 || bot.health <= 11 ? near[0].e : null)
+    // Under the open sky two zombies are work for the sword. This was left on
+    // after the Nether, and one in full diamond died laying blocks among trees.
+    const many = /nether/.test(bot.game?.dimension ?? 'nether') || armourPoints(bot) < 16 ? 1 : 99
+    return near.find(({ e }) => HEAVY.test(e.name))?.e ?? (near.length > many || bot.health <= 11 ? near[0].e : null)
   }
 
   // The cell our feet are in. On soul sand, mud or a slab they are inside the
@@ -384,6 +387,8 @@ export class WallReflex {
     let left = []
     let pause = 400
     let shoves = 0
+    let fewest = 99
+    let gain = t0 // when a gap was closed last
     try {
       for (let i = 0; i < 8 && bot.handBusy; i++) await sleep(50)
       if (bot.targetDigBlock) bot.stopDigging()
@@ -400,6 +405,9 @@ export class WallReflex {
         if (bot.hazard === 'lava' || bot.hazard === 'fall') break
         let p = next()
         if (!left.length || !survival.stones().length) break
+        if (left.length < fewest) { fewest = left.length; gain = Date.now() }
+        // It does not work out here, and every second of it costs health: fight.
+        if (Date.now() - gain > 2500) { pause = 8000; break }
         // Someone stands in a gap. The heavy ones: away, straight down, before the
         // others come. A lesser one: a hit, with whatever is in the hand, knocks it
         // out of the gap for long enough to close it.

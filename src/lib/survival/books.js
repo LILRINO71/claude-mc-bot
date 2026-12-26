@@ -6,7 +6,7 @@
 import { Abort, check, sleep, count, has, ensureItem, placeNear, pickUpPlaced, makeRoom, smelt, goto, GoalReach } from './core.js'
 import { gatherOres } from './netherite.js'
 import { gatherBooks, gatherLevels, ORDER, SLOT, pieceOf } from './enchant.js'
-import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, reroll, buy } from './villagers.js'
+import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, buy } from './villagers.js'
 import { enchantsOf } from '../enchants.js'
 
 const ALL = { unbreaking: 3, mending: 1 }
@@ -168,6 +168,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
     while (missing(bot).length && Date.now() < end) {
       check(S)
       await gatherEmeralds(S, Math.max(1, Math.min(8, count(bot, 'emerald')))) // to the village, where they live
+      await toVillage(S) // with the emeralds in the bag nobody went there: one looked for librarians in a dungeon
       let offer = await onOffer(S, most)
       if (!offer) {
         // What most pieces lack comes first: whoever has sold once keeps his offers.

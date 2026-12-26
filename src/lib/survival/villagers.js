@@ -259,7 +259,7 @@ const doable = (bot, t) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); r
 // Someone near us has one, sold out or not.
 const suited = (S) => [...(S.offers?.values() ?? [])].some((o) => o.at.distanceTo(S.bot.entity.position) < 96 && o.trades.some((t) => doable(S.bot, t)))
 
-async function toVillage(S) {
+export async function toVillage(S) {
   const { bot } = S
   // Out of the mine first: nobody can be walked to from below.
   const above = villagers(bot)[0]
@@ -585,18 +585,19 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
   // Stand aside, but near enough to close a cell at once.
   const wait = h.cells[Math.floor(h.cells.length / 2)].offset(0, 0, -8)
   let lone = Date.now()
+  let last = lone
   while (h.closed.size < h.cells.length && Date.now() < end) {
     check(S)
     await waitCombat(S)
     if (movable(S, 64).some((v) => v.position.distanceTo(h.origin) < 48)) lone = Date.now()
-    if (Date.now() - lone > 90000) break
+    if (Date.now() - lone > 90000 || h.closed.size && Date.now() - last > 360000) break // the rest is not coming
     if (isNight(bot)) { await S.nightGuard?.(); await sleep(500); continue }
     for (const [i, c] of h.cells.entries()) {
       if (h.closed.has(i) || !who(c)) continue
       const stone = () => findItem(bot, (n) => /^(cobblestone|cobbled_deepslate|stone|andesite|diorite|granite)$/.test(n))?.name
       try {
         for (const y of [0, 1]) await placeAt(S, stone(), c.plus(h.back).offset(0, y, 0))
-        if (who(c)) { h.closed.add(i); for (const y of [1, 0]) await digAt(S, c.plus(h.front).offset(0, y, 0)); S.log('hall', `cell ${i + 1} (${h.stations[i]}) is taken: ${h.closed.size} of ${h.cells.length}`) } else {
+        if (who(c)) { h.closed.add(i); last = Date.now(); for (const y of [1, 0]) await digAt(S, c.plus(h.front).offset(0, y, 0)); S.log('hall', `cell ${i + 1} (${h.stations[i]}) is taken: ${h.closed.size} of ${h.cells.length}`) } else {
           for (const y of [1, 0]) await digAt(S, c.plus(h.back).offset(0, y, 0))
         }
       } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `cell ${i + 1}: ${err.message}`) }

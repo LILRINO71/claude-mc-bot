@@ -317,6 +317,35 @@ try {
     return { pass: rows.every((r) => r.low > 6 && r.froze < 1500), rows }
   })
 
+  // Zombies among trees, with the wall left on after the Nether: a fight, not
+  // eight seconds of laying blocks.
+  await scenario('forest', async () => {
+    await fresh()
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 5); i++) {
+      for (const c of [`fill ${X - 9} 198 ${Z - 9} ${X + 9} 199 ${Z + 9} oak_leaves[persistent=true]`, `fill ${X - 9} 200 ${Z - 9} ${X + 9} 206 ${Z + 9} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16'])
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      for (const [x, z] of [[2, 0], [-1, 1], [0, -2], [3, 3]]) await cmd(`summon zombie ${X + x} 200 ${Z + z} {PersistenceRequired:1b,equipment:{head:{id:"minecraft:iron_helmet",count:1}}}`)
+      let low = 20
+      const t0 = Date.now()
+      for (let left = 4; left && Date.now() - t0 < 45000;) {
+        await sleep(250)
+        low = Math.min(low, (await bot.state()).health)
+        left = num(await cmd(`execute positioned ${X} 200 ${Z} if entity @e[type=zombie,distance=..20]`), /ount: (\d+)/) || 0
+      }
+      rows.push({ low, s: Math.round((Date.now() - t0) / 1000) })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=zombie]')
+    }
+    await cmd(`fill ${X - 9} 198 ${Z - 9} ${X + 9} 206 ${Z + 9} air`)
+    return { pass: rows.every((r) => r.low > 6 && r.s < 40), rows }
+  })
+
   // An iron golem beside the zombie we fight: a sweep must not hit it. Then one
   // that is after us.
   await scenario('golem', async () => {
