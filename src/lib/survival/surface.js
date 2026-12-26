@@ -416,39 +416,12 @@ function barren(bot, x, y, z, like) {
   return !name ? 0 : BARREN.test(name) ? 60 : WOODED.test(name) ? 0 : 30
 }
 
-// Cost of a column for one who looks for a shore: 0 with much of it round there, 90 with none.
-async function shores(S) {
-  const { bot } = S
-  const map = await surfaceMap(S)
-  const seen = new Map()
-  const chunk = (cx, cz) => {
-    const k = `${cx},${cz}`
-    if (seen.has(k)) return seen.get(k)
-    let n = 0
-    for (let x = 1; x < 16; x += 3) for (let z = 1; z < 16; z += 3) {
-      const [X, Z] = [cx * 16 + x, cz * 16 + z]
-      if (map(X, Z)?.kind === SOLID && [[2, 0], [-2, 0], [0, 2], [0, -2]].some(([a, b]) => map(X + a, Z + b)?.kind === WATER)) n++
-    }
-    seen.set(k, n)
-    return n
-  }
-  return (x, z) => {
-    let n = 0
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) n += chunk((x >> 4) + a, (z >> 4) + b)
-    const name = bot.biomeNames?.[bot.world.getBiome(new Vec3(x, 64, z))] ?? ''
-    return 90 - Math.min(90, n * 4) + (/frozen|ice|snowy/.test(name) ? 60 : 0)
-  }
-}
-
 // Go somewhere we have not been: the cheapest place about `dist` blocks away
 // that is not near an earlier stop. Land is much cheaper than water, places
 // with trees are cheaper than ice, and away from where we began is cheaper
 // than back: on an ocean only a steady course finds the shore.
-// `shore`: what we want grows beside water (sugar cane), so follow rivers and coasts,
-// a desert too, and not where the water is frozen.
-export async function roam(S, dist = 80, like = null, shore = false) {
+export async function roam(S, dist = 80, like = null) {
   const bot = S.bot
-  const land = shore ? await shores(S) : null
   S.roamed ??= []
   S.roamed.push(bot.entity.position.clone())
   const o = bot.entity.position.clone()
@@ -459,7 +432,7 @@ export async function roam(S, dist = 80, like = null, shore = false) {
     const end = await travel(S, (x, z, c) => {
       const far = Math.hypot(x - o.x, z - o.z)
       if (far < d) return null
-      let extra = (c.kind === WATER ? 400 : 0) + (land ? land(x, z) : barren(bot, x, c.y, z, like))
+      let extra = (c.kind === WATER ? 400 : 0) + barren(bot, x, c.y, z, like)
       if (S.roamed.length > 1) extra += Math.max(0, reached - Math.hypot(x - start.x, z - start.z)) * 0.8
       for (const r of S.roamed) extra += Math.max(0, dist * 1.2 - Math.hypot(x - r.x, z - r.z)) * 2
       return extra

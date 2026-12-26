@@ -6,7 +6,7 @@
 // through events; helpers live in src/lib/survival/.
 
 import {
-  Abort, Restart, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
+  Abort, Restart, check, sleep, collectDrops, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
   attacker, hostiles, waitCombat, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
 import { climb, gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, game, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
@@ -202,6 +202,9 @@ export async function install(bot, log) {
         // In the Nether without a table we came for netherite: no house now.
         else if (inNether(bot) && !tableHere(S)) return
         else await leaveNether(S)
+        // Each of these begins with a long walk. One bot left for a village with nothing
+        // in the bag, came back to empty chests and starved three minutes later.
+        if (!inNether(bot)) await stockUp(8)
         S.sides[name] = await fn() ?? true
         bot.chat(`Done: ${name}.`)
       } catch (err) {
@@ -754,6 +757,8 @@ export async function install(bot, log) {
         // Not out of the wall to those who wait before it.
         if (bot.health < 12 && hostiles(bot, 10).some((e) => e.name !== 'creeper')) { await waitCombat(S); await sleep(300); continue }
         await nightGuard()
+        // Rotten flesh will do now, and the zombies bring it to us.
+        if (bot.food <= 8 && Object.values(bot.entities).some((e) => e.name === 'item' && e.position.distanceTo(bot.entity.position) < 16 && e.getDroppedItem?.()?.name === 'rotten_flesh')) await collectDrops(S, bot.entity.position.clone(), 16, 5000)
         if (!(await hunt(S, undefined, 64))) await seekGame(S)
       } catch (err) { if (err instanceof Abort) throw err; log('survival', `food: ${err.message}`); await sleep(500) }
     }

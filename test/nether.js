@@ -375,6 +375,34 @@ try {
     return { pass: rows.every((r) => r.low > 6 && r.s < 40), rows }
   })
 
+  // Zombies that charge with an iron spear: they reach twice as far as a fist.
+  await scenario('spear', async () => {
+    await fresh()
+    const rows = []
+    for (const n of [1, 1, 1, 1, 2, 2]) {
+      for (const c of [`fill ${X - 16} 199 ${Z - 16} ${X + 16} 199 ${Z + 16} stone`, `fill ${X - 16} 200 ${Z - 16} ${X + 16} 206 ${Z + 16} air`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16'])
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      for (let i = 0; i < n; i++) await cmd(`summon zombie ${X + 10} 200 ${Z + i * 3} {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:iron_spear",count:1},head:{id:"minecraft:iron_helmet",count:1}}}`)
+      let low = 20
+      const t0 = Date.now()
+      for (let left = n; left && Date.now() - t0 < 40000;) {
+        await sleep(150)
+        low = Math.min(low, (await bot.state()).health)
+        left = num(await cmd(`execute positioned ${X} 200 ${Z} if entity @e[type=zombie,distance=..24]`), /ount: (\d+)/) || 0
+      }
+      rows.push({ n, low: Math.round(low * 10) / 10, s: Math.round((Date.now() - t0) / 1000) })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=zombie]')
+    }
+    await cmd(`fill ${X - 16} 199 ${Z - 16} ${X + 16} 206 ${Z + 16} air`)
+    return { pass: rows.every((r) => r.low > 10 && r.s < 38), rows }
+  })
+
   // Two archers shoot while creepers come: the wall must not hold us still for them.
   await scenario('creeper_archer', async () => {
     await fresh()

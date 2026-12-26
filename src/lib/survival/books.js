@@ -169,11 +169,13 @@ async function onOffer(S, most) {
 // No village need have a lectern, but one can be made for a villager of the hall.
 async function ownLibrarian(S) {
   const { bot } = S
-  if (!has(bot, 'lectern')) {
-    const books = () => (has(bot, 'bookshelf') ? 3 : count(bot, 'book'))
+  // Two: while one lies on the ground the other one closes the cell, see reroll.
+  const need = () => 2 - count(bot, 'lectern')
+  if (need() > 0) {
+    const books = () => count(bot, 'bookshelf') * 3 + count(bot, 'book') - (need() - 1) * 3
     await gatherBooks(S, { leather: () => Math.max(0, 3 - books() - count(bot, 'leather')), cane: () => Math.max(0, (3 - books()) * 3 - count(bot, 'paper') - count(bot, 'sugar_cane')) })
-    if (plankEquiv(bot) < 16) await gatherWood(S, 4)
-    await ensureItem(S, 'lectern', 1)
+    if (plankEquiv(bot) < 16 * need()) await gatherWood(S, 4 * need())
+    await ensureItem(S, 'lectern', 2)
   }
   return retrain(S, 'lectern')
 }
@@ -210,8 +212,10 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
         const good = (t) => isBook(t.outputItem) && t.realPrice <= most && enchantsOf(bot, t.outputItem).some((e) => (lack[e.name] ?? 0) >= Math.min(top, 4) && (bestFor(bot, [e])?.n ?? 0) >= 1)
         let found = null
         for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
-        if (!found && S.hall && !S.hall.stations.includes('lectern')) {
-          const p = await ownLibrarian(S)
+        // One who has sold keeps his books: for other ones another villager of the hall.
+        if (!found && S.hall?.stations.some((n, i) => n !== 'lectern' || !S.hall.closed.has(i))) {
+          const p = await ownLibrarian(S).catch((err) => { if (err instanceof Abort || !/nobody in the hall/.test(err.message)) throw err; return null })
+          if (!p) throw new Error('no librarian here sells what we lack')
           for (let k = 0; k < 3 && !found; k++) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort || k > 1) throw err; S.log('trade', `our librarian: ${err.message}`); return null })
         }
         if (!found) throw new Error('no librarian here sells what we lack')
@@ -220,7 +224,12 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       }
       if (bot.entity.position.distanceTo(offer.at) > 5) await walkNear(S, offer.at, 4)
       if (count(bot, 'emerald') < offer.price) await gatherEmeralds(S, offer.price)
-      await buy(S, (t) => isBook(t.outputItem) && JSON.stringify(enchantsOf(bot, t.outputItem)) === offer.key, 1, { max: offer.price + 8 })
+      // The price goes up with every one he sells: ask again, and earn what is short now.
+      try { await buy(S, (t) => isBook(t.outputItem) && JSON.stringify(enchantsOf(bot, t.outputItem)) === offer.key, 1, { max: offer.price + 8 }) } catch (err) {
+        if (err instanceof Abort || lost++ > 3) throw err
+        S.log('trade', `book for ${offer.price}: ${err.message}`)
+        continue
+      }
       await useBooks(S)
       lost = 0
     }

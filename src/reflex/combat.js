@@ -1536,6 +1536,8 @@ export class CombatReflex {
         if (ready && blocking && !baiting && inTheirReach && !axeReady) wantShield = true
       }
       if (kind === 'melee' && hd < this.mobReach(t) + 0.6 && ttr > 2) wantShield = true
+      // A lowered spear hits from four blocks, the harder the faster we run into it.
+      if (kind === 'melee' && /_spear$/.test(t.equipment?.[0]?.name ?? '') && hd < 6 && !(ready && inReach)) wantShield = true
     }
     if (cutting) this.lowerShield(); else if (wantShield) this.raiseShield(); else if (now <= this.baitUntil || !(ready && inReach)) this.lowerShield()
 

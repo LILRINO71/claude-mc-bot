@@ -152,6 +152,18 @@ async function putStation(S, table, station) {
   }
 }
 
+// A block over the station of a cell: when the station is taken away, the hole is one
+// block high and he stays in. Without it he was out within two seconds and took the
+// composter next door. We reach him through it all the same.
+async function lid(S, station) {
+  const { bot } = S
+  const p = station.offset(0, 1, 0)
+  if (bot.blockAt(p)?.boundingBox === 'block') return
+  const stone = ['cobblestone', 'cobbled_deepslate', 'stone', 'andesite', 'diorite', 'granite', 'dirt', 'netherrack'].find((n) => has(bot, n))
+  if (!stone) { S.log('hall', 'no block to shut the cell with'); return }
+  try { await placeAt(S, stone, p) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `lid at ${p}: ${err.message}`) }
+}
+
 // A villager nobody has traded with yet draws new offers when his station is
 // taken away and put back. Again and again until `good` likes one of them.
 // station: where it stands. Returns the villager, or null.
@@ -167,6 +179,10 @@ export async function reroll(S, station, good, tries = 20) {
   const walled = !!S.hall?.cells.some((c) => c.offset(0, 0, 1).equals(station))
   let shy = 0 // times in a row that he did not trade
   const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { check(S); await waitCombat(S); if (fn()) return true; await sleep(100) } return false }
+  if (walled) {
+    await goto(S, new goals.GoalNear(station.x, station.y, station.z + 1, 1), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+    await lid(S, station)
+  }
   for (let i = 1; i <= tries; i++) {
     // By night nobody looks for work, and one out of work wanders about first.
     for (let k = 0; k < (walled ? 25 : 8) && !(await until(at, walled ? 6000 : k ? 30000 : 4000)); k++) {
@@ -174,7 +190,12 @@ export async function reroll(S, station, good, tries = 20) {
       // there. Set down anew, it goes to whoever looks first: the one in the cell in the end.
       if (walled && k % 2 && !isNight(bot)) {
         if (k === 1) S.log('trade', `nobody takes the ${table}: ${villagers(bot, 64).map((v) => `${villagerOf(v).job} ${v.position.minus(station).floored()}`).join(' ')}`)
-        // The one in the cell has found other work meanwhile, somewhere near.
+        // The one in the cell has found other work meanwhile, somewhere near. Or he is out.
+        const cell = station.offset(0, 0, -1)
+        if (!villagers(bot, 64).some((v) => inCell(cell, v))) {
+          S.hall.closed.delete(S.hall.cells.findIndex((c) => c.equals(cell)))
+          throw new Error(`the cell behind the ${table} is empty`)
+        }
         const sits = villagers(bot, 64).find((v) => inCell(station.offset(0, 0, -1), v))
         const other = sits && villagerOf(sits).level < 2 && Object.keys(STATIONS).find((n) => STATIONS[n] === villagerOf(sits).job)
         if (other && other !== table) await takeOne(S, other)
@@ -217,7 +238,18 @@ export async function reroll(S, station, good, tries = 20) {
     others = new Set()
     const all = workers()
     if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2, station) // or it stays where it falls
+    const spare = count(bot, table)
     await digAt(S, station, { reach: true })
+    if (walled && spare) {
+      // Without the station there is a hole in his cell: he was out of it within two
+      // seconds and took the composter next door. So the second one goes in at once.
+      const lost = await until(() => all.some((e) => villagerOf(e).job !== job), 1500)
+      others = new Set(all.filter((e) => villagerOf(e).job === job).map((e) => e.id))
+      await putStation(S, table, station)
+      await collectDrops(S, station, 4, 1500)
+      if (!lost && await until(at, 3000)) return null
+      continue
+    }
     await collectDrops(S, station, 5, 3000)
     // It may lie where it stood, out of reach from the front of the cell.
     if (!has(bot, table)) await goto(S, new goals.GoalBlock(station.x, station.y, station.z), { timeout: 4000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
@@ -248,6 +280,7 @@ export async function retrain(S, table) {
     const old = h.stations[i]
     const spot = c.offset(0, 0, 1)
     const shut = h.closed.has(i)
+    if (shut && old === table) continue // he does it already
     const him = () => villagers(bot, 64).find((v) => villagerOf(v).job === STATIONS[table] && v.position.distanceTo(spot) < 12)
     const inside = shut && villagers(bot, 64).find((v) => inCell(c, v))
     if (shut && (!inside || villagerOf(inside).level > 1)) continue
@@ -260,6 +293,7 @@ export async function retrain(S, table) {
       }
       await goto(S, new goals.GoalBlock(at.x, at.y, at.z), { timeout: 12000, tries: 2, dig: false })
       if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2, spot)
+      if (inside) await lid(S, spot)
       if (bot.blockAt(spot)?.name === from) { await digAt(S, spot, { reach: true }); await collectDrops(S, spot, 3, 2000) }
       await putStation(S, to, spot)
     }
