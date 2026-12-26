@@ -10,13 +10,15 @@ const KEEP = ['home', 'field', 'hall', 'portals', 'graves', 'placed']
 const EMPTIED = /^(chest|hidden|pool) /
 
 export const freeze = (value) => JSON.stringify(value, (_, v) => {
-  if (v instanceof Vec3) return { $vec: { ...v } } // with what we hung on it, such as the size of a field
+  // by its shape: every library brings its own copy of Vec3
+  if (typeof v?.floored === 'function') return { $vec: { ...v } } // with what we hung on it, such as the size of a field
   if (v instanceof Set) return { $set: [...v] }
   if (v instanceof Map) return { $map: [...v] }
   return v
 })
 export const thaw = (text) => JSON.parse(text, (_, v) => {
   if (v?.$vec) return Object.assign(new Vec3(0, 0, 0), v.$vec)
+  if (v && Object.keys(v).join() === 'x,y,z') return new Vec3(v.x, v.y, v.z) // as older notes have it
   if (v?.$set) return new Set(v.$set)
   if (v?.$map) return new Map(v.$map)
   return v

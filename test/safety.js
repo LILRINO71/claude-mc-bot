@@ -12,7 +12,8 @@ import registry from 'prismarine-registry'
 import { startControl } from '../src/control.js'
 import { Actions } from '../src/actions.js'
 import { Vec3 } from 'vec3'
-import { remember } from '../src/lib/survival/remember.js'
+import { createRequire } from 'node:module'
+import { freeze, thaw, remember } from '../src/lib/survival/remember.js'
 import { Recorder } from '../src/recorder.js'
 import { digDownPillar, dropJunk, vacate } from '../src/lib/survival/core.js'
 import { enchantsOf } from '../src/lib/enchants.js'
@@ -180,6 +181,14 @@ const tests = {
       await later(60)
       assert.equal(bot.handBusy, false, owned ? 'taken again after the owner let go' : 'kept')
     }
+  },
+  'a place from any library is still a place after a restart'() {
+    const here = createRequire(import.meta.url)
+    const Other = createRequire(here.resolve('prismarine-world'))('vec3').Vec3
+    assert.notEqual(Other, Vec3)
+    const back = thaw(freeze({ placed: [new Other(1.5, 2, 3), new Vec3(4, 5, 6)] })).placed
+    assert.deepEqual(back.map((p) => `${p.floored()}`), ['(1, 2, 3)', '(4, 5, 6)'])
+    assert.equal(`${thaw('{"placed":[{"x":7,"y":8,"z":9}]}').placed[0].floored()}`, '(7, 8, 9)') // older notes
   },
   async 'a loop that never lets go is written down once'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))
