@@ -214,7 +214,8 @@ async function tidyLibrary(S, h) {
   const { bot } = S
   const { table, post, shelves } = S.library
   const gone = shelves.filter((p) => at(bot, p) !== 'bookshelf')
-  const inTheWay = inner(table).filter((p) => !p.equals(table) && bot.blockAt(p)?.boundingBox === 'block')
+  const blocks = () => inner(table).filter((p) => !p.equals(table) && bot.blockAt(p)?.boundingBox === 'block')
+  const inTheWay = blocks()
   if (!gone.length && !inTheWay.length) return
   S.log('survival', `enchanting room: ${gone.length} shelves gone, ${inTheWay.length} blocks in the way`)
   for (const p of inTheWay) await digAt(S, p, { reach: true })
@@ -226,6 +227,9 @@ async function tidyLibrary(S, h) {
   if (gone.length) await ensureItem(S, 'bookshelf', gone.length)
   await pickUpPlaced(S, 'crafting_table') // it can stand between a shelf and the table
   for (const p of gone) { await digAt(S, p, { reach: true }); await placeAt(S, 'bookshelf', p) }
+  // On the way back round the table we can put a block under our feet: one bot dug
+  // the same one out nineteen times. From here everything is in reach.
+  for (const p of blocks()) await digAt(S, p, { reach: true })
 }
 
 // ---------- experience ----------
