@@ -3,7 +3,7 @@
 
 import { Vec3 } from 'vec3'
 import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitCombat, ensureItem, collectDrops, clearPlant, digAt, placeAt, goto, goals, cobbleCount, smelt, pickUpPlaced } from './core.js'
-import { exposed, climb, gatherWood, mine, hunt } from './gather.js'
+import { exposed, climb, gatherWood, mine, hunt, FOODS } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
 import { enterPortal, mendPortal, fillBucket, inNether } from './nether.js'
@@ -318,7 +318,7 @@ async function seeds(S, n) {
 // Gold, obsidian and iron are still needed while the Nether lies ahead.
 const NETHER = /obsidian|^gold|^iron_(ingot|block)|^diamond|lapis|netherite|debris|template|_dye|string|flint/
 const CARRY = [[/_(helmet|chestplate|leggings|boots|sword|pickaxe|axe|shovel|hoe)$|^shield$|^bow$|crossbow|mace|elytra|totem|bucket|flint_and_steel|ender_pearl|golden_apple|firework/, Infinity],
-  [/^cooked_|^bread$|golden_carrot|baked_potato/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_log$/, 8], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64], [/_seeds$/, 16]]
+  [/^cooked_|^bread$|golden_carrot|baked_potato|^(beef|porkchop|mutton|rabbit|chicken)$/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_log$/, 8], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64], [/_seeds$/, 16]]
 
 export async function store(S) {
   const { bot } = S
@@ -341,8 +341,36 @@ export async function store(S) {
       })
     } catch (err) { quiet(err); S.log('base', `chest at ${p}: ${err.message}`) }
   }
+  S.larderEmpty = false
   S.log('base', `stored ${JSON.stringify(put)}`)
   return put
+}
+
+// Hungry with nothing in the bag, and the chests at home not far: one starved a
+// hundred blocks from the mutton it had put away there.
+export async function larder(S, range = 400) {
+  const { bot } = S
+  if (!S.home || S.larderEmpty || inNether(bot) || bot.entity.position.distanceTo(S.home) > range) return 0
+  S.log('base', 'nothing to eat: back to the chests at home')
+  await goHome(S)
+  const id = bot.registry.blocksByName.chest.id
+  let got = 0
+  for (const p of bot.findBlocks({ matching: id, maxDistance: 10, count: 8, point: S.home })) {
+    check(S)
+    try {
+      await goto(S, new goals.GoalNear(p.x, p.y, p.z, 2), { timeout: 10000, tries: 1, dig: false })
+      await openChest(S, p, async (w) => {
+        for (const it of w.containerItems().filter((i) => FOODS.includes(i.name))) {
+          if (got >= 48) break
+          await w.withdraw(it.type, null, it.count)
+          got += it.count
+        }
+      })
+    } catch (err) { quiet(err); S.log('base', `chest at ${p}: ${err.message}`) }
+  }
+  S.larderEmpty = !got
+  S.log('base', `${got} pieces of food from home`)
+  return got
 }
 
 // Harvest and plant again what is ripe at home.

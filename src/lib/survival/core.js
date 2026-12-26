@@ -935,7 +935,11 @@ export async function collectDrops(S, pos, radius = 6, maxMs = 8000) {
     if (!items.length) return
     const it = items[0]
     tried.add(it.id)
-    if (it.position.distanceTo(bot.entity.position) < 1.2) { await sleep(150); continue }
+    if (it.position.distanceTo(bot.entity.position) < 1.2) {
+      // Fresh drops cannot be picked up for half a second: a lectern was left lying at our feet.
+      for (let i = 0; i < 14 && bot.entities[it.id] && Date.now() < end; i++) await sleep(50)
+      continue
+    }
     try {
       await goto(S, new goals.GoalNear(it.position.x, it.position.y, it.position.z, 0.8), { timeout: Math.min(Math.max(1000, end - Date.now()), 2500 + 500 * it.position.distanceTo(bot.entity.position)), tries: 1, dig: false })
     } catch {}

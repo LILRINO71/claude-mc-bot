@@ -3,12 +3,15 @@
 // is enough for every piece. The anvil travels in the bag, and the smithing table
 // keeps all enchantments, so this works before and after the netherite.
 
-import { Abort, check, sleep, count, has, ensureItem, placeNear, pickUpPlaced, makeRoom, smelt, goto, GoalReach } from './core.js'
-import { gatherOres } from './netherite.js'
+import { Abort, check, sleep, count, has, plankEquiv, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach } from './core.js'
+import { gatherOres, KEEPS } from './netherite.js'
+import { gatherWood } from './gather.js'
+import { walkNear } from './places.js'
 import { gatherBooks, gatherLevels, ORDER, SLOT, pieceOf } from './enchant.js'
-import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, buy } from './villagers.js'
+import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, retrain, buy } from './villagers.js'
 import { enchantsOf } from '../enchants.js'
 
+const BAG = new RegExp(KEEPS.source + '|leather|sugar_cane|^paper$|book|lapis|lectern|emerald|anvil')
 const ALL = { unbreaking: 3, mending: 1 }
 export const WISH = {
   helmet: { ...ALL, protection: 4, respiration: 3, aqua_affinity: 1 }, chestplate: { ...ALL, protection: 4 },
@@ -150,11 +153,23 @@ async function onOffer(S, most) {
       if (!isBook(t.outputItem) || t.tradeDisabled || t.realPrice > most) continue
       const e = enchantsOf(bot, t.outputItem)
       const n = bestFor(bot, e)?.n ?? 0
-      if (n && (!best || t.realPrice / n < best.price / best.n)) best = { price: t.realPrice, n, e, key: JSON.stringify(e) }
+      if (n && (!best || t.realPrice / n < best.price / best.n)) best = { price: t.realPrice, n, e, key: JSON.stringify(e), at: v.position.clone() }
     }
     await closeTrades(S, w)
   }
   return best
+}
+
+// No village need have a lectern, but one can be made for a villager of the hall.
+async function ownLibrarian(S) {
+  const { bot } = S
+  if (!has(bot, 'lectern')) {
+    const books = () => (has(bot, 'bookshelf') ? 3 : count(bot, 'book'))
+    await gatherBooks(S, { leather: () => Math.max(0, 3 - books() - count(bot, 'leather')), cane: () => Math.max(0, (3 - books()) * 3 - count(bot, 'paper') - count(bot, 'sugar_cane')) })
+    if (plankEquiv(bot) < 16) await gatherWood(S, 4)
+    await ensureItem(S, 'lectern', 1)
+  }
+  return retrain(S, 'lectern')
 }
 
 export async function perfect(S, { minutes = 90, most = 45 } = {}) {
@@ -162,12 +177,19 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
   const end = Date.now() + minutes * 60000
   const from = missing(bot).length
   const kept = bot.wanted
-  bot.wanted = (n) => /^(book|paper|leather|sugar_cane|enchanted_book|.*anvil)$/.test(n) || !!kept?.(n)
+  bot.wanted = (n) => /^(book|bookshelf|lectern|paper|leather|sugar_cane|enchanted_book|.*anvil)$/.test(n) || !!kept?.(n)
+  const keeps = bot.bagKeeps
+  bot.bagKeeps ??= BAG // the loot of a dozen chests left no room for a lectern
   try {
+    await dropJunk(bot, 8) // here and not in front of the librarian, where we walk over it again
     await useBooks(S)
     while (missing(bot).length && Date.now() < end) {
       check(S)
       await gatherEmeralds(S, Math.max(1, Math.min(8, count(bot, 'emerald')))) // to the village, where they live
+      // The book first: he only keeps an offer once he has sold.
+      if (!has(bot, 'book')) await gatherBooks(S, { leather: () => (has(bot, 'book') || has(bot, 'leather') ? 0 : 1), cane: () => (has(bot, 'book') ? 0 : Math.max(0, 3 - count(bot, 'paper') - count(bot, 'sugar_cane'))) })
+      await ensureItem(S, 'book', 1)
+      if (S.hall?.stations.includes('lectern')) await walkNear(S, S.hall.cells[0], 8)
       await toVillage(S) // with the emeralds in the bag nobody went there: one looked for librarians in a dungeon
       let offer = await onOffer(S, most)
       if (!offer) {
@@ -177,18 +199,18 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
         const top = Math.max(...Object.values(lack))
         const good = (t) => isBook(t.outputItem) && t.realPrice <= most && enchantsOf(bot, t.outputItem).some((e) => (lack[e.name] ?? 0) >= Math.min(top, 4) && (bestFor(bot, [e])?.n ?? 0) >= 1)
         let found = null
-        for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100)
+        for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
+        if (!found && S.hall && !S.hall.stations.includes('lectern')) found = await reroll(S, await ownLibrarian(S), good, 100)
         if (!found) throw new Error('no librarian here sells what we lack')
         offer = await onOffer(S, most)
         if (!offer) throw new Error('the librarian took his offer back')
       }
-      if (!has(bot, 'book')) await gatherBooks(S, { leather: () => (has(bot, 'book') || has(bot, 'leather') ? 0 : 1), cane: () => (has(bot, 'book') ? 0 : Math.max(0, 3 - count(bot, 'paper') - count(bot, 'sugar_cane'))) })
-      await ensureItem(S, 'book', 1)
+      if (bot.entity.position.distanceTo(offer.at) > 5) await walkNear(S, offer.at, 4)
       if (count(bot, 'emerald') < offer.price) await gatherEmeralds(S, offer.price)
       await buy(S, (t) => isBook(t.outputItem) && JSON.stringify(enchantsOf(bot, t.outputItem)) === offer.key, 1, { max: offer.price + 8 })
       await useBooks(S)
     }
-  } finally { bot.wanted = kept }
+  } finally { bot.wanted = kept; bot.bagKeeps = keeps }
   const left = missing(bot)
   S.log('survival', `gear: ${from - left.length} wishes came true, ${left.length} left`)
   return { done: from - left.length, left: left.map((m) => `${m.kind} ${m.name} ${m.level}`) }

@@ -20,7 +20,7 @@ import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
 import { remember } from '../lib/survival/remember.js'
 import { perfect, useBooks } from '../lib/survival/books.js'
 import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo, wantBook } from '../lib/survival/villagers.js'
-import { buildBase, goHome, leaveNether, store, tendField, watchWay } from '../lib/survival/base.js'
+import { buildBase, goHome, larder, leaveNether, store, tendField, watchWay } from '../lib/survival/base.js'
 import { armourPoints } from '../reflex/wall.js'
 import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
@@ -187,8 +187,8 @@ export async function install(bot, log) {
       S.nether = 'done'
       await side('home', async () => { await buildBase(S); await tendField(S) })
       await side('loot', () => lootPlaces(S, { minutes: 15, chests: 12 }))
+      await side('store', () => store(S)) // the loot fills the bag, and books need room
       await side('books', () => perfect(S))
-      await side('store', () => store(S))
       return { ...out, home: S.home, sides: S.sides }
   }
   // The part of the plan that is not gear. Done once, also when we die later on,
@@ -741,7 +741,10 @@ export async function install(bot, log) {
     const low = () => foodCount(bot) < want || bot.food < 18 && !foodCount(bot)
     if (S.stocking || !low()) return
     S.stocking = true
-    try { await findMeat(low) } finally { S.stocking = false }
+    try {
+      if (!foodCount(bot)) await larder(S).catch((err) => { if (err instanceof Abort) throw err; log('survival', `larder: ${err.message}`) })
+      if (low()) await findMeat(low)
+    } finally { S.stocking = false }
   }
   async function findMeat(low) {
     log('survival', `hungry (food ${bot.food}, ${bot.health.toFixed(0)} HP): looking for food first`)

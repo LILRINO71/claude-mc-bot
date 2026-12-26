@@ -890,7 +890,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
 // ---------- food ----------
 
 const ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'mooshroom', 'rabbit']
-const FOODS = ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'bread', 'apple', 'carrot', 'potato', 'baked_potato', 'cooked_rabbit', 'golden_apple', 'sweet_berries']
+export const FOODS = ['beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'bread', 'apple', 'carrot', 'potato', 'baked_potato', 'cooked_rabbit', 'golden_apple', 'golden_carrot', 'cooked_cod', 'cooked_salmon', 'melon_slice', 'sweet_berries']
 export const foodCount = (bot) => count(bot, (n) => FOODS.includes(n))
 
 // Kill one animal of `kinds` within `range` and pick up the drops.
