@@ -766,6 +766,13 @@ export function plainStoneTool(bot, block, tool) {
 export const silky = (bot, i) => enchantsOf(bot, i).some((e) => e.name === 'silk_touch')
 export async function equipFor(S, block) {
   const bot = S.bot
+  // One with a porkchop in the bag starved in ten tries to eat it: every dig of its
+  // burrow took the hand away. The meal clears the flag when it is over.
+  if (bot.meal) {
+    const busy = bot.handBusy
+    await mealOver(S)
+    bot.handBusy = busy
+  }
   let tool = null
   try { tool = bot.pathfinder.bestHarvestTool(block) } catch {} // prismarine-item#147 on enchanted tools
   if (block.harvestTools) {

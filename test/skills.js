@@ -205,6 +205,33 @@ try {
     return { pass: rows.every((r) => r.ok), rows }
   })
 
+  // Starving, food in the bag, and the hands busy with a burrow: eat first.
+  await scenario('starving', async () => {
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 4); i++) {
+      await freshSpot(...SPOT.craft)
+      await cmd(`clear ${NAME}`)
+      await cmd(`effect give ${NAME} minecraft:hunger 30 255 true`)
+      for (let k = 0; k < 60 && (await bot.state()).food > 0; k++) await sleep(250)
+      await cmd(`effect clear ${NAME}`)
+      await cmd(`damage ${NAME} ${Math.max(0, (await bot.state()).health - 5)} minecraft:generic`)
+      await cmd(`give ${NAME} minecraft:wooden_shovel`)
+      const deaths = await serverDeaths()
+      const y0 = (await bot.state()).position.y
+      const t0 = Date.now()
+      const job = run('shelter', { force: true }, 40000)
+      // the first block of the hole is out
+      for (let k = 0; k < 150 && (await bot.state()).position.y > y0 - 0.9; k++) await sleep(50)
+      await cmd(`give ${NAME} minecraft:porkchop 6`)
+      let ate = null
+      while (Date.now() - t0 < 25000 && ate === null) { await sleep(100); if ((await bot.state()).food > 0) ate = Math.round((Date.now() - t0) / 100) / 10 }
+      rows.push({ ate, died: await serverDeaths() > deaths, hp: (await bot.state()).health })
+      await bot.act('stop').catch(() => {})
+      await job.catch(() => {})
+    }
+    return { pass: rows.every((r) => r.ate !== null && !r.died), rows }
+  })
+
   await scenario('smelt', async () => {
     await freshSpot(...SPOT.craft)
     await cmd(`give ${NAME} minecraft:raw_iron 6`)

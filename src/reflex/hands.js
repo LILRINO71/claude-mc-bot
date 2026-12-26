@@ -41,6 +41,12 @@ export function safeHands(bot, log) {
 // ever finished a golden apple in a fight. A meal ends here when the server says
 // so, or when another item really comes into the hand.
 export function steadyMeals(bot) {
+  // Who took the hand last, for the log: a meal that fails has a culprit.
+  let asked = 'nobody'
+  for (const k of ['equip', 'setQuickBarSlot', 'unequip', 'tossStack']) {
+    const own = bot[k]
+    if (own) bot[k] = (...args) => { asked = `${k} ${args[0]?.name ?? args[0]} ${(new Error().stack.split('\n').slice(2).find((l) => /[\\/]src[\\/]/.test(l) && !/hands\.js/.test(l)) ?? '').replace(/^.*[\\/]src[\\/]|\)$/g, '')}`; return own(...args) }
+  }
   bot.consume = () => new Promise((resolve, reject) => {
     const item = bot.heldItem
     if (!item) return reject(new Error('nothing to eat in the hand'))
@@ -55,7 +61,7 @@ export function steadyMeals(bot) {
       if (err) reject(err); else resolve()
     }
     const status = (p) => { if (p.entityId === bot.entity?.id && p.entityStatus === 9) end() }
-    const held = (now) => { if (now?.type !== item.type) end(new Error('something else in the hand')) }
+    const held = (now) => { if (now?.type !== item.type) end(new Error(`something else in the hand: ${now?.name ?? 'nothing'}, asked for by ${asked}`)) }
     const tick = () => { bot.usingHeldItem = true } // the library drops this one with any mob's status
     const gone = () => end(new Error('died'))
     const timer = setTimeout(() => end(new Error('the meal did not end')), 2500)

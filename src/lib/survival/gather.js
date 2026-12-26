@@ -263,6 +263,12 @@ export async function gatherWood(S, n) {
   let pending = null
   let lost = 0 // times we picked up nothing
   let cut = 0 // logs on the ground, not picked up yet
+  // Before the first tree a dozen blocks of earth, ten seconds by hand: without any
+  // there is no wall, and two archers killed a bot with an empty bag in its third minute.
+  if (!inNether(bot) && exposed(bot) && buildBlocks(bot) < 12 && !bestTool(bot, 'pickaxe') && Date.now() - (S.earthAt ?? 0) > 120000) {
+    S.earthAt = Date.now()
+    try { await mine(S, 'dirt', 14, { maxDist: 8, maxMs: 25000, descend: false }) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `earth for a wall: ${err.message}`) }
+  }
   // Not the timbers of a sunken ship: the bot drowned inside one.
   const sunken = (p) => { for (let k = 1; k <= 16; k++) if (LIQ.includes(bot.blockAt(p.offset(0, k, 0))?.name)) return true; return false }
   const good = (p) => !S.bad.has(key(p)) && !liquidNear(bot, p, LIQ) && !sunken(p)

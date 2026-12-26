@@ -796,7 +796,14 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
     await sleep(300)
   }
   if (!h.closed.size) {
+    // The stations come along to the next village: without them the second try ended
+    // before it began.
+    for (const c of h.cells) {
+      const p = c.offset(0, 0, 1)
+      try { if (STATIONS[bot.blockAt(p)?.name]) { await digAt(S, p, { reach: true }); await collectDrops(S, p, 4, 3000) } } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `station at ${p}: ${err.message}`) }
+    }
     S.hall = null
+    crossOff(S)
     throw new Error('nobody moved into the hall')
   }
   return { cells: h.cells.length, taken: h.closed.size, stations: h.stations, at: h.origin }
