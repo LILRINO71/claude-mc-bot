@@ -6,7 +6,7 @@
 // through events; helpers live in src/lib/survival/.
 
 import {
-  Abort, Restart, check, sleep, collectDrops, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
+  Abort, Restart, woodRecipes, check, sleep, collectDrops, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
   attacker, hostiles, waitCombat, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
 import { climb, gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, game, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
@@ -64,6 +64,7 @@ export async function install(bot, log) {
   watchPlaces(bot)
   if (bot.reflex.wall) bot.reflex.wall.auto = () => S.busy
   patchPathfinder(S)
+  if (!bot._woodRecipes) { bot._woodRecipes = true; woodRecipes(bot.registry) }
 
   // Run fn as the bot's current task; returns immediately.
   const task = (name, fn) => bot.actions.startTask(name, async (t) => {

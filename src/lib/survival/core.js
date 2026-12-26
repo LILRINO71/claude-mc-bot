@@ -53,6 +53,18 @@ export const findItem = (bot, pred) => {
   return bot.inventory.items().find((i) => f(i.name))
 }
 export const isLog = (n) => /_(log|wood|hyphae)$|^(stripped_)?(crimson|warped)_stem$/.test(n) // not a melon stem
+// The library knows planks from plain logs only; the game saws stripped ones and wood
+// too. One stood in a mine without a pickaxe, six stripped logs in the bag.
+export function woodRecipes(registry) {
+  for (const [name, { id }] of Object.entries(registry.itemsByName)) {
+    if (!isPlanks(name) || registry.recipes[id]?.length !== 1) continue
+    const [r] = registry.recipes[id]
+    const log = registry.items[r.ingredients?.[0]]?.name
+    if (!log || !isLog(log)) continue
+    const bark = log.replace(/_log$/, '_wood').replace(/_stem$/, '_hyphae')
+    for (const n of [bark, `stripped_${log}`, `stripped_${bark}`]) if (registry.itemsByName[n]) registry.recipes[id].push({ ...r, ingredients: [registry.itemsByName[n].id] })
+  }
+}
 export const isPlanks = (n) => n.endsWith('_planks')
 export const plankEquiv = (bot) => count(bot, isLog) * 4 + count(bot, isPlanks)
 // Planks of each kind that we have or can saw: two kinds do not mix in a recipe.
@@ -1367,10 +1379,15 @@ export async function getTable(S, stack = []) {
   const bot = S.bot
   const id = bot.registry.blocksByName.crafting_table.id
   // With one in the bag no walk is worth it, least of all across a lava pool.
-  let t = bot.findBlock({ matching: id, maxDistance: has(bot, 'crafting_table') ? 6 : 20 })
+  // One that we could not get to is left alone for five minutes: walking to it again for
+  // each variant of each recipe took fifteen seconds a time, for an hour.
+  S.farTables ??= new Map()
+  const p = bot.findBlocks({ matching: id, maxDistance: has(bot, 'crafting_table') ? 6 : 20, count: 8 }).find((q) => !(Date.now() < S.farTables.get(`${q}`)))
+  let t = p && bot.blockAt(p)
   if (t && eyeDist(bot, t.position) > 4) {
     try { await goto(S, new GoalReach(t.position, 3.5), { timeout: 15000, tries: 1 }) } catch (err) {
       if (err instanceof Abort) throw err
+      S.farTables.set(`${t.position}`, Date.now() + 300000)
       t = null // out of reach: one of our own
     }
   }
