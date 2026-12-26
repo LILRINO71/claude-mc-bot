@@ -853,6 +853,18 @@ async function cutBamboo(S, wedged) {
 const nothing = (b) => !b || b.boundingBox === 'empty' && !/_log$|^sugar_cane$|_pressure_plate$/.test(b.name)
 
 // Walk next to a block and dig it. Returns true if it was broken.
+// The block under our own feet, with nothing below it but lava or a deep hole.
+export function holdsUs(bot, pos) {
+  const me = bot.entity.position
+  if (Math.abs(me.x - pos.x - 0.5) > 0.9 || Math.abs(me.z - pos.z - 0.5) > 0.9 || pos.y >= Math.floor(me.y + 0.01) || me.y - pos.y > 3) return false
+  for (let d = 1; d < 5; d++) {
+    const b = bot.blockAt(pos.offset(0, -d, 0))
+    if (!b || b.name === 'lava') return true
+    if (b.boundingBox === 'block' || b.name === 'water') return false
+  }
+  return true
+}
+
 export async function digAt(S, pos, { reach = false } = {}) {
   const bot = S.bot
   check(S)
@@ -869,6 +881,7 @@ export async function digAt(S, pos, { reach = false } = {}) {
     await waitCombat(S)
     block = bot.blockAt(pos)
     if (nothing(block)) return true
+    if (holdsUs(bot, pos)) throw new Error(`${block.name} at ${pos} holds us up over a drop`)
     if (eyeDist(bot, pos) > 5) {
       if (k > 5) throw new Error(`${block.name} out of reach`)
       // a fight moved us away

@@ -6,7 +6,7 @@ import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitComba
 import { exposed, climb, gatherWood, mine, hunt } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
-import { enterPortal, fillBucket, inNether } from './nether.js'
+import { enterPortal, mendPortal, fillBucket, inNether } from './nether.js'
 import { goFar } from './netherite.js'
 import { openChest, walkNear } from './places.js'
 
@@ -72,7 +72,7 @@ async function toPortal(S) {
   await goFar(S, door, () => false, inNether(bot) ? [8, 100] : [-60, 200])
   for (let i = 0; i < 40 && !seen(); i++) await sleep(250)
   const p = seen()
-  if (!p) throw new Error(`the portal at ${door} is gone`)
+  if (!p) return mendPortal(S, new Vec3(door.x, door.y, door.z))
   // Right in front of it and level with it, on either side: from below or from
   // beside the frame nobody gets in.
   const name = (q) => bot.blockAt(q)?.name

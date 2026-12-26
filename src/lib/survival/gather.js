@@ -162,8 +162,9 @@ export async function climb(S) {
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
   // The digging planner knows the way in no time, where the path search gives up
   // after ten seconds in a big cave. It cannot cross water.
-  if (bestTool(bot, 'pickaxe') && !bot.entity.isInWater) {
-    try { await tunnel(S, (b) => toSky(b, (p) => exposed(b, p))) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `going up: ${err.message}`) }
+  if (!bot.entity.isInWater) {
+    S.climbing = true
+    try { await tunnel(S, (b) => toSky(b, (p) => exposed(b, p))) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `going up: ${err.message}`) } finally { S.climbing = false }
     if (exposed(bot)) return true
     // The drowning reflex takes us to the next pocket of air: from there it can
     // look different.
@@ -194,7 +195,7 @@ export async function climb(S) {
     const clear = (d) => [p.offset(0, 2, 0), p.plus(d).offset(0, 1, 0), p.plus(d).offset(0, 2, 0)]
     // Our own roof must not bring a pile of gravel down on us.
     const buried = [2, 3, 4].every((y) => (y === 2 ? isSolid : (b) => LOOSE.test(b?.name ?? ''))(bot.blockAt(p.offset(0, y, 0))))
-    const ok = (d) => !buried && clear(d).every((c) => bot.blockAt(c) && !LIQ.includes(bot.blockAt(c).name) && !liquidNear(bot, c, LIQ))
+    const ok = (d) => !buried && clear(d).every((c) => bot.blockAt(c) && !LIQ.includes(bot.blockAt(c).name) && !/obsidian$|spawner/.test(bot.blockAt(c).name) && !liquidNear(bot, c, LIQ))
     const open = [dir, ...DIRS.filter((d) => d !== dir)].filter(ok)
     const d = open.find((q) => isSolid(bot.blockAt(p.plus(q)))) ?? open[0]
     let up = false
@@ -772,6 +773,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
     }
     await toolUpkeep(S)
     if (descend) await S.foodGuard?.()
+    if (descend && pick) await S.woodGuard?.()
     if (pick) { await ensurePickaxe(S, spec.tier); await plainPickaxe(S, spec.tier) }
     trail(S)
     await maybeTorch(S)

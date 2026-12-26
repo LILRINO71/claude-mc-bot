@@ -8,6 +8,7 @@
 
 import { check, Abort, sleep, goto, digAt, goals, dangers, waitCombat, isLog, bestTool, Vec3 } from './core.js'
 import { tunnel, near as nearTo } from './tunnel.js'
+import { climb, exposed } from './gather.js'
 
 const PASS = 0
 const SOLID = 1
@@ -326,7 +327,9 @@ export async function followSurface(S, path, careful = false) {
       try {
         // Sky above us, but at the bottom of a gorge or a deep pit: no path
         // search finds a way up the wall in time. Dig steps.
-        if (t.y - bot.entity.position.y > 8 && bestTool(bot, 'pickaxe')) await tunnel(S, (b) => nearTo(b, t, 2))
+        const deep = t.y - bot.entity.position.y > 8
+        if (deep && bestTool(bot, 'pickaxe')) await tunnel(S, (b) => nearTo(b, t, 2))
+        else if (deep && !exposed(bot)) { await climb(S); return false } // the last pickaxe broke in the mine
         else await goto(S, new goals.GoalNear(t.x, t.y, t.z, e === path.length - 1 ? 1 : 2), { timeout: 20000, tries: 1, place: false })
         ok = true
         i = e

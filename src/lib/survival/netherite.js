@@ -52,6 +52,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
     await dropJunk(bot)
     await toolUpkeep(S)
     await S.foodGuard?.()
+    await S.woodGuard?.()
     if (has(bot, 'bucket') && !has(bot, 'water_bucket') && Date.now() - wet > 20000) {
       wet = Date.now()
       try { await fillBucket(S, 48); S.log('survival', 'filled the bucket on the way') } catch (err) { if (err instanceof Abort) throw err }

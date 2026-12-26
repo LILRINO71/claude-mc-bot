@@ -9,7 +9,7 @@ import {
   Abort, Restart, check, sleep, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
   attacker, hostiles, waitCombat, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
-import { gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, game, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
+import { climb, gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, game, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
 import { roam } from '../lib/survival/surface.js'
 import { patchPathfinder } from '../lib/survival/path.js'
 import { tunnel, downTo, near } from '../lib/survival/tunnel.js'
@@ -766,6 +766,22 @@ export async function install(bot, log) {
     if (!inNether(bot)) await stockUp(3)
   }
   S.foodGuard = foodGuard
+
+  // Before the last pickaxe breaks in a mine: up again, as long as it lasts, and
+  // to the trees. One bot stood at y=-19 for an hour with 128 diamonds in the
+  // bag and a single plank.
+  async function woodGuard() {
+    if (inNether(bot) || exposed(bot) || S.fetching || S.woodTrip) return
+    const uses = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe')).reduce((n, i) => n + (i.maxDurability ?? 0) - (i.durabilityUsed ?? 0), 0)
+    const up = 70 - bot.entity.position.y
+    if (uses > 40 + 3 * Math.max(0, up) || plankEquiv(bot) >= 12 || has(bot, 'crafting_table') && (count(bot, 'stick') >= 2 || plankEquiv(bot) >= 4)) return
+    if (!uses) return // too late: whoever needs one goes up by hand
+    if (S.nightShift) throw new Error(`${uses} uses left in our pickaxe and no wood for another: that is for the way up`)
+    log('survival', `${uses} uses left in our pickaxe and no wood for another: up to the trees`)
+    S.woodTrip = true
+    try { if (await climb(S)) await gatherWood(S, 8) } finally { S.woodTrip = false }
+  }
+  S.woodGuard = woodGuard
 
   // Run a phase; on failure, try to fix the cause or move, then retry.
   async function attempt(name, fn, tries = 4) {

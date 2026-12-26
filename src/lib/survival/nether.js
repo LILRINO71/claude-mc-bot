@@ -4,6 +4,7 @@
 import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
 import { tunnel, near, ears, heard, guards, feet as me } from './tunnel.js'
 import { travelToAny } from './surface.js'
+import { goFar, findPool } from './netherite.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 export const inNether = (bot) => /nether/.test(bot.game.dimension)
@@ -421,10 +422,10 @@ async function walk(S, cell, ms = 4000) {
 // When something cut us off, the next call goes on with the same frame unless
 // the bag holds enough for a new one.
 const FRAME = [[-1, 0], [-1, 1], [-1, 2], [0, 3], [1, 3], [2, 0], [2, 1], [2, 2], [1, -1], [0, -1]]
-export async function buildPortal(S) {
+export async function buildPortal(S, { mend = false } = {}) {
   const { bot } = S
   const have = count(bot, 'obsidian')
-  const site = have < 10 ? S.portalAt : portalSite(S)
+  const site = mend || have < 10 ? S.portalAt : portalSite(S)
   if (!site) throw new Error(have < 10 ? `a portal needs 10 obsidian, have ${have}` : 'no solid rock for a portal near by')
   const { o, d } = site // o: left inner cell at the bottom, d: direction to the right one
   const cell = (i, j) => o.offset(d.x * i, j, d.z * i)
@@ -456,6 +457,32 @@ export async function buildPortal(S) {
   }
   await enterPortal(S, cell(0, 0))
   S.portalAt = null
+}
+
+// The portal we came by has gone out, or lost some of its frame: mend it, and
+// through it. Without this a bot gave up all its plans beside three missing blocks.
+export async function mendPortal(S, door) {
+  const { bot } = S
+  let best = null
+  for (const d of [new Vec3(1, 0, 0), new Vec3(0, 0, 1)]) for (let i = -2; i <= 1; i++) for (let y = -3; y <= 1; y++) for (let k = -1; k <= 1; k++) {
+    const o = door.offset(d.x * i + d.z * k, y, d.z * i + d.x * k)
+    const n = FRAME.filter(([a, j]) => name(bot, o.x + d.x * a, o.y + j, o.z + d.z * a) === 'obsidian').length
+    if (n > (best?.n ?? 3)) best = { n, o, d }
+  }
+  S.log('survival', `the portal is out, ${best ? `${10 - best.n} blocks of the frame are missing` : 'and nothing is left of it'}`)
+  const need = best ? 10 - best.n : 10
+  if (count(bot, 'obsidian') < need) {
+    if (inNether(bot)) throw new Error(`the portal at ${door} is gone`)
+    if (!has(bot, 'water_bucket')) await findWater(S)
+    await findPool(S)
+    await getObsidian(S, need)
+  }
+  if (!has(bot, 'flint_and_steel')) await ensureItem(S, 'flint_and_steel', 1)
+  if (best) {
+    await goFar(S, best.o, () => false, inNether(bot) ? [8, 100] : [-60, 200])
+    S.portalAt = { o: best.o, d: best.d }
+  }
+  await buildPortal(S, { mend: !!best })
 }
 
 const DARK = 'the portal does not light'

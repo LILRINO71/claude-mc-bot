@@ -610,11 +610,18 @@ export class SurvivalReflex {
     // Walled in, or swimming against a wall: make a way out.
     const far = safe ? Math.hypot(safe.x + 0.5 - me.position.x, safe.z + 0.5 - me.position.z) : 99
     if (this.lavaSince === this.tickN || far < this.lavaFar - 0.15) { this.lavaFar = far; this.closerAt = this.tickN }
-    if (inLava && (!open || this.tickN - this.closerAt > 20) && this.tickN >= (this.climbAfter ?? 0)) {
+    // The nearest shore can be a cliff, where only a step cut into it gets us out.
+    // One bot swam along such a wall to a flat shore 13 blocks away, and burnt.
+    if (!inLava || this.lavaSince === this.tickN) this.cliff = null
+    if (inLava && (!open || far > 5) && this.tickN % 20 === 0) this.cliff = this.lavaStep(9)
+    const cliffAt = this.cliff ? Math.hypot(this.cliff.c.x + 0.5 - me.position.x, this.cliff.c.z + 0.5 - me.position.z) : 99
+    const nearer = cliffAt < (open ? far - 3 : 99)
+    if (inLava && (!open || nearer || this.tickN - this.closerAt > 20) && this.tickN >= (this.climbAfter ?? 0)) {
       const way = this.lavaStep()
       if (way) { this.climbOut(way); return 'lava' }
       if (!shallow && splash()) return 'lava'
     }
+    if (inLava && nearer) { this.steerTo(this.cliff.c, { jump: true }); return 'lava' }
     if (process.env.DEBUG_LAVA && this.tickN % 5 === 0) this.log('debug', `lava: pos ${me.position.x.toFixed(2)} ${me.position.y.toFixed(2)} ${me.position.z.toFixed(2)} in ${inLava} safe ${safe}`)
     if (safe) this.steerTo(safe, { jump: inLava })
     else {
@@ -629,7 +636,7 @@ export class SurvivalReflex {
   // The cheapest step out of the lava: a block level with the surface, there
   // already or placed by us, with two free or diggable blocks above it and
   // above us, and no lava next to what we open.
-  lavaStep() {
+  lavaStep(r = 3) {
     const bot = this.bot
     const me = bot.entity.position
     const base = me.floored()
@@ -661,7 +668,7 @@ export class SurvivalReflex {
     const beside = (p) => [down, ...SIDES].some((v) => block(p.plus(v)))
     const anchored = (floor, c) => beside(floor) || beside(floor.plus(down)) || beside(c.plus(down))
     let best = null
-    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
       let c = base.offset(dx, 0, dz)
       if (!lava(c) && !lava(c = c.offset(0, -1, 0))) continue
       if ((dx || dz) && !swim(c)) continue

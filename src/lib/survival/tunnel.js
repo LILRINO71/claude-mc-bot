@@ -657,7 +657,8 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
     else {
       try { await ensurePickaxe(S); S.byHand = false } catch (err) {
         // Netherrack gives way to bare hands in two seconds: slow, but not stuck.
-        if (err instanceof Abort || !/nether/.test(bot.game.dimension)) throw err
+        // Stone takes four times as long, so that only on the way out of a mine.
+        if (err instanceof Abort || !/nether/.test(bot.game.dimension) && !S.climbing) throw err
         if (!S.byHand) S.log('survival', 'no pickaxe and nothing to make one of: digging by hand')
         S.byHand = true
       }

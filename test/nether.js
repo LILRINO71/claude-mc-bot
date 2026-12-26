@@ -194,6 +194,24 @@ try {
     return { pass: rows.every((r) => r.out !== null && r.low > 4), rows }
   })
 
+  // Out on a lava lake: a cliff six blocks away, a flat shore fourteen.
+  await scenario('lava_cliff', async () => {
+    const rows = []
+    for (let i = 0; i < 4; i++) {
+      await fresh()
+      await give(['diamond_pickaxe', 'cobblestone 32', 'cooked_beef 8'])
+      for (const [slot, k] of [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']]) await cmd(`item replace entity ${NAME} armor.${slot} with minecraft:diamond_${k}`)
+      const y = -40
+      for (const c of [`fill ${X - 9} ${y - 6} ${Z - 16} ${X + 22} ${y + 8} ${Z + 16} netherrack`, `fill ${X - 6} ${y - 5} ${Z - 14} ${X + 13} ${y - 1} ${Z + 14} lava`, `fill ${X - 6} ${y} ${Z - 14} ${X + 20} ${y + 6} ${Z + 14} air`, `tp ${NAME} ${X + 0.5} ${y - 1} ${Z + 0.5} ${i * 90} 0`]) await cmd(`execute in overworld run ${c}`)
+      const t0 = Date.now()
+      let out = null
+      while (Date.now() - t0 < 30000 && out === null) { await sleep(150); const s = await bot.state(); if (!s.health) break; if ((await pos())?.[1] >= y - 0.05) out = Date.now() - t0 }
+      await sleep(3000)
+      rows.push({ out, hp: (await bot.state()).health, at: await pos() })
+    }
+    return { pass: rows.every((r) => r.out !== null && r.hp > 0), rows }
+  })
+
   // A lava lake under gravel, copied from a world where the bot fell in and
   // died. Rows go south, columns east, levels from the bottom up.
   const LAKE = [
