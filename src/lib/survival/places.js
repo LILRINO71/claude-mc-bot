@@ -3,8 +3,8 @@
 // does see through the ground, as the ore search does.
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, waitCombat, digAt, digBlock, makeRoom, dropJunk, goto, goals, bestTool, liquidNear } from './core.js'
-import { climb, ensurePickaxe, exposed, explore } from './gather.js'
+import { Abort, check, sleep, waitCombat, digAt, digBlock, makeRoom, dropJunk, goto, goals, bestTool, liquidNear, plankEquiv } from './core.js'
+import { climb, ensurePickaxe, exposed, explore, gatherWood } from './gather.js'
 import { roam, travel, travelToAny } from './surface.js'
 import { tunnel, nextTo } from './tunnel.js'
 
@@ -239,6 +239,11 @@ export async function lootPlaces(S, { minutes = 20, kind = null, want = null, ch
     await sleep(50)
     await waitCombat(S)
     await S.nightGuard?.()
+    // Wood for the pickaxes to come, while there are trees: down there are none.
+    if (exposed(bot) && plankEquiv(bot) < 8 && !(Date.now() < S.woodAt)) {
+      S.woodAt = Date.now() + 180000
+      await gatherWood(S, 4).catch((err) => { if (err instanceof Abort) throw err; S.log('survival', `wood for the way: ${err.message}`) })
+    }
     if (!bestTool(bot, 'pickaxe')) await ensurePickaxe(S, 0).catch((err) => { if (err instanceof Abort) throw err })
     const p = chestsKnown(S).find((q) => !kind || kindsAt(bot, q).has(kind))
     try {

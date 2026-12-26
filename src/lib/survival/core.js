@@ -1258,6 +1258,7 @@ async function craftOnce(S, recipe, table) {
     // Start from a clean 2x2 grid and cursor: anything a past click left
     // there would spoil this recipe (the server returns it on close).
     if (!table) await emptyCursor(bot)
+    if (table && bot.blockAt(table.position)?.name !== 'crafting_table') throw new Error('the table is gone')
     // The library waits 20 s for a slot update that came too early to be seen.
     job = bot.craft(recipe, 1, table ?? null)
     await Promise.race([job, sleep(4000).then(() => { throw new Error('crafting took too long') })])
@@ -1357,6 +1358,8 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
       let fails = 0 // in a row: one in a long series is nothing
       while (count(bot, name) < n) {
         check(S)
+        // The table may be gone again by now: seven tries at thin air, five seconds each.
+        if (table && bot.blockAt(table.position)?.name !== 'crafting_table') table = await getTable(S, [...stack, name])
         if (++guard > 64) throw new Error(`craft loop for ${name}`)
         const times = Math.ceil((n - count(bot, name)) / r.result.count)
         if (!fails && !r.outShape) {

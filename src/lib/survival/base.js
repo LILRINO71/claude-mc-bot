@@ -317,8 +317,10 @@ async function seeds(S, n) {
 // What stays on us, and how much of it. The rest goes into the chests.
 // Gold, obsidian and iron are still needed while the Nether lies ahead.
 const NETHER = /obsidian|^gold|^iron_(ingot|block)|^diamond|lapis|netherite|debris|template|_dye|string|flint/
+// Something to make the next pickaxes from too: with all wood, iron and diamonds in the
+// chests one went looting, was without a pickaxe in a cave, and died digging by hand.
 const CARRY = [[/_bed$/, 1], [/_(helmet|chestplate|leggings|boots|sword|pickaxe|axe|shovel|hoe)$|^shield$|^bow$|crossbow|mace|elytra|totem|bucket|flint_and_steel|ender_pearl|golden_apple|firework/, Infinity],
-  [/^cooked_|^bread$|golden_carrot|baked_potato|^(beef|porkchop|mutton|rabbit|chicken)$/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_log$/, 8], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64], [/_seeds$/, 16]]
+  [/^cooked_|^bread$|golden_carrot|baked_potato|^(beef|porkchop|mutton|rabbit|chicken)$/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_(log|stem)$/, 8], [/^stick$/, 16], [/^(diamond|iron_ingot)$/, 12], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64], [/_seeds$/, 16]]
 
 export async function store(S) {
   const { bot } = S
