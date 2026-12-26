@@ -338,7 +338,7 @@ export async function gatherEmeralds(S, want = 32, opts = {}) {
 async function earnEmeralds(S, want, { minutes = 40 } = {}) {
   const { bot } = S
   let empty = 0
-  const end = Date.now() + minutes * 60000
+  let end = Date.now() + minutes * 60000
   let idle = 0
   while (count(bot, 'emerald') < want) {
     check(S)
@@ -363,6 +363,7 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
       try { await sellTo(S, v) } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `${job}: ${err.message}`) }
     }
     const made = count(bot, 'emerald') - before
+    if (made > 0) end = Math.max(end, Date.now() + 20 * 60000) // one short of 32 is no time to give up
     S.log('trade', `emeralds: ${count(bot, 'emerald')} of ${want}`)
     if (count(bot, 'emerald') >= want) break
     idle = made ? 1 : idle + 1
@@ -402,7 +403,8 @@ async function earn(S, jobs, short, idle = 0) {
   // we can bring: sticks first, then coal, then crops.
   const work = [['fletcher', 'fletching_table', /^\d+ stick /], ['toolsmith', 'smithing_table', /^\d+ coal /], ['farmer', 'composter', /^\d+ (wheat|potato|carrot|beetroot) /]]
     .filter(([job]) => job !== 'farmer' || ['wheat', 'potato', 'carrot', 'beetroot'].some((n) => count(bot, n) >= 26))
-  for (const [job, table, good] of jobs.has('none') ? work : []) {
+  // From dusk on they are on the way to bed and take no work.
+  for (const [job, table, good] of jobs.has('none') && (bot.time.timeOfDay < 10800 || bot.time.timeOfDay > 23900) ? work : []) {
     if (idle < 2 && asks.some((o) => good.test(o.t) && doable(bot, o.t))) continue // those we have are sold out: one more of them
     try {
       if (!has(bot, table)) {

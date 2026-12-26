@@ -14,6 +14,7 @@ import { Actions } from '../src/actions.js'
 import { Vec3 } from 'vec3'
 import { createRequire } from 'node:module'
 import { freeze, thaw, remember } from '../src/lib/survival/remember.js'
+import { WallReflex } from '../src/reflex/wall.js'
 import { Recorder } from '../src/recorder.js'
 import { digDownPillar, dropJunk, vacate } from '../src/lib/survival/core.js'
 import { watchGifts } from '../src/lib/survival/loot.js'
@@ -107,6 +108,12 @@ const tests = {
     assert.equal(slots[5], goodHelmet)
     assert.deepEqual(new Set(tossed), new Set([plainHelmet, plainSword]))
     assert.ok(bot.inventory.items().includes(goodSword) && bot.inventory.items().includes(oldSword))
+  },
+  async 'on a trip with a shopping list emeralds and enchanted books stay'() {
+    const slots = ['emerald', 'enchanted_book', 'white_wool'].map((name) => ({ name, type: reg.itemsByName[name].id, count: 1, stackSize: name === 'enchanted_book' ? 1 : 64, enchants: [] }))
+    const out = []
+    await dropJunk({ registry: reg, bagKeeps: /diamond/, inventory: { slots: Array(46).fill(null), items: () => slots, emptySlotCount: () => 0 }, tossStack: async (i) => { out.push(i.name) }, toss: async () => {} })
+    assert.deepEqual(out, ['white_wool'])
   },
   async 'a full bag does not throw out what we are making'() {
     const Item = createRequire(import.meta.url)('prismarine-item')(reg)
@@ -314,6 +321,19 @@ const tests = {
     assert.ok(way.length <= 8, String(way))
     assert.equal(String(way[0]), '(0, 70, 0)')
     for (let i = 1; i < way.length; i++) assert.ok(way[i].distanceTo(way[i - 1]) < 8, String(way))
+  },
+  async 'a wall that finds nothing to hold on to lets the rest of the bot run'() {
+    const bot = { on() {}, entities: {}, health: 20, stopDigging() {}, entity: { position: new Vec3(0.5, 62, 0.5), isInWater: true }, blockAt: (p) => ({ name: 'water', boundingBox: 'empty', position: p }) }
+    const foe = { name: 'drowned', type: 'hostile', isValid: true, position: new Vec3(1.9, 62, 0.5), width: 0.6, height: 1.95 }
+    bot.entities[1] = foe
+    let ticks = 0
+    const wall = new WallReflex(bot, {}, { stones: () => [{ type: 1, count: 64 }], fillCell: async () => false, hold() {}, steerTo() {} }, () => {})
+    const iv = setInterval(() => { ticks++ }, 10)
+    const t0 = Date.now()
+    assert.equal(await wall.close(foe), false)
+    clearInterval(iv)
+    assert.ok(Date.now() - t0 < 3000 && ticks > 5, `${ticks} ticks in ${Date.now() - t0} ms`)
+    assert.equal(wall.afloat(), true)
   },
   'the same failure six times is a problem, five times or old ones are not'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))

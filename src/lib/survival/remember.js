@@ -46,18 +46,29 @@ export function remember(S, dir) {
     log('status', `memory: ${S.home ? `home at ${S.home.floored()}` : 'no home yet'}, ${old.kinds.size} places, ${old.chests.size} chests, ${S.graves.length} graves`)
   }
 
-  const save = () => {
-    if (!on) return
+  // On the way the disk takes its time, and the bot does not wait for it.
+  let writing = false
+  const save = async (last = false) => {
+    if (!on || writing && !last) return
     const now = { emptied: [...S.bad].filter((b) => EMPTIED.test(b)), kinds: bot.places.kinds, chests: bot.places.chests }
     for (const k of KEEP) now[k] = S[k]
     const text = freeze(now)
     if (text === saved) return
     try {
       fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(`${file}.new`, freeze({ age: bot.time.age, ...now }))
-      fs.renameSync(`${file}.new`, file) // a crash in the middle leaves the old one
+      const all = freeze({ age: bot.time.age, ...now })
+      // Into another file first: a crash in the middle leaves the old one.
+      if (last) {
+        fs.writeFileSync(`${file}.last`, all)
+        fs.renameSync(`${file}.last`, file)
+      } else {
+        writing = true
+        await fs.promises.writeFile(`${file}.new`, all)
+        if (!on) return // the last one is newer
+        await fs.promises.rename(`${file}.new`, file)
+      }
       saved = text
-    } catch (err) { log('error', `memory: ${err.message}`) }
+    } catch (err) { log('error', `memory: ${err.message}`) } finally { writing = false }
   }
 
   // The age of the world comes a moment after we do.
@@ -69,5 +80,5 @@ export function remember(S, dir) {
   const first = () => { if (!on && bot.time.age !== null) { load(); on = true } }
   bot.on('time', first)
   first()
-  bot.once('end', () => { clearInterval(timer); save(); on = false })
+  bot.once('end', () => { clearInterval(timer); save(true); on = false })
 }

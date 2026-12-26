@@ -35,6 +35,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
   let fails = 0
   let dir = null
   let wet = 0
+  let trees = 0
   // What is left of the vein we are in: that is taken whole, also when we have
   // enough. Walking to the next one costs far more.
   let vein = []
@@ -50,9 +51,18 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
     if (S.starving?.() && !S.nightShift && !/nether/.test(bot.game.dimension)) await S.stockUp?.()
     await dropJunk(bot)
     await toolUpkeep(S)
+    await S.foodGuard?.()
     if (has(bot, 'bucket') && !has(bot, 'water_bucket') && Date.now() - wet > 20000) {
       wet = Date.now()
       try { await fillBucket(S, 48); S.log('survival', 'filled the bucket on the way') } catch (err) { if (err instanceof Abort) throw err }
+    }
+    // Odd planks of several woods count as wood but make no table: only a pickaxe
+    // in the hand says that we have enough.
+    const pick = !inNether(bot) || !!bestTool(bot, 'pickaxe') || await ensurePickaxe(S).catch((err) => { if (err instanceof Abort) throw err })
+    if (!pick || inNether(bot) && woodLeft(bot) < 3 && Date.now() - trees > 60000) {
+      trees = Date.now()
+      await netherWood(S, pick ? { low: 3, want: 24, range: 48 } : { want: 24, range: 128 })
+      if (!pick) await ensurePickaxe(S).catch((err) => { throw err instanceof Abort ? err : new Error('need a pickaxe, and no tree of the Nether is near') })
     }
     const list = rest().length ? [...vein] : seen().slice(0, 32)
     try {

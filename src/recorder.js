@@ -19,7 +19,33 @@ export class Recorder {
     this.size = 0
     this.lines = new Map() // log text without its numbers -> times seen this second
     this.failures = new Map() // the same for failures -> when, in the last minutes
+    this.queue = [] // [file, text], not on the disk yet
     fs.mkdirSync(dir, { recursive: true })
+    process.on('exit', () => this.flush())
+  }
+
+  // A busy disk once took three seconds for one line, and nothing of the bot ran
+  // meanwhile. So the disk works on its own, one piece at a time and in order.
+  async write(file, text) {
+    this.queue.push([file, text])
+    if (this.writing) return
+    this.writing = true
+    while (this.queue.length) {
+      const [to] = this.queue[0]
+      let n = 0
+      while (this.queue[n]?.[0] === to) n++
+      this.piece = [to, this.queue.splice(0, n).map((q) => q[1]).join('')]
+      try { await fs.promises.appendFile(...this.piece) } catch {}
+      this.piece = null
+    }
+    this.writing = false
+  }
+
+  // At the end, and when a loop never lets the disk have its turn. The piece on
+  // its way may be written twice: better than not at all.
+  flush() {
+    for (const [file, text] of [...(this.piece ? [this.piece] : []), ...this.queue.splice(0)]) try { fs.appendFileSync(file, text) } catch {}
+    this.piece = null
   }
 
   // One log line, from log() in daemon.js.
@@ -34,16 +60,18 @@ export class Recorder {
     const now = new Date().toISOString()
     // A loop that never lets go: the watch below never gets its turn.
     if (n === 300) this.note({ t: now, kind: 'loop', text: `300 times without a pause: ${key.slice(0, 120)}` })
+    if (n >= 300 && n % 300 === 0) this.flush()
     const file = path.join(this.dir, `${this.name}-${now.slice(0, 10)}.log`)
     if (file !== this.file) { this.file = file; this.size = fs.existsSync(file) ? fs.statSync(file).size : 0 }
     const s = `${now.slice(11, 23)} ${kind}: ${text}\n`
     this.size += s.length
-    if (this.size < MAX) try { fs.appendFileSync(file, s) } catch {}
+    if (this.size < MAX) this.write(file, s)
   }
 
-  note(p) { try { fs.appendFileSync(path.join(this.dir, `${this.name}-problems.jsonl`), `${JSON.stringify(p)}\n`) } catch {} }
+  note(p) { this.write(path.join(this.dir, `${this.name}-problems.jsonl`), `${JSON.stringify(p)}\n`) }
 
   problems(n = 20) {
+    this.flush()
     try { return fs.readFileSync(path.join(this.dir, `${this.name}-problems.jsonl`), 'utf8').trim().split('\n').slice(-n).map((l) => JSON.parse(l)) } catch { return [] }
   }
 

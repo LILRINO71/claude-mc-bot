@@ -136,7 +136,7 @@ export async function dropJunk(bot, minFree = 5) {
   if (!bot.bagKeeps) return
   for (const it of bot.inventory.items()) {
     if (bot.inventory.emptySlotCount() >= minFree + 3) return
-    if (bot.bagKeeps.test(it.name) || bot.registry.foodsByName[it.name] || bot.wanted?.(it.name)) continue
+    if (bot.bagKeeps.test(it.name) || PRECIOUS.test(it.name) || bot.registry.foodsByName[it.name] || bot.wanted?.(it.name)) continue
     try { await bot.tossStack(it) } catch {}
   }
 }
@@ -158,7 +158,7 @@ function cheapest(bot) {
     // to stop: whatever is not part of the end goes, single things first.
     (bot.bagKeeps ? items.filter((i) => !PRECIOUS.test(i.name) && !(bot.registry.foodsByName[i.name] && items.filter((o) => bot.registry.foodsByName[o.name]).length < 2) && !(STONES.test(i.name) && stones.length < 2)).sort((a, b) => /pickaxe/.test(a.name) - /pickaxe/.test(b.name) || a.count - b.count)[0] : undefined)
 }
-const PRECIOUS = /netherite|debris|^gold_(ingot|block)$|^diamond(_block)?$|^diamond_(helmet|chestplate|leggings|boots|sword|pickaxe)$|golden_apple|flint_and_steel|shield|totem|crafting_table/
+const PRECIOUS = /netherite|debris|^gold_(ingot|block)$|^diamond(_block)?$|^diamond_(helmet|chestplate|leggings|boots|sword|pickaxe)$|golden_apple|flint_and_steel|shield|totem|crafting_table|^emerald|enchanted_book/
 
 // One free slot at least, for what we came for. False when there is nothing we
 // could do without. `at`: what we want to pick up there, the rest is thrown the
@@ -1268,7 +1268,11 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
     }
     for (const g of ings) score += availability(bot, g.id, g.need)
     return { r, score: score / Math.max(1, ings.length), ings }
-  }).sort((a, b) => b.score - a.score)
+  })
+    // Nuggets out of the ingot, for the ingot out of the nuggets: never from what
+    // we are about to make.
+    .filter(({ ings }) => !ings.some((g) => stack.includes(nameOf(bot, g.id)))).sort((a, b) => b.score - a.score)
+  if (!scored.length) throw new Error(`need ${n - count(bot, name)} ${name}`)
   let lastErr = null
   const others = bot.wanted
   for (const { r, ings } of scored.slice(0, 3)) {

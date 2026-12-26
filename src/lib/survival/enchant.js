@@ -5,8 +5,8 @@
 // bookshelves two blocks away from it (45 books: 135 sugar cane, 45 leather), 3
 // lapis and 3 levels for each piece, and level 30 every time.
 
-import { Abort, check, sleep, count, has, findItem, plankEquiv, ensureItem, placeAt, digAt, collectDrops, dropJunk, makeRoom, waitCombat, pickUpPlaced } from './core.js'
-import { exposed, explore, hunt, game } from './gather.js'
+import { Abort, check, sleep, count, has, findItem, plankEquiv, ensureItem, placeAt, digAt, collectDrops, dropJunk, makeRoom, waitCombat, pickUpPlaced, bestTool } from './core.js'
+import { exposed, explore, hunt, game, gatherWood } from './gather.js'
 import { roam, travelToAny } from './surface.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
 import { getObsidian, findWater, buildPortal } from './nether.js'
@@ -240,13 +240,19 @@ export async function gatherLevels(S, level) {
   const { bot } = S
   const t0 = Date.now()
   const from = bot.experience.level
-  const nether = /nether/.test(bot.game.dimension)
   while (bot.experience.level < level) {
     check(S)
+    const nether = /nether/.test(bot.game.dimension)
     // Redstone and quartz are worth nothing to us: throw them out before they fill the bag.
     for (const i of bot.inventory.items().filter((x) => x.name === 'redstone' || x.name === 'quartz')) { try { await bot.tossStack(i) } catch {} }
     const wants = nether ? { quartz: 220 } : { redstone: 220, lapis_lazuli: count(bot, 'lapis_lazuli') + 64, diamond: count(bot, 'diamond') + 64 }
-    await gatherOres(S, wants, { enough: () => bot.experience.level >= level || count(bot, 'redstone') + count(bot, 'quartz') >= 200, maxMs: 20 * 60000, xp: true })
+    await gatherOres(S, wants, { enough: () => bot.experience.level >= level || count(bot, 'redstone') + count(bot, 'quartz') >= 200, maxMs: 20 * 60000, xp: true }).catch(async (err) => {
+      if (err instanceof Abort || !nether || bestTool(bot, 'pickaxe')) throw err
+      // Without a pickaxe there is no quartz: wood from home, and the ores there.
+      S.log('survival', `${err.message}: home for wood`)
+      await throughPortal(S)
+      await gatherWood(S, 8)
+    })
   }
   S.log('survival', `level ${from} to ${bot.experience.level} in ${Math.round((Date.now() - t0) / 1000)} s`)
 }

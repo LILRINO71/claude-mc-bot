@@ -759,9 +759,13 @@ export async function install(bot, log) {
   S.stockUp = stockUp
 
   async function foodGuard() {
-    if (bot.food > 12 || foodCount(bot) > 0) return
-    try { await hunt(S, undefined, 24) } catch (err) { if (err instanceof Abort) throw err }
+    if (bot.food > 12 || foodCount(bot) > 0 || S.stocking || S.fetching || S.guarding) return
+    try { if (await hunt(S, undefined, 24)) return } catch (err) { if (err instanceof Abort) throw err }
+    // From the deepest mine it takes five minutes to the next cow. One who went
+    // when the last heart was gone starved on the way.
+    if (!inNether(bot)) await stockUp(3)
   }
+  S.foodGuard = foodGuard
 
   // Run a phase; on failure, try to fix the cause or move, then retry.
   async function attempt(name, fn, tries = 4) {

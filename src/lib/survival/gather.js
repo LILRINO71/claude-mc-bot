@@ -346,7 +346,8 @@ export async function ensurePickaxe(S, minTier = 0) {
   // In the Nether wood is what runs out: iron lasts twice as long on the same sticks.
   if (count(bot, 'iron_ingot') >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
   opts.push('wooden_pickaxe')
-  if (count(bot, 'diamond') >= 3) opts.push('diamond_pickaxe')
+  // The last wood on that side goes into the one that lasts twelve times as long.
+  if (count(bot, 'diamond') >= 3) opts[inNether(bot) && plankEquiv(bot) < 12 ? 'unshift' : 'push']('diamond_pickaxe')
   for (const name of opts.filter((n) => tierOf(n) >= minTier)) {
     try {
       await ensureItem(S, name, 1)
@@ -770,6 +771,7 @@ async function digFor(S, what, n, { maxDist = 32, maxMs = 8 * 60000, side = null
       continue
     }
     await toolUpkeep(S)
+    if (descend) await S.foodGuard?.()
     if (pick) { await ensurePickaxe(S, spec.tier); await plainPickaxe(S, spec.tier) }
     trail(S)
     await maybeTorch(S)

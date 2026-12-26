@@ -43,7 +43,7 @@ export class WallReflex {
     if (this.busy || this.combat.eatingGapple || bot.health <= 0 || Date.now() < this.after || bot.hazard === 'lava' || bot.hazard === 'fall') return
     const archer = (this.on || this.auto?.() || bot.actions?.task) && !this.combat.explicit && this.shot()
     const from = archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
-    if (!from) return
+    if (!from || this.afloat()) return
     const open = this.open().length
     const stones = this.survival.stones().reduce((n, i) => n + i.count, 0)
     if (open && stones <= open && Date.now() - (this.told ?? 0) > 10000) { this.told = Date.now(); this.log('survival', `${from.name} at ${from.position.distanceTo(this.bot.entity.position).toFixed(1)}: ${stones} blocks do not close ${open} gaps`) }
@@ -95,6 +95,15 @@ export class WallReflex {
     this.shots = []
     for (const e of Object.values(this.bot.entities)) if (ARCHER.test(e.name ?? '')) this.combat.ignored?.set(e.id, Date.now() + 30000)
     this.combat.dropTarget?.()
+  }
+
+  // Swimming, with nothing under us and nothing beside: no block holds here, and
+  // whoever tries it gets hit all the time. That is a case for the sword.
+  afloat() {
+    const f = this.feet()
+    // Bobbing, we are above the water half of the time.
+    const wet = [f, f.offset(0, -1, 0)].some((p) => this.bot.blockAt(p)?.name === 'water')
+    return wet && ![new Vec3(0, -1, 0), ...SIDES].some((d) => this.bot.blockAt(f.plus(d))?.boundingBox === 'block')
   }
 
   // auto(): is a task running that wants to be left alone? Then a group that our
@@ -397,10 +406,16 @@ export class WallReflex {
           // A hit or a fight moves us off the middle, or into another cell.
           await this.centre()
           p = next()
-          if (!p) continue
+          if (!p) { await sleep(15); continue }
+          const began = Date.now()
           const ok = await survival.fillCell(this.blockFor(p, left.length === 1))
           if (process.env.DEBUG_WALL) this.log('debug', `wall ${p}: ${ok ? 'closed' : 'refused'} at ${Date.now() - t0} ms, us at ${bot.entity.position.x.toFixed(2)} ${bot.entity.position.y.toFixed(2)} ${bot.entity.position.z.toFixed(2)}, holding ${bot.heldItem?.name}`)
-          if (!ok && !this.inWay(p, 0.7)) failed.set(String(p), (failed.get(String(p)) ?? 0) + 1)
+          // A no that comes at once, nothing there to hold on to, does not get
+          // better by asking again: this went round for eight seconds without
+          // letting anything else run, while two drowned killed us.
+          const at = Date.now() - began < 5
+          if (!ok && (at || !this.inWay(p, 0.7))) failed.set(String(p), (failed.get(String(p)) ?? 0) + 1)
+          if (!ok && at) await sleep(15)
         } else {
           pause = 1500 // no way out: time for the sword, or a golden apple
           break

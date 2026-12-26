@@ -237,6 +237,8 @@ try {
     await cmd(`clear ${NAME}`)
     await cmd(`execute in the_nether run tp ${NAME} ${x} ${y} ${z}`)
     await sleep(4000)
+    // What a run before us left behind: only now, with us there, is it loaded.
+    await cmd('execute in the_nether run kill @e[type=piglin_brute]')
     for (const c of [`fill ${x - 1} ${y - 1} ${z - 1} ${x + 1} ${y + 3} ${z + 1} netherrack`, `fill ${x} ${y} ${z} ${x} ${y + 1} ${z} air`, `tp ${NAME} ${x + 0.5} ${y} ${z + 0.5}`]) await cmd(`execute in the_nether run ${c}`)
     await cmd(`gamemode survival ${NAME}`)
     await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
@@ -264,6 +266,37 @@ try {
       rows.push({ place, n, alive, low, end: (await bot.state()).health })
     }
     return { pass: rows.every((r) => r.low > 6), rows }
+  })
+
+  // Drowned round us in deep water, where no block of a wall has anything to hold
+  // on to. `froze`: the longest time without an answer, in ms.
+  await scenario('drowned', async () => {
+    await fresh()
+    const rows = []
+    for (let i = 0; i < Number(process.env.N ?? 4); i++) {
+      for (const c of [`fill ${X - 9} 190 ${Z - 9} ${X + 9} 200 ${Z + 9} stone`, `fill ${X - 8} 191 ${Z - 8} ${X + 8} 200 ${Z + 8} water`, `clear ${NAME}`]) await cmd(c)
+      await give(['diamond_sword', 'shield', 'cobblestone 64', 'cooked_beef 16', 'diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'diamond_boots'])
+      await cmd(`effect give ${NAME} minecraft:instant_health 1 10`)
+      await cmd(`tp ${NAME} ${X + 0.5} 200 ${Z + 0.5}`)
+      await sleep(1500)
+      await bot.act('walls', { on: true })
+      for (const [x, z] of [[4, 0], [-3, 3], [0, -4]]) await cmd(`summon drowned ${X + x} 199 ${Z + z} {PersistenceRequired:1b}`)
+      let low = 20
+      let froze = 0
+      const t0 = Date.now()
+      for (let left = 3; left && Date.now() - t0 < 45000;) {
+        await sleep(250)
+        const t = Date.now()
+        low = Math.min(low, (await bot.state()).health)
+        froze = Math.max(froze, Date.now() - t)
+        left = num(await cmd(`execute positioned ${X} 195 ${Z} if entity @e[type=drowned,distance=..20]`), /ount: (\d+)/) || 0
+      }
+      rows.push({ low, froze, s: Math.round((Date.now() - t0) / 1000) })
+      await bot.act('walls', { on: false })
+      await cmd('kill @e[type=drowned]')
+    }
+    await cmd(`fill ${X - 9} 190 ${Z - 9} ${X + 9} 201 ${Z + 9} air`)
+    return { pass: rows.every((r) => r.low > 6 && r.froze < 1500), rows }
   })
 
   await scenario('debris', async () => {
