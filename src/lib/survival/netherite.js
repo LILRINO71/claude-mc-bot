@@ -2,8 +2,8 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, plainPickaxe, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
-import { ORES, ensurePickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { ORES, ensurePickaxe, plainPickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { leaveNether, throughPortal } from './base.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'

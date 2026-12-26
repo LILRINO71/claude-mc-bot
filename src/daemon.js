@@ -4,6 +4,7 @@
 //
 // Usage: node src/daemon.js [--host localhost] [--port 25565] [--name ClaudeBot]
 //        [--control 3070] [--memory memory|off] [--logs logs|off]
+//        [--auth microsoft]: play with a real account, for servers that check it
 
 import mineflayer from 'mineflayer'
 import pathfinderPkg from 'mineflayer-pathfinder'
@@ -23,6 +24,7 @@ import { Actions } from './actions.js'
 import { startControl } from './control.js'
 import { Recorder } from './recorder.js'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -36,6 +38,7 @@ const cfg = {
   username: args.name ?? process.env.MC_NAME ?? 'ClaudeBot',
   control: Number(args.control ?? process.env.BOT_CONTROL_PORT ?? 3070),
   version: args.version ?? '1.21.11',
+  auth: args.auth ?? 'offline',
   memory: args.memory ?? process.env.BOT_MEMORY ?? 'memory', // a folder, or off
   logs: args.logs ?? process.env.BOT_LOGS ?? 'logs', // the same
   team: new Set((args.team ?? '').split(',').filter(Boolean)), // names we fight beside
@@ -80,7 +83,11 @@ function createBot() {
     port: cfg.port,
     username: cfg.username,
     version: cfg.version,
-    auth: 'offline',
+    auth: cfg.auth,
+    // The sign-in is kept outside the project, where it cannot be committed.
+    profilesFolder: path.join(os.homedir(), '.claude-mc-bot-login'),
+    // On the screen only: the logs and the brain have no business with it.
+    onMsaCode: (c) => console.log(`\nSIGN IN: open ${c.verification_uri} and enter the code ${c.user_code}\n`),
     hideErrors: false,
   })
   // Biome names in the server's order; mineflayer only gives their numbers.
@@ -139,11 +146,18 @@ function createBot() {
     log('chat', `<${username}> ${message}`)
   })
   bot.on('death', () => log('status', 'died'))
-  bot.on('kicked', (reason) => log('status', `kicked: ${typeof reason === 'string' ? reason : JSON.stringify(reason)}`))
+  let replaced = false
+  bot.on('kicked', (reason) => {
+    const why = typeof reason === 'string' ? reason : JSON.stringify(reason)
+    replaced = why.includes('duplicate_login')
+    log('status', `kicked: ${why}`)
+  })
   bot.on('error', (err) => log('error', err.message))
   bot.on('end', (reason) => {
     unfinished = me.actions?.order ?? unfinished
     if (me.actions?.task) me.actions.task.aborted = true // or it goes on with a dead connection
+    // The owner logged in on the same account: coming back would throw them out.
+    if (replaced && cfg.auth !== 'offline') { log('status', 'the owner is playing on this account: the bot stays away'); setTimeout(() => process.exit(0), 200); return }
     log('status', `disconnected (${reason}); reconnecting in ${reconnectDelay / 1000}s`)
     setTimeout(createBot, reconnectDelay)
     reconnectDelay = Math.min(reconnectDelay * 2, 60000)

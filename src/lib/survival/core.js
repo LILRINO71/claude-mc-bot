@@ -753,15 +753,6 @@ export function plainStoneTool(bot, block, tool) {
 // Equip the fastest tool that can harvest `block`. Returns false when the
 // block needs a tool we do not have.
 export const silky = (bot, i) => enchantsOf(bot, i).some((e) => e.name === 'silk_touch')
-// Before digging for what falls out: a pickaxe without Silk Touch.
-export async function plainPickaxe(S, tier) {
-  const { bot } = S
-  const picks = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe') && tierOf(i.name) >= tier)
-  if (!picks.length || picks.some((i) => !silky(bot, i))) return
-  const k = tier >= 2 ? 'iron_pickaxe' : tier === 1 && cobbleCount(bot) >= 3 ? 'stone_pickaxe' : 'wooden_pickaxe'
-  S.log('survival', `our pickaxe has Silk Touch: a ${k} for this`)
-  await ensureItem(S, k, count(bot, k) + 1)
-}
 export async function equipFor(S, block) {
   const bot = S.bot
   let tool = null

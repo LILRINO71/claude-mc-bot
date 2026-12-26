@@ -3,7 +3,7 @@
 
 import { tunnel, nextTo, downTo, near, feet, toSky } from './tunnel.js'
 import {
-  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, plainPickaxe, tierOf, bestTool, dropJunk, makeRoom,
+  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, silky, smelt, tierOf, bestTool, dropJunk, makeRoom,
   goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
@@ -356,6 +356,29 @@ export async function ensurePickaxe(S, minTier = 0) {
     } catch (err) { if (err instanceof Abort) throw err }
   }
   throw new Error(`need a pickaxe of tier ${minTier}`)
+}
+
+// Before digging for what falls out: a pickaxe without Silk Touch. For iron we
+// may have to dig the iron first, with a stone one.
+export async function plainPickaxe(S, tier) {
+  const { bot } = S
+  const picks = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe') && tierOf(i.name) >= tier)
+  if (!picks.length || picks.some((i) => !silky(bot, i))) return
+  const k = tier >= 2 ? 'iron_pickaxe' : tier === 1 && cobbleCount(bot) >= 3 ? 'stone_pickaxe' : 'wooden_pickaxe'
+  S.log('survival', `our pickaxe has Silk Touch: a ${k} for this`)
+  if (k === 'iron_pickaxe' && count(bot, 'iron_ingot') < 3) {
+    const short = 3 - count(bot, 'iron_ingot') - count(bot, 'raw_iron')
+    if (short > 0) await mine(S, 'iron', short)
+    await smelt(S, 'raw_iron', 3 - count(bot, 'iron_ingot'))
+    await pickUpPlaced(S, 'furnace')
+  }
+  try { await ensureItem(S, k, count(bot, k) + 1) } catch (err) {
+    // Odd planks of several woods make no crafting table.
+    if (err instanceof Abort || !/_(planks|log)|stick|crafting_table/.test(err.message)) throw err
+    await gatherWood(S, 2)
+    await ensureItem(S, k, count(bot, k) + 1)
+  }
+  await pickUpPlaced(S, 'crafting_table')
 }
 
 // ---------- mining ----------

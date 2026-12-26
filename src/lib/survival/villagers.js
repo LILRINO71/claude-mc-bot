@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv, waitCombat, ensureItem, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
+import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, plankEquiv, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -71,6 +71,7 @@ export async function openTrades(S, v) {
     return w
   } catch (err) {
     bot.handBusy = false
+    bot._client.removeAllListeners('trade_list') // mineflayer leaves one behind for every window that did not open
     if (bot.currentWindow) bot.closeWindow(bot.currentWindow)
     throw err
   }
@@ -376,7 +377,7 @@ async function earn(S, jobs, short) {
     return
   }
   if (buys('coal')) { await mine(S, 'coal', 30); return }
-  if (buys('iron_ingot')) { await mine(S, 'iron', 16); await ensureItem(S, 'iron_ingot', count(bot, 'iron_ingot') + 12); return }
+  if (buys('iron_ingot')) { await mine(S, 'iron', 16); await smelt(S, 'raw_iron', 16); await pickUpPlaced(S, 'furnace'); return }
   S.log('trade', 'waiting for them to restock')
   for (const end = Date.now() + 60000; Date.now() < end;) { check(S); await waitCombat(S); await sleep(500) }
 }

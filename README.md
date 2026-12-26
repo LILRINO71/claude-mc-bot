@@ -27,6 +27,12 @@ npm install
    npm run bot -- --host 127.0.0.1 --port 25570
    ```
 
+   For a server that checks accounts, add `--auth microsoft`. The first time
+   it prints a Microsoft link and a code: sign in there with the account that
+   should play. The sign-in is kept in `.claude-mc-bot-login` in your home
+   folder; delete that folder to sign out. When you log in on the same account
+   yourself, the bot leaves and stays away.
+
 2. Let Claude play, in a second window:
 
    ```
