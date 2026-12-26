@@ -59,7 +59,7 @@ export class Recorder {
       const c = bot.reflex.combat
       const his = c.foe.seen.get(fight.name)
       if (his) log('fight', `${fight.name} used ${his.pops} totems, ${his.apples} apples, ${his.pearls} pearls`)
-      const used = Object.entries({ swaps: c.stats.swaps, smash: c.tricks.stats.smash, dive: c.tricks.stats.dive, lunge: c.tricks.stats.lunge, shots: c.bow.shots, pearls: c.pearls.thrown, apples: c.stats.gapples, pops: c.stats.totemPops, swings: c.stats.swings })
+      const used = Object.entries({ swaps: c.stats.swaps, smash: c.tricks.stats.smash, dive: c.tricks.stats.dive, lunge: c.tricks.stats.lunge, shots: c.bow.shots, webs: c.webs.placed, cuts: c.webs.cuts, pearls: c.pearls.thrown, apples: c.stats.gapples, pops: c.stats.totemPops, swings: c.stats.swings })
         .map(([k, v]) => `${k} ${v - fight.was[k]}`).join(', ')
       log('fight', `over with ${fight.name}: ${how}, ${((Date.now() - fight.from) / 1000).toFixed(0)} s, dealt ${fight.dealt.toFixed(0)}, taken ${fight.taken.toFixed(0)}, ${used}`)
       fight = null
@@ -74,7 +74,7 @@ export class Recorder {
       const c = bot.reflex.combat
       fight = {
         id: e.id, name: e.username, from: Date.now(), seen: Date.now(), dealt: 0, taken: 0, gainAt: Date.now(), hp: bot.health, his: c.healthOf(e),
-        was: { swaps: c.stats.swaps, smash: c.tricks.stats.smash, dive: c.tricks.stats.dive, lunge: c.tricks.stats.lunge, shots: c.bow.shots, pearls: c.pearls.thrown, apples: c.stats.gapples, pops: c.stats.totemPops, swings: c.stats.swings },
+        was: { swaps: c.stats.swaps, smash: c.tricks.stats.smash, dive: c.tricks.stats.dive, lunge: c.tricks.stats.lunge, shots: c.bow.shots, webs: c.webs.placed, cuts: c.webs.cuts, pearls: c.pearls.thrown, apples: c.stats.gapples, pops: c.stats.totemPops, swings: c.stats.swings },
       }
       log('fight', `with ${e.username}, ${e.position.distanceTo(bot.entity.position).toFixed(0)} blocks away`)
     }

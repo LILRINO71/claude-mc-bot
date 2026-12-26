@@ -19,6 +19,7 @@ import { Bow } from './bow.js'
 import { Pearls } from './pearls.js'
 import { Foe } from './foe.js'
 import { Tricks } from './tricks.js'
+import { Webs } from './webs.js'
 import { Vec3 } from 'vec3'
 import { smashSlotForHit } from './mace.js'
 import { enchantLevel } from '../lib/enchants.js'
@@ -105,7 +106,7 @@ const shotLead = (e) => {
   return { crossbow: 99, trident: 26 }[e.equipment?.[0]?.name] ?? 12
 }
 // What a fight needs in the hotbar.
-const FIGHT_ITEM = /sword|mace|bow|trident|shield|totem|apple|pearl|bucket|potion|wind_charge/
+const FIGHT_ITEM = /sword|mace|bow|trident|shield|totem|apple|pearl|bucket|potion|wind_charge|cobweb/
 
 // Vanilla numbers: attack damage of what is in the hand, armor points, and what
 // is left of a hit after them. `guard`: levels of Protection on all four pieces.
@@ -140,7 +141,7 @@ export class CombatReflex {
     this.walk = false // a task walks us to the target on a path
     this.enabled = true
     this.autoDefend = true // fight hostiles that threaten us even with no order
-    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, swap: true, bow: true, tricks: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
+    this.cfg = { defendRadius: 6, rangedRadius: 14, creeperRadius: 8, useShield: true, crits: true, gapple: true, combo: true, swap: true, webs: true, bow: true, tricks: true, fastStun: true, kite: process.env.COMBAT_KITE !== '0' }
     this.rng = process.env.COMBAT_SEED ? makeRng(Number(process.env.COMBAT_SEED)) : Math.random
     this.lastHurt = new Map() // entity id -> tick it was last hurt
     this.shutOut = new Map() // creeper id -> how often we shut it out
@@ -179,6 +180,7 @@ export class CombatReflex {
     this.pearls = new Pearls(this)
     this.foe = new Foe(this, usingItem)
     this.tricks = new Tricks(this)
+    this.webs = new Webs(this)
     this.hunting = false // hunt() runs: it brings us to the target when we lose touch
     this.fightBack = false // that hunt is our own idea, not an order
     this.awaySince = null // tick we began to get clear of a player to eat
@@ -394,11 +396,13 @@ export class CombatReflex {
     const { slots } = this.bot.inventory
     const mine = slots.slice(5, 9)
     const his = (t.equipment ?? []).slice(2, 6)
-    const ours = this.chooseWeapon({ target: t, kind: 'player' })
     const level = (i, name) => enchantLevel(this.bot, i, name)
     const hit = (i) => { const s = level(i, 'sharpness'); return weaponDamage(i?.name) + (s ? 0.5 * s + 0.5 : 0) }
     const guard = (items) => items.reduce((n, i) => n + level(i, 'protection'), 0)
-    const need = this.healthOf(t) / hurtOf(hit(ours), armor(his), his, guard(his))
+    // The best we have in the bag, not what we hold: the axe and the mace do their
+    // part by a swap. By the sword alone a player with an axe looked too strong.
+    const ours = Math.max(...[null, ...this.bot.inventory.items()].map((i) => hurtOf(hit(i), armor(his), his, guard(his), level(i, 'breach'))))
+    const need = this.healthOf(t) / ours
     const needs = health / hurtOf(hit(t.equipment?.[0]), armor(mine), mine, guard(mine))
     return need > needs * 2
   }
@@ -822,7 +826,8 @@ export class CombatReflex {
     const finish = his <= 4 && his < bot.health && hd < 4 || bot.health > 6 && hd < 6 && this.foe.weak(t)
     // With a pearl it is over in a moment, so go in time: two hits can take 10.
     const pearl = bot.inventory.items().some((i) => i.name === 'ender_pearl')
-    const low = bot.health <= (this.awaySince === null ? 8 : 10) + (pearl ? 2 : 0)
+    // In a web we cannot dodge and he crits: sooner still.
+    const low = bot.health <= (this.awaySince === null ? 8 : 10) + (pearl ? 2 : 0) + (pearl && this.webs.stuck() ? 4 : 0)
     if (!low || finish || !this.cfg.gapple || now < this.awayAfter) { this.awaySince = null; return false }
     if (this.eatingGapple) {
       // He is back before the meal is half done: drop it and go, he hits us through it.
@@ -1356,10 +1361,14 @@ export class CombatReflex {
       return
     }
 
+    // Out of a web before anything else, above all before the bow comes out.
+    const webbed = t.type === 'player' && hd < 12 && this.webs.stuck()
+    if (webbed) { this.bow.stop(); if (this.webs.wash()) return }
+    if (t.type === 'player' && !this.bow.drawn) this.webs.trap(t, hd) // before a smash: he cannot step aside
     if (!this.bow.drawn && this.tricks.tick(t, hd)) return
     // Up to him at once, before he has eaten or healed. Four pearls are for getting away.
     if (t.type === 'player' && !this.bow.drawn && hd > (this.foe.weak(t) ? 6 : 9) && bot.health > 10 && this.pearls.count() > 4 && this.pearls.to(t)) return
-    if (this.bow.tick(t, hd)) return
+    if (!webbed && this.bow.tick(t, hd)) return
     // A path leads us to it: the pathfinder has the keys and the hand, and a jump
     // it has begun is its own to the end.
     if (this.walk && (dist > REACH + 1 || !bot.entity.onGround && !bot.entity.isInWater)) { this.lowerShield(); this.releaseControls(); return }
@@ -1380,6 +1389,7 @@ export class CombatReflex {
     const canCrit = this.cfg.crits && !inWater && !me.isInLava && !this.bot.entity.isInWeb
     const falling = this.sent.falling
     const inReach = dist <= REACH - 0.05
+    const cutting = this.webs.cut(ready && inReach && immuneLeft <= 0, inReach)
     const blocking = kind === 'player' && this.targetBlocking(t)
     // Combo lock: our last hit landed and knocked it off its feet. Chase it in a
     // straight line and chain sprint-knockback hits (charge >= 0.92 is enough for
@@ -1450,11 +1460,11 @@ export class CombatReflex {
       }
       if (kind === 'melee' && hd < this.mobReach(t) + 0.6 && ttr > 2) wantShield = true
     }
-    if (wantShield) this.raiseShield(); else if (now <= this.baitUntil || !(ready && inReach)) this.lowerShield()
+    if (cutting) this.lowerShield(); else if (wantShield) this.raiseShield(); else if (now <= this.baitUntil || !(ready && inReach)) this.lowerShield()
 
     // ---- swing ----
     const charged = ready || (chase && this.cd.charge() >= 0.92)
-    const swingOk = charged && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield && t.equipment?.[0]?.name !== 'crossbow')
+    const swingOk = charged && !cutting && inReach && immuneLeft <= 0 && !this.swapping && !counter && !faceArcher && !(kind === 'ranged' && wantShield && t.equipment?.[0]?.name !== 'crossbow')
     const hasAxe = this.hotbarSlotOf((n) => n.endsWith('_axe')) >= 0
     let swung = false
     if (this.cfg.fastStun && blocking && inReach && hasAxe && !this.swapping && now - this.axeTick > 5) {
@@ -1533,7 +1543,7 @@ export class CombatReflex {
       this.jumpedFor = jumpForCrit && hd < hit + 1.0 && !blocking
       move = {
         forward: hd > hit - 0.3,
-        back: hd < 1.6,
+        back: hd < (this.webs.around(t).length ? 2.4 : 1.6), // not into his web
         sprint: hd > hit - 0.3,
         ...s,
         jump: this.jumpedFor,

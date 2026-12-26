@@ -357,7 +357,7 @@ export function canFight(bot, e, holding = false) {
   const me = bot.entity.position
   const d = e.position.distanceTo(me)
   if (d <= 3.6) return true
-  if (d < 46 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e) && (e.type !== 'player' || bot.reflex.combat.bow.mayShoot())) return true
+  if (d < 46 && bot.reflex.combat.bow?.armed(e) && bot.reflex.combat.canSee(e) && (e.type !== 'player' || bot.reflex.combat.bow.mayShoot(e))) return true
   if (d > (holding ? 14 : 10)) return false
   if (!bot.entity.onGround && !bot.entity.isInWater) return holding
   return !!walkLine(bot, me, groundBelow(bot, e.position))

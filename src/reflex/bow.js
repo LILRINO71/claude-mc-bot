@@ -49,7 +49,11 @@ export class Bow {
   // Running after him did not get us nearer: a few shots, then run again.
   allow(ticks = 90) { this.allowUntil = this.c.cd.tick + ticks }
 
-  mayShoot() { return !this.c.hunting || !!this.drawn || this.c.cd.tick < this.allowUntil }
+  // One who is nearly dead we run down: an arrow a second gives him the time to eat.
+  mayShoot(t) {
+    if (t && !this.drawn && this.c.cd.tick >= this.allowUntil && this.c.bot.health > 10 && this.c.foe.weak(t)) return false
+    return !this.c.hunting || !!this.drawn || this.c.cd.tick < this.allowUntil
+  }
 
   item(pred) { return this.bot.inventory.items().find((i) => pred(i.name)) }
 
@@ -92,7 +96,7 @@ export class Bow {
   wanted(t, hd) {
     if (!this.c.cfg.bow || this.c.shieldUp && !this.drawn) return false
     const player = t.type === 'player'
-    if (player && !this.mayShoot()) return false
+    if (player && !this.mayShoot(t)) return false
     // Swimming with the head out is fine for a shot at one who shoots at us. The
     // other mobs are left alone then: they come to us.
     const wet = player || SHOOTS.test(t.name) ? this.c.wet(this.bot.entity.position.offset(0, 1.52, 0)) : this.bot.entity.isInWater

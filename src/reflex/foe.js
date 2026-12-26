@@ -51,12 +51,12 @@ export class Foe {
 
   bare(t) { const f = this.of(t); return !!f && f.bareAt !== null && this.c.cd.tick - f.bareAt > 20 }
 
-  // Weak right now: he eats and cannot hit us, a totem has just gone, no totem
-  // is left and few hits are, or a piece of his armor is gone.
+  // Weak right now: a hit or two from the next totem, he eats and cannot hit us, a
+  // totem has just gone, none is left, or a piece of his armor is gone.
   weak(t) {
     const f = this.of(t)
     if (!f) return false
     const now = this.c.cd.tick
-    return f.eatAt !== null || now - f.popAt < 30 || this.bare(t) && this.c.healthOf(t) <= 10 || f.pops > 0 && (t.equipment ?? []).slice(2, 6).filter(Boolean).length < 4
+    return this.c.healthOf(t) <= 6 || f.eatAt !== null || now - f.popAt < 30 || this.bare(t) && this.c.healthOf(t) <= 10 || f.pops > 0 && (t.equipment ?? []).slice(2, 6).filter(Boolean).length < 4
   }
 }

@@ -33,7 +33,7 @@ export class Tricks {
   can(t, ground = true) {
     const { bot, c } = this
     const me = bot.entity
-    return c.cfg.tricks && t.type === 'player' && !bot.handBusy && !bot.hazard && (me.onGround || !ground) && !me.isInWater && !t.isInWater && bot.health > 10
+    return c.cfg.tricks && t.type === 'player' && !bot.handBusy && !bot.hazard && (me.onGround || !ground) && !me.isInWater && !t.isInWater && bot.health > 10 && !c.webs.stuck()
   }
 
   canDive(t, hd, ground = true) {
@@ -125,7 +125,7 @@ export class Tricks {
     bot.pathfinder.setGoal(null)
     bot.handBusy = true
     c.log('combat', `${name} at ${t.username ?? t.name}`)
-    const task = { get aborted() { return c.target !== t || !t.isValid || bot.health <= 0 } }
+    const task = { get aborted() { return c.target !== t || !t.isValid || bot.health <= 0 || c.webs.stuck() } }
     move(task).catch((err) => c.log('combat', `${name} failed: ${err.message}`)).finally(() => {
       this.nextAt[name] = c.cd.tick + pause
       this.busy = null

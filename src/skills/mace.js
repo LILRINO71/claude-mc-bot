@@ -218,7 +218,7 @@ export function install(bot, log) {
     let launchY = null
     try {
       if (method === 'wind') {
-        if (!bot.entity.onGround) await until(() => bot.entity.onGround, 40)
+        if (!bot.entity.onGround) await until(() => task.aborted || bot.entity.onGround, 40)
         const l = await chase(task, t)
         if (!l) return { struck: false, reason: task.aborted ? 'aborted' : t.isValid ? 'could not catch up' : 'target gone' }
         launchY = bot.entity.position.y
@@ -258,7 +258,7 @@ export function install(bot, log) {
       if (process.env.MACE_DEBUG) log('debug', `smash result ${result?.reason} missBy ${result?.missBy} d ${hd(bot.entity.position, t.position).toFixed(1)} y ${bot.entity.position.y.toFixed(1)}`)
       // After a wind launch the server ignores the fall down to the launch
       // height, so a miss needs no water clutch unless we drop below that.
-      if (launchY !== null && !result?.struck) await until(() => bot.entity.onGround || bot.entity.position.y < launchY - 2, 60)
+      if (launchY !== null && !result?.struck) await until(() => task.aborted || bot.entity.onGround || bot.entity.position.y < launchY - 2, 60)
       return result ?? { struck: false, reason: 'aborted' }
     } finally {
       mace.diving = false
