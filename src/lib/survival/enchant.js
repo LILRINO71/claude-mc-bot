@@ -349,7 +349,7 @@ export async function diamondMax(S, h) {
         await h.attempt('books', () => gatherBooks(S), 3)
         mark('books')
       }
-      await h.attempt('planks', async () => { const n = shelvesLeft(bot) * 6 + 12; if (plankEquiv(bot) < n) await h.ensureWood(n) }, 5)
+      await h.attempt('planks', async () => { const n = shelvesLeft(bot) * 6 + 64; if (plankEquiv(bot) < n) await h.ensureWood(n) }, 5)
       await h.attempt('table', async () => {
         await ensureItem(S, 'book', booksLeft(bot) + count(bot, 'book'))
         if (tableLeft(bot)) await ensureItem(S, 'enchanting_table', 1)

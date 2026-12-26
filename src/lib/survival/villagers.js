@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount } from './core.js'
+import { Abort, check, sleep, count, has, findItem, isLog, isPlanks, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -30,7 +30,9 @@ const wool = (n) => n.endsWith('_wool')
 // What we hold on to when a villager would buy it: name -> how many stay.
 const RESERVE = [[/^diamond|netherite|^emerald/, Infinity], [/^iron_ingot$/, 12], [/^gold_ingot$/, 12], [/^coal$/, 16], [/^stick$/, 8], [/^flint$/, 1], [/^(bread|cooked_|baked)/, 24],
   [/^arrow$/, 64], [/_(pickaxe|sword|axe|shovel|helmet|chestplate|leggings|boots)$|shield|bow$|bucket|totem/, Infinity], [/^(cobblestone|cobbled_deepslate)$/, 64], [/^(book|leather|paper)$/, 0]]
-const spare = (bot, name) => (bot.wanted?.(name) ? 0 : Math.max(0, count(bot, name) - (RESERVE.find(([r]) => r.test(name))?.[1] ?? 0)))
+// What the errand for emeralds keeps in the bag (wares) is there to be sold.
+const wares = (n) => /^(wheat|potato|carrot|beetroot|stick|coal|hay_block|emerald)$|_table$|composter/.test(n)
+const spare = (bot, name) => ((bot.wanted?.wares ? bot.wanted.others : bot.wanted)?.(name) ? 0 : Math.max(0, count(bot, name) - (RESERVE.find(([r]) => r.test(name))?.[1] ?? 0)))
 
 // { job, level, baby } of a villager.
 export function villagerOf(e) {
@@ -251,24 +253,45 @@ export async function buy(S, item, n = 1, { max = 64 } = {}) {
 const asked = (S) => [...(S.offers?.values() ?? [])].filter((o) => o.at.distanceTo(S.bot.entity.position) < 96)
   .flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
 
+// An offer we can meet: with what we can always make or dig, or hold enough of.
+const doable = (bot, t) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return !!m && (/^(stick|coal|iron_ingot)$/.test(m[2]) || count(bot, m[2]) >= Number(m[1])) }
+// Someone near us has one, sold out or not.
+const suited = (S) => [...(S.offers?.values() ?? [])].some((o) => o.at.distanceTo(S.bot.entity.position) < 96 && o.trades.some((t) => doable(S.bot, t)))
+
 async function toVillage(S) {
   const { bot } = S
   // Out of the mine first: nobody can be walked to from below.
   const above = villagers(bot)[0]
   if (above && !exposed(bot) && above.position.y - bot.entity.position.y > 5) await climb(S)
-  const folk = () => villagers(bot, 48).length
+  const gone = (p) => S.bad.has(`empty ${p.x},${p.z}`)
+  const here = nearestPlace(bot, 'village')
+  const folk = () => (here && here.d < 96 && gone(here) ? 0 : villagers(bot, 48).length)
   // One at the edge of it is not the village: go in once, to where the most live.
   // Not away from one who buys what we can always make or dig.
-  const heart = folk() && folk() < 4 && !asked(S).some((o) => /^\d+ (stick|coal) /.test(o.t)) && nearestPlace(bot, 'village', (q) => q.d > 160 || S.bad.has(`heart ${q.x},${q.z}`))
+  const heart = folk() && folk() < 4 && !asked(S).some((o) => /^\d+ (stick|coal) /.test(o.t)) && nearestPlace(bot, 'village', (q) => q.d > 160 || gone(q) || S.bad.has(`heart ${q.x},${q.z}`))
   if (heart && !S.hall) { S.bad.add(`heart ${heart.x},${heart.z}`); if (heart.d > 24) await walkNear(S, heart, 12) }
-  if (folk()) return
+  if (folk()) { S.folkAt = villagers(bot, 48)[0].position.clone(); return }
+  // Down for gravel or coal we lost sight of them: back to where they were.
+  const last = S.folkAt
+  S.folkAt = null
+  if (last && last.distanceTo(bot.entity.position) < 250 && !(here && here.d < 96 && gone(here))) {
+    if (!exposed(bot)) await climb(S)
+    await walkNear(S, last, 8)
+    if (villagers(bot, 48).length) return
+  }
   if (S.hall) { await walkNear(S, S.hall.cells[0], 8); if (villagers(bot, 48).length) return }
-  await findPlace(S, 'village', { skip: (p) => S.bad.has(`empty ${p.x},${p.z}`) })
+  await findPlace(S, 'village', { skip: gone })
   for (let i = 0; i < 20 && !villagers(bot, 64).length; i++) await sleep(250)
   if (villagers(bot, 64).length) return
-  const p = nearestPlace(bot, 'village')
-  if (p) S.bad.add(`empty ${p.x},${p.z}`)
+  crossOff(S)
   throw new Error('nobody lives here')
+}
+
+// No use to us. Every chunk of a village is a place of its own: all of those round
+// here at once, or the next village is the same one again.
+function crossOff(S) {
+  const gone = (p) => S.bad.has(`empty ${p.x},${p.z}`)
+  for (let p; (p = nearestPlace(S.bot, 'village', gone))?.d < 96;) S.bad.add(`empty ${p.x},${p.z}`)
 }
 
 // Back to one who buys what we hold now. Cutting wood for the fletcher's sticks
@@ -305,7 +328,14 @@ async function takeHay(S, n = 24) {
 // The day begins at 0; they trade from when they get up until they go to bed.
 const awake = (bot) => { const t = bot.time.timeOfDay; return t < 11800 || t > 23900 }
 
-export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
+export async function gatherEmeralds(S, want = 32, opts = {}) {
+  const { bot } = S
+  const others = bot.wanted
+  bot.wanted = Object.assign((n) => wares(n) || !!others?.(n), { wares: true, others }) // two hundred wheat went out as litter
+  try { return await earnEmeralds(S, want, opts) } finally { bot.wanted = others }
+}
+
+async function earnEmeralds(S, want, { minutes = 40 } = {}) {
   const { bot } = S
   let empty = 0
   const end = Date.now() + minutes * 60000
@@ -342,7 +372,12 @@ export async function gatherEmeralds(S, want = 32, { minutes = 40 } = {}) {
       S.log('trade', `nothing to sell: ${err.message}`)
       if (idle > 1) await restock(S)
     }
-    if (idle > 6) throw new Error('nobody buys anything from us')
+    if (idle > (S.hall || suited(S) ? 6 : 3)) {
+      if (S.hall || ++empty > 6) throw new Error('nobody buys anything from us')
+      S.log('trade', 'nobody buys anything from us here: on to the next village')
+      crossOff(S)
+      idle = 0
+    }
   }
   return count(bot, 'emerald')
 }
@@ -366,8 +401,9 @@ async function earn(S, jobs, short, idle = 0) {
   // Give those without work a job, and let them think again until they buy what
   // we can bring: sticks first, then coal, then crops.
   const work = [['fletcher', 'fletching_table', /^\d+ stick /], ['toolsmith', 'smithing_table', /^\d+ coal /], ['farmer', 'composter', /^\d+ (wheat|potato|carrot|beetroot) /]]
+    .filter(([job]) => job !== 'farmer' || ['wheat', 'potato', 'carrot', 'beetroot'].some((n) => count(bot, n) >= 26))
   for (const [job, table, good] of jobs.has('none') ? work : []) {
-    if (idle < 2 && asks.some((o) => good.test(o.t))) continue // those we have are sold out: one more of them
+    if (idle < 2 && asks.some((o) => good.test(o.t) && doable(bot, o.t))) continue // those we have are sold out: one more of them
     try {
       if (!has(bot, table)) {
         if (table === 'fletching_table' && count(bot, 'flint') < 2) {
@@ -380,18 +416,24 @@ async function earn(S, jobs, short, idle = 0) {
         if (Math.max(0, ...planksByKind(bot)) < 8) await gatherWood(S, 3)
         await ensureItem(S, table, 1)
       }
+      await toVillage(S) // the gravel or the wood took us away from them
       const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !S.bad.has(`jobless ${e.id}`))
       if (!v) break
       S.bad.add(`jobless ${v.id}`)
       const a = v.position
       await goto(S, new goals.GoalNear(a.x, a.y, a.z, 3), { timeout: 20000, tries: 1, dig: false })
       const p = v.position.floored()
-      const spot = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]].map(([x, z]) => p.offset(x, 0, z))
-        .find((q) => !q.equals(bot.entity.position.floored()) && bot.blockAt(q)?.name === 'air' && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
-      if (!spot) throw new Error('no room beside him')
+      const round = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]].map(([x, z]) => p.offset(x, 0, z))
+        .filter((q) => !q.equals(bot.entity.position.floored()) && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
+      let spot = round.find((q) => bot.blockAt(q)?.name === 'air')
+      if (!spot) { // he went down a tunnel of ours: a niche in its wall
+        spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => p.offset(x, 0, z)).find((q) => /^(dirt|stone|deepslate|andesite|granite|diorite|sand|gravel|grass_block)$/.test(bot.blockAt(q)?.name) && !liquidNear(bot, q))
+        if (!spot) throw new Error('no room beside him')
+        await digAt(S, spot, { reach: true })
+      }
       await placeAt(S, table, spot)
       S.log('trade', `a ${table} for one without work`)
-      if (await reroll(S, spot, (t) => good.test(show(t)), 8)) return
+      if (await reroll(S, spot, (t) => good.test(show(t)) && doable(bot, show(t)), 8)) return
     } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
   }
   if (jobs.has('fletcher') && buys('stick')) {
@@ -413,6 +455,9 @@ async function earn(S, jobs, short, idle = 0) {
   }
   if (buys('coal')) { await mine(S, 'coal', 30); return }
   if (buys('iron_ingot')) { await mine(S, 'iron', 16); await smelt(S, 'raw_iron', 16); await pickUpPlaced(S, 'furnace'); return }
+  // They all want what we do not have. Without his work station one is free to
+  // learn a trade that suits us, and the hall needs the stations anyway.
+  if (!S.hall && !suited(S) && await freeThem(S)) return
   await restock(S)
 }
 
@@ -429,7 +474,7 @@ async function restock(S) {
 async function takeStations(S, n) {
   const { bot } = S
   const ids = Object.keys(STATIONS).map((k) => bot.registry.blocksByName[k].id)
-  const mineToo = (p) => S.placed.some((q) => q.equals(p))
+  const mineToo = (p) => S.placed.some((q) => q.equals(p)) || S.bad.has(`station ${p}`)
   const found = bot.findBlocks({ matching: ids, maxDistance: 64, count: 40 }).filter((p) => !mineToo(p))
   for (const p of found) {
     check(S)
@@ -440,9 +485,13 @@ async function takeStations(S, n) {
       await digAt(S, p)
       await collectDrops(S, p, 5, 2500)
       S.log('hall', `took the ${name} at ${p}`)
-    } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `${name} at ${p}: ${err.message}`) }
+    } catch (err) { if (err instanceof Abort) throw err; S.bad.add(`station ${p}`); S.log('hall', `${name} at ${p}: ${err.message}`) }
   }
   return held(bot).slice(0, n)
+}
+async function freeThem(S) {
+  const before = held(S.bot).length
+  return (await takeStations(S, 99)).length > before
 }
 const held = (bot) => Object.keys(STATIONS).flatMap((k) => Array(count(bot, k)).fill(k))
 

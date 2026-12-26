@@ -20,7 +20,7 @@ import { findPlace, lootPlaces, watchPlaces } from '../lib/survival/places.js'
 import { remember } from '../lib/survival/remember.js'
 import { perfect, useBooks } from '../lib/survival/books.js'
 import { buy, gatherEmeralds, tradingHall, villagers, villagerOf, sellTo, wantBook } from '../lib/survival/villagers.js'
-import { buildBase, goHome, leaveNether, store, tendField } from '../lib/survival/base.js'
+import { buildBase, goHome, leaveNether, store, tendField, watchWay } from '../lib/survival/base.js'
 import { armourPoints } from '../reflex/wall.js'
 import { fetchLoot, grave, watchDeaths, watchGifts } from '../lib/survival/loot.js'
 import { ORE_INFO, ORE_ALIASES, goBack, harvestCrops, toolUpkeep } from '../lib/survival/extra.js'
@@ -659,6 +659,7 @@ export async function install(bot, log) {
     else if (!bot.actions.task && grave(S)) setTimeout(() => { if (!bot.actions.task) task('get our things back', () => fetchLoot(S)) }, 1500)
   })
   remember(S, bot.memoryDir)
+  watchWay(S)
   // Somebody took us to another dimension: nothing the plan was after is here.
   let world = null
   bot.on('game', () => {

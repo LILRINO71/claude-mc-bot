@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Vec3 } from 'vec3'
 
-const KEEP = ['home', 'field', 'hall', 'portals', 'graves', 'placed', 'library']
+const KEEP = ['home', 'field', 'hall', 'portals', 'way', 'graves', 'placed', 'library']
 const EMPTIED = /^(chest|hidden|pool) /
 
 export const freeze = (value) => JSON.stringify(value, (_, v) => {

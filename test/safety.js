@@ -17,6 +17,7 @@ import { freeze, thaw, remember } from '../src/lib/survival/remember.js'
 import { Recorder } from '../src/recorder.js'
 import { digDownPillar, dropJunk, vacate } from '../src/lib/survival/core.js'
 import { watchGifts } from '../src/lib/survival/loot.js'
+import { stepOn } from '../src/lib/survival/base.js'
 import { enchantsOf } from '../src/lib/enchants.js'
 import { watchDesync } from '../src/reflex/resync.js'
 import { fastSearch } from '../src/reflex/search.js'
@@ -302,6 +303,17 @@ const tests = {
     assert.equal(String(bot.findBlock({ matching: id('anvil'), maxDistance: 4 })?.position), '(31, 100, 31)')
     if (process.env.VERBOSE) console.log(`     ${slow.toFixed(0)} ms before, ${quick.toFixed(0)} ms now`)
     assert.ok(quick < slow / 2, `${slow.toFixed(0)} ms before, ${quick.toFixed(0)} ms now`)
+  },
+  'the way back out of the Nether has every corner and no loops': async () => {
+    const way = []
+    const go = (...ps) => { for (const [x, y, z] of ps) stepOn(way, new Vec3(x, y, z)) }
+    for (let x = 0; x <= 20; x++) go([x, 70 - x, 0])
+    assert.equal(way.length, 7)
+    for (let z = 1; z <= 12; z++) go([20, 50, z])
+    for (let z = 12; z >= 0; z--) go([22, 50, z]) // and back beside it
+    assert.ok(way.length <= 8, String(way))
+    assert.equal(String(way[0]), '(0, 70, 0)')
+    for (let i = 1; i < way.length; i++) assert.ok(way[i].distanceTo(way[i - 1]) < 8, String(way))
   },
   'the same failure six times is a problem, five times or old ones are not'() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-logs-'))

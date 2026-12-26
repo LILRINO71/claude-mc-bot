@@ -20,8 +20,48 @@ export async function leaveNether(S) {
   if (inNether(S.bot)) await throughPortal(S)
 }
 
+// The way we went since we came into the Nether, a point every four blocks and no
+// loops. Between a mine at y=15 and the portal on a hill lies a sea of lava, and a
+// plan straight up ends under it: one bot never got home from there.
+export function watchWay(S) {
+  const { bot } = S
+  let n = 0
+  bot.on('physicsTick', () => {
+    if (++n % 10 || !(bot.health > 0) || !bot.entity.onGround) return
+    if (inNether(bot)) stepOn(S.way ??= [], bot.entity.position.floored())
+    else if (S.way?.length) S.way = []
+  })
+}
+export function stepOn(way, p) {
+  if (way.at(-1)?.distanceTo(p) < 4) return
+  const i = way.findIndex((q) => q.distanceTo(p) < 3)
+  if (i < 0) way.push(p)
+  else way.length = i + 1
+}
+async function wayBack(S) {
+  const { bot } = S
+  const way = [...S.way ?? []]
+  if (way.length < 2) throw new Error('no way back known')
+  const far = (p) => p.distanceTo(bot.entity.position)
+  S.log('survival', `back the way we came: ${way.length} points`)
+  let i = way.reduce((k, p, j) => (far(p) < far(way[k]) ? j : k), 0)
+  for (let failed = 0; ; i = Math.max(0, i - 3)) {
+    try { await tunnel(S, (b) => near(b, way[i], 2), { tries: 4 }); failed = 0 } catch (err) { if (err instanceof Abort || ++failed > 5) throw err }
+    if (!i) return
+  }
+}
+
 // To the other side, by the portal we know on this one.
 export async function throughPortal(S) {
+  if (!inNether(S.bot)) return toPortal(S)
+  try { await toPortal(S) } catch (err) {
+    if (err instanceof Abort || !(S.way?.length > 1)) throw err
+    S.log('survival', `to the portal: ${err.message}`)
+    await wayBack(S)
+    await toPortal(S)
+  }
+}
+async function toPortal(S) {
   const { bot } = S
   // After a restart without a memory any portal in sight will do.
   const door = S.portals?.[bot.game.dimension] ?? bot.findBlock({ matching: bot.registry.blocksByName.nether_portal.id, maxDistance: 128 })?.position
@@ -57,6 +97,7 @@ export async function goHome(S) {
 
 const families = (bot, name) => (name === 'planks' ? count(bot, (n) => n.endsWith('_planks')) : name === 'log' ? count(bot, isLog) : count(bot, (n) => n === name || n.endsWith(`_${name}`)))
 
+const PART = /_(planks|stairs|fence|door|slab|bed)$|^(chest|furnace|crafting_table|torch|ladder)$/
 // Everything the house is made of, from the trees and the rock near by.
 async function houseParts(S) {
   const { bot } = S
@@ -78,13 +119,14 @@ async function houseParts(S) {
   if (!has(bot, 'chest', 4)) await ensureItem(S, 'chest', 4)
   if (!has(bot, 'furnace')) await ensureItem(S, 'furnace', 1)
   if (count(bot, 'torch') < 12) await ensureItem(S, 'torch', 12).catch(quiet)
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 8; i++) {
     const miss = need()
-    const keys = Object.keys(miss).filter((k) => k !== 'log')
+    // The planks last: stairs, doors and fences are sawn out of them.
+    const keys = Object.keys(miss).filter((k) => k !== 'log').sort((a, b) => (a === 'planks') - (b === 'planks'))
     if (!keys.length) break
     try { for (const k of keys) await make(S, k, miss[k]) } catch (err) {
       quiet(err)
-      if (i === 3) throw err
+      if (i === 7) throw err
       S.log('base', `${err.message}: more wood`) // the last trees gave less than we counted on
       await gatherWood(S, 8)
     }
@@ -123,9 +165,15 @@ export async function buildBase(S, { at = null } = {}) {
   await leaveNether(S)
   if (!S.home) {
     if (!exposed(bot)) await climb(S)
-    await houseParts(S)
-    await S.nightGuard?.()
-    const r = await bot.raise(S, { ...HOUSE, ...(at && { at }) })
+    // Out for one more log, a full bag threw the door away: made eight times over.
+    const others = bot.wanted
+    bot.wanted = (n) => PART.test(n) || !!others?.(n)
+    let r
+    try {
+      await houseParts(S)
+      await S.nightGuard?.()
+      r = await bot.raise(S, { ...HOUSE, ...(at && { at }) })
+    } finally { bot.wanted = others }
     const o = new Vec3(r.origin.x, r.origin.y, r.origin.z)
     // The middle of the room, on the floor.
     S.home = o.offset(4, 1, 3)

@@ -6,7 +6,7 @@
 //  - never open a block that touches lava or water;
 //  - never dig straight down unless the landing is known to be solid ground.
 
-import { Abort, check, sleep, waitCombat, equipFor, mealOver, attacker, count, findItem, tierOf, placeAt, dropJunk, bestTool, Vec3 } from './core.js'
+import { Abort, check, sleep, waitCombat, equipFor, mealOver, attacker, count, findItem, tierOf, placeAt, dropJunk, bestTool, digAt, collectDrops, liquidNear, Vec3 } from './core.js'
 import { toolUpkeep, trail } from './extra.js'
 import { ensurePickaxe } from './gather.js'
 
@@ -625,6 +625,27 @@ export async function tunnel(S, makeGoal, { tries = 12, maxNodes, strict = false
   try { return await digWay(S, makeGoal, { tries, maxNodes, strict }) } finally { if (cfg) cfg.holdGround = false }
 }
 
+// The wall against brutes takes ten blocks each time. Dug by hand netherrack drops
+// nothing, so after a while without a pickaxe there were none left, and two brutes
+// killed a bot in full diamond in four seconds.
+async function wallStock(S, n = 32) {
+  const { bot } = S
+  const stones = () => (bot.reflex?.survival?.stones?.() ?? []).reduce((k, i) => k + i.count, 0)
+  if (stones() >= n || Date.now() < (S.stockAt ?? 0)) return
+  S.stockAt = Date.now() + 60000
+  const had = stones()
+  const ids = ['netherrack', 'blackstone', 'basalt'].map((k) => bot.registry.blocksByName[k].id)
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  const floor = Math.floor(bot.entity.position.y + 0.2)
+  for (const p of bot.findBlocks({ matching: ids, maxDistance: 5, count: 200 })) {
+    if (stones() >= n + 8 || attacker(bot) || bot.hazard) break
+    if (p.y < floor || p.offset(0.5, 0.5, 0.5).distanceTo(eye) > 4 || liquidNear(bot, p, ['lava', 'water']) || !bot.canSeeBlock(bot.blockAt(p))) continue
+    try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err }
+  }
+  await collectDrops(S, bot.entity.position.clone(), 5, 4000)
+  S.log('survival', `blocks for a wall: ${had} -> ${stones()}`)
+}
+
 async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
   const bot = S.bot
   let still = 0
@@ -642,6 +663,7 @@ async function digWay(S, makeGoal, { tries, maxNodes, strict }) {
       }
     }
     await dropJunk(bot)
+    if (!S.byHand && /nether/.test(bot.game.dimension) && bestTool(bot, 'pickaxe')) await wallStock(S)
     // let the reflex eat: it needs the hands
     for (let k = 0; k < 60 && S.bot.reflex?.survival?.eating; k++) await sleep(100)
     for (let k = 0; k < 20 && !bot.entity.onGround; k++) await sleep(50)

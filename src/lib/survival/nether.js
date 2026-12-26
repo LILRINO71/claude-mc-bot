@@ -67,7 +67,7 @@ export async function getObsidian(S, n) {
         // What is left lies over lava, where a drop burns. Under water it does not,
         // and the lava below hardens too: that is quicker than another pool.
         const id = bot.registry.blocksByName.obsidian.id
-        if (more() > 0 && bot.findBlocks({ matching: id, maxDistance: 9, count: 60 }).filter((p) => p.y === here.y - 1 && p.distanceTo(here) < 7.5).length >= 2) {
+        if (need() > 0 && bot.findBlocks({ matching: id, maxDistance: 9, count: 60 }).filter((p) => p.y === here.y - 1 && p.distanceTo(here) < 7.5).length >= 2) {
           S.log('survival', 'obsidian: the rest lies over lava, digging it under water')
           // The pool is full of holes by now, some with lava in them.
           if (!(await walk(S, here))) await goto(S, new goals.GoalBlock(here.x, here.y, here.z), { timeout: 10000, tries: 2, dig: false })
@@ -75,7 +75,7 @@ export async function getObsidian(S, n) {
           await sleep(2500)
           post.cell = here
           post.hold = true
-          await digObsidian(S, here, more, post, true)
+          await digObsidian(S, here, need, post, true)
         }
       }
     } catch (err) {
@@ -300,6 +300,7 @@ async function digObsidian(S, here, need, post, deep) {
   const id = bot.registry.blocksByName.obsidian.id
   const tried = new Set()
   const again = new Set()
+  let slips = 0
   const around = (c) => {
     const out = []
     for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
@@ -336,7 +337,10 @@ async function digObsidian(S, here, need, post, deep) {
     tried.add(String(p))
     const had = count(bot, 'obsidian')
     // a dig that starts in the air is timed for the air: five times as long
-    for (let i = 0, still = 0; i < 40 && still < 3; i++) { still = bot.entity.onGround ? still + 1 : 0; await sleep(50) }
+    let still = 0
+    for (let i = 0; i < 60 && still < 3; i++) { still = bot.entity.onGround ? still + 1 : 0; await sleep(50) }
+    if (still < 3 && ++slips > 3) break // no footing here
+    if (still < 3) { tried.delete(String(p)); if (!(await walk(S, post.cell))) await walk(S, here); continue }
     bot.handBusy = true
     try {
       await equipFor(S, bot.blockAt(p))
@@ -354,7 +358,7 @@ async function digObsidian(S, here, need, post, deep) {
 // The water pushes us off, and digging while afloat takes five times as long:
 // step against it every tick. post: { cell, hold }.
 function holdStill(bot, post) {
-  const keys = ['forward', 'back', 'left', 'right']
+  const keys = ['forward', 'back', 'left', 'right', 'jump']
   let held = false
   // Let go when the walk begins: a key left down cancels the opposite one, and
   // then no walk gets anywhere.
@@ -375,6 +379,8 @@ function holdStill(bot, post) {
     bot.setControlState('back', on(-ahead))
     bot.setControlState('left', on(left))
     bot.setControlState('right', on(-left))
+    // Fallen into a hole we dug: out of it. Two bots floated there for minutes.
+    bot.setControlState('jump', p.y < cell.y - 0.2)
   }
   bot.on('physicsTick', tick)
   post.release = release
@@ -392,8 +398,9 @@ async function walk(S, cell, ms = 4000) {
       const dx = cell.x + 0.5 - p.x
       const dz = cell.z + 0.5 - p.z
       const d = Math.hypot(dx, dz)
-      if (d < 0.3) return true
-      const n = new Vec3(p.x + dx / d * Math.min(0.9, d), p.y + 0.2, p.z + dz / d * Math.min(0.9, d)).floored()
+      if (d < 0.3 && p.y > cell.y - 0.3) return true
+      const k = Math.min(0.9, d) / (d || 1)
+      const n = new Vec3(p.x + dx * k, p.y + 0.2, p.z + dz * k).floored()
       const feet = name(bot, n.x, n.y, n.z)
       const under = name(bot, n.x, n.y - 1, n.z)
       const ok = !/lava|fire|magma/.test(feet + under) && (feet === 'water' || under === 'water' || solid(at(bot, n.x, n.y - 1, n.z)))

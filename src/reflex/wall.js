@@ -45,7 +45,9 @@ export class WallReflex {
     const from = archer || (this.on ? this.threat() : this.auto?.() && !this.combat.explicit ? this.group() : null)
     if (!from) return
     const open = this.open().length
-    if (open && this.survival.stones().reduce((n, i) => n + i.count, 0) > open) this.close(from).then((shut) => {
+    const stones = this.survival.stones().reduce((n, i) => n + i.count, 0)
+    if (open && stones <= open && Date.now() - (this.told ?? 0) > 10000) { this.told = Date.now(); this.log('survival', `${from.name} at ${from.position.distanceTo(this.bot.entity.position).toFixed(1)}: ${stones} blocks do not close ${open} gaps`) }
+    if (open && stones > open) this.close(from).then((shut) => {
       if (shut && archer) this.leaveArchers()
       return shut && this.fight()
     }).then(() => this.heal())
