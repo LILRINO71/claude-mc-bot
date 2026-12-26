@@ -2,7 +2,7 @@
 // upgrade template out of a bastion, and the smithing table.
 
 import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
-import { tunnel, near, downTo, ears, heard, guards, feet as me } from './tunnel.js'
+import { tunnel, wallStock, near, downTo, ears, heard, guards, feet as me } from './tunnel.js'
 import { travelToAny } from './surface.js'
 import { goFar, findPool } from './netherite.js'
 
@@ -655,7 +655,11 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
   await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }), { strict })
   await waitCombat(S)
   const wall = bot.reflex?.wall
-  if (wall?.on) wall.looting = p
+  if (wall?.on) {
+    await wallStock(S)
+    if (bot.reflex.survival.stones().reduce((n, i) => n + i.count, 0) < 16) throw new Error('somebody on guard there, and too few blocks for a wall')
+    wall.looting = p
+  }
   const got = {}
   let w = null
   try {

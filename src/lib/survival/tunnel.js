@@ -628,10 +628,12 @@ export async function tunnel(S, makeGoal, { tries = 12, maxNodes, strict = false
 // The wall against brutes takes ten blocks each time. Dug by hand netherrack drops
 // nothing, so after a while without a pickaxe there were none left, and two brutes
 // killed a bot in full diamond in four seconds.
-async function wallStock(S, n = 32) {
+export async function wallStock(S, n = 32) {
   const { bot } = S
   const stones = () => (bot.reflex?.survival?.stones?.() ?? []).reduce((k, i) => k + i.count, 0)
-  if (stones() >= n || Date.now() < (S.stockAt ?? 0)) return
+  // With the last ones gone there is no waiting: three walls in a row took eighty
+  // blocks, and the fourth time a brute stood before nine gaps and three blocks.
+  if (stones() >= n || Date.now() < (S.stockAt ?? 0) - (stones() < 16 ? 50000 : 0)) return
   S.stockAt = Date.now() + 60000
   const had = stones()
   const ids = ['netherrack', 'blackstone', 'basalt'].map((k) => bot.registry.blocksByName[k].id)

@@ -658,6 +658,9 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     } finally {
       clearInterval(watch)
       stat.stop()
+      // A search that failed leaves its goal behind. It looked again with every block
+      // that changed near by, steered against us and let go of all we dug.
+      if (bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null)
       if (process.env.DEBUG_PATH && Date.now() - t0 > 4000) S.log('path', `${goal.constructor.name} ${why ?? lastErr?.message ?? 'ok'} ${((Date.now() - t0) / 1000).toFixed(1)} s ${stat.text()}`)
     }
     if (why === 'abort') throw new Abort()
