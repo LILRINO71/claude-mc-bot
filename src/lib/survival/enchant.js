@@ -120,7 +120,7 @@ export async function gatherBooks(S, { maxMs = 45 * 60000, leather = () => leath
       if (leather() && game(S, LEATHER, 100).length) { await hunt(S, LEATHER, 100); continue }
       // On to new ground, and stop as soon as there is something to take.
       S.roamStop = () => leather() > 0 && game(S, LEATHER, 40).length > 0 || cane() > 0 && canes(S, 48).length > 0
-      try { if (!(await roam(S, 90))) await explore(S, 60) } finally { S.roamStop = null }
+      try { if (!(await roam(S, 90, null, !leather()))) await explore(S, 60) } finally { S.roamStop = null }
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `books: ${err.message}`)

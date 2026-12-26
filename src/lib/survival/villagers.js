@@ -164,10 +164,26 @@ export async function reroll(S, station, good, tries = 20) {
   let others = new Set()
   const workers = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && !others.has(v.id) && v.position.distanceTo(station) < 12).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))
   const at = () => workers()[0]
+  const walled = !!S.hall?.cells.some((c) => c.offset(0, 0, 1).equals(station))
+  let shy = 0 // times in a row that he did not trade
   const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { check(S); await waitCombat(S); if (fn()) return true; await sleep(100) } return false }
   for (let i = 1; i <= tries; i++) {
     // By night nobody looks for work, and one out of work wanders about first.
-    for (let k = 0; k < 8 && !(await until(at, k ? 30000 : 4000)); k++) {
+    for (let k = 0; k < (walled ? 25 : 8) && !(await until(at, walled ? 6000 : k ? 30000 : 4000)); k++) {
+      // Somebody outside has his eye on it and holds it for a minute without ever getting
+      // there. Set down anew, it goes to whoever looks first: the one in the cell in the end.
+      if (walled && k % 2 && !isNight(bot)) {
+        if (k === 1) S.log('trade', `nobody takes the ${table}: ${villagers(bot, 64).map((v) => `${villagerOf(v).job} ${v.position.minus(station).floored()}`).join(' ')}`)
+        // The one in the cell has found other work meanwhile, somewhere near.
+        const sits = villagers(bot, 64).find((v) => inCell(station.offset(0, 0, -1), v))
+        const other = sits && villagerOf(sits).level < 2 && Object.keys(STATIONS).find((n) => STATIONS[n] === villagerOf(sits).job)
+        if (other && other !== table) await takeOne(S, other)
+        await goto(S, new goals.GoalNear(station.x, station.y, station.z, 3), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+        if (bot.blockAt(station)?.name === table) { await digAt(S, station, { reach: true }); await collectDrops(S, station, 5, 3000) }
+        if (!has(bot, table)) await ensureItem(S, table, 1)
+        await putStation(S, table, station)
+        continue
+      }
       // We may stand in the way of the one who has claimed it.
       const d = bot.entity.position.minus(station)
       const f = 5 / Math.max(0.5, Math.hypot(d.x, d.z))
@@ -176,7 +192,17 @@ export async function reroll(S, station, good, tries = 20) {
     }
     if (!at()) throw new Error(`nobody took the ${table}`)
     const v = at()
-    const w = await openTrades(S, v)
+    let w
+    try { w = await openTrades(S, v) } catch (err) {
+      if (err instanceof Abort || shy++ > 4) throw err
+      // He has just lost or found his work. Or the station did not stay where we put it.
+      S.log('trade', `${job}: ${err.message}, the station: ${bot.blockAt(station)?.name}`)
+      await sleep(1000)
+      if (bot.blockAt(station)?.name !== table && has(bot, table)) await putStation(S, table, station)
+      i--
+      continue
+    }
+    shy = 0
     const list = w.trades.map((t) => t)
     noteOffers(S, v, w)
     await closeTrades(S, w)
@@ -580,6 +606,18 @@ async function takeStations(S, n) {
     } catch (err) { if (err instanceof Abort) throw err; S.bad.add(`station ${p}`); S.log('hall', `${name} at ${p}: ${err.message}`) }
   }
   return held(bot).slice(0, n)
+}
+// The nearest station of this kind that nobody needs who has traded, or stands in a full cell.
+async function takeOne(S, name) {
+  const { bot } = S
+  const [p] = bot.findBlocks({ matching: bot.registry.blocksByName[name].id, maxDistance: 48, count: 12 })
+    .filter((q) => !S.bad.has(`station ${q}`) && !keepers(S, 64).some((v) => villagerOf(v).job === STATIONS[name] && v.position.distanceTo(q) < 4))
+  if (!p) return
+  try {
+    await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 20000, tries: 1 })
+    await digAt(S, p)
+    S.log('hall', `took the ${name} at ${p}: the one in the cell worked there`)
+  } catch (err) { if (err instanceof Abort) throw err; S.bad.add(`station ${p}`); S.log('hall', `${name} at ${p}: ${err.message}`) }
 }
 async function freeThem(S) {
   const before = held(S.bot).length

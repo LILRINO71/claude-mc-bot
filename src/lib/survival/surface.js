@@ -276,6 +276,21 @@ function inTheWay(bot, path, i) {
   return now.some((t) => path.slice(i + 1, i + 24).some((c) => Math.abs(c.y - t.y) < 8 && Math.hypot(c.x - t.x, c.z - t.z) < t.r * 0.5))
 }
 
+// Our own wall against an archer still stands round us in the water: the map shows a
+// way between its blocks, and one bot swam against them for the rest of its time.
+async function unwall(S) {
+  const { bot } = S
+  const o = bot.entity.position.floored()
+  let n = 0
+  for (const y of [1, 0]) for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+    const p = o.offset(x, y, z)
+    if (!/^(cobblestone|cobbled_deepslate|netherrack|blackstone)$/.test(bot.blockAt(p)?.name ?? '')) continue
+    try { await digAt(S, p, { reach: true }); n++ } catch (err) { if (err instanceof Abort) throw err }
+  }
+  if (n) S.log('survival', `${n} blocks of our own wall taken away`)
+  return n > 0
+}
+
 // Follow a planned path. Returns true at the end; false when a piece failed
 // (that area then costs more, so the next plan avoids it); 'mobs' when mobs
 // have come into the way.
@@ -337,6 +352,7 @@ export async function followSurface(S, path, careful = false) {
     }
     if (!ok) {
       if (wet(bot) || path[i + 1].water) S.log('survival', `swim stopped at ${bot.entity.position.floored()}, next ${JSON.stringify(path.slice(i, i + 3))}`)
+      if (wet(bot) && await unwall(S)) return false // plan anew from here
       S.blocked ??= new Set()
       for (const c of path.slice(i + 1, i + 8)) S.blocked.add(`${c.x >> 2},${c.z >> 2}`)
       return false
@@ -400,12 +416,39 @@ function barren(bot, x, y, z, like) {
   return !name ? 0 : BARREN.test(name) ? 60 : WOODED.test(name) ? 0 : 30
 }
 
+// Cost of a column for one who looks for a shore: 0 with much of it round there, 90 with none.
+async function shores(S) {
+  const { bot } = S
+  const map = await surfaceMap(S)
+  const seen = new Map()
+  const chunk = (cx, cz) => {
+    const k = `${cx},${cz}`
+    if (seen.has(k)) return seen.get(k)
+    let n = 0
+    for (let x = 1; x < 16; x += 3) for (let z = 1; z < 16; z += 3) {
+      const [X, Z] = [cx * 16 + x, cz * 16 + z]
+      if (map(X, Z)?.kind === SOLID && [[2, 0], [-2, 0], [0, 2], [0, -2]].some(([a, b]) => map(X + a, Z + b)?.kind === WATER)) n++
+    }
+    seen.set(k, n)
+    return n
+  }
+  return (x, z) => {
+    let n = 0
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) n += chunk((x >> 4) + a, (z >> 4) + b)
+    const name = bot.biomeNames?.[bot.world.getBiome(new Vec3(x, 64, z))] ?? ''
+    return 90 - Math.min(90, n * 4) + (/frozen|ice|snowy/.test(name) ? 60 : 0)
+  }
+}
+
 // Go somewhere we have not been: the cheapest place about `dist` blocks away
 // that is not near an earlier stop. Land is much cheaper than water, places
 // with trees are cheaper than ice, and away from where we began is cheaper
 // than back: on an ocean only a steady course finds the shore.
-export async function roam(S, dist = 80, like = null) {
+// `shore`: what we want grows beside water (sugar cane), so follow rivers and coasts,
+// a desert too, and not where the water is frozen.
+export async function roam(S, dist = 80, like = null, shore = false) {
   const bot = S.bot
+  const land = shore ? await shores(S) : null
   S.roamed ??= []
   S.roamed.push(bot.entity.position.clone())
   const o = bot.entity.position.clone()
@@ -416,7 +459,7 @@ export async function roam(S, dist = 80, like = null) {
     const end = await travel(S, (x, z, c) => {
       const far = Math.hypot(x - o.x, z - o.z)
       if (far < d) return null
-      let extra = (c.kind === WATER ? 400 : 0) + barren(bot, x, c.y, z, like)
+      let extra = (c.kind === WATER ? 400 : 0) + (land ? land(x, z) : barren(bot, x, c.y, z, like))
       if (S.roamed.length > 1) extra += Math.max(0, reached - Math.hypot(x - start.x, z - start.z)) * 0.8
       for (const r of S.roamed) extra += Math.max(0, dist * 1.2 - Math.hypot(x - r.x, z - r.z)) * 2
       return extra

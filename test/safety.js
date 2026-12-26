@@ -349,6 +349,24 @@ const tests = {
     assert.deepEqual(r.again(), [])
     fs.rmSync(dir, { recursive: true })
   },
+
+  // A name that is not imported fails only when its line runs: one of them kept a bot
+  // with diamonds from making a new pickaxe.
+  'every exported name that a file uses is imported there': () => {
+    const src = new URL('../src/', import.meta.url)
+    const files = fs.readdirSync(src, { recursive: true }).map(String).filter((f) => f.endsWith('.js'))
+    const code = new Map(files.map((f) => [f, fs.readFileSync(new URL(f.replaceAll('\\', '/'), src), 'utf8').replace(/^\s*\/\/.*$/gm, '').replace(/ \/\/ .*$/gm, '').replace(/'(?:[^'\\\n]|\\.)*'/g, "''")]))
+    const names = new Set([...code.values()].flatMap((c) => [...c.matchAll(/^export (?:async )?(?:const|let|function|class) (\w+)/gm)].map((m) => m[1])))
+    const lost = []
+    for (const [f, c] of code) {
+      for (const n of names) {
+        if (!new RegExp(`(?<![.\\w])${n}\\(`).test(c)) continue
+        const known = new RegExp(`import[^;]*?\\b${n}\\b[^;]*?from|(?:const|let|function|class|async) \\*?${n}\\b|[{,(] *${n} *[,})=]|^ *(?:async |get )?${n}\\([^()]*\\) *\\{`, 'm')
+        if (!known.test(c)) lost.push(`${f}: ${n}`)
+      }
+    }
+    if (lost.length) throw new Error(lost.join(', '))
+  },
 }
 
 let failed = 0

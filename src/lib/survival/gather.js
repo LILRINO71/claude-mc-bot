@@ -3,7 +3,7 @@
 
 import { tunnel, nextTo, downTo, near, feet, toSky } from './tunnel.js'
 import {
-  check, Abort, sleep, count, has, findItem, isLog, COBBLE, cobbleCount, silky, smelt, tierOf, bestTool, dropJunk, makeRoom,
+  check, Abort, sleep, count, has, findItem, isLog, plankEquiv, COBBLE, cobbleCount, silky, smelt, tierOf, bestTool, dropJunk, makeRoom,
   goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
