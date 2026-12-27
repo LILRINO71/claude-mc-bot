@@ -22,7 +22,7 @@ const LOOKS_ALONG = /(_stairs|_door|_bed|_fence_gate|^campfire|^soul_campfire|^o
 // everything else (chest, furnace, trapdoor...) turns towards the player
 
 // Right-clicking these opens or uses them, unless we sneak.
-export const USABLE = /_bed$|crafting_table|furnace|smoker|chest|barrel|_door$|trapdoor|_gate$|button|lever|anvil|loom|grindstone|stonecutter|cartography_table|smithing_table|enchanting_table|shulker_box|hopper|dispenser|dropper|crafter|bell|lectern|beacon|note_block|jukebox|composter|campfire|flower_pot|sign$/
+export const USABLE = /_bed$|crafting_table|furnace|smoker|chest|barrel|_door$|trapdoor|_gate$|button|lever|anvil|loom|grindstone|stonecutter|cartography_table|smithing_table|enchanting_table|brewing_stand|shulker_box|hopper|dispenser|dropper|crafter|bell|lectern|beacon|note_block|jukebox|composter|campfire|flower_pot|sign$/
 // These need the block under them.
 const NEEDS_FLOOR = /_door$|_bed$|^(.*_)?torch$|carpet$|_pressure_plate$|^rail$|_rail$|^repeater$|^comparator$|_sapling$|^flower_pot$/
 
