@@ -576,24 +576,30 @@ export async function install(bot, log) {
     }
   }
 
-  // Before surface work at night: sleep if we can, otherwise hide. This never
-  // ends a run: when nothing works we carry on, away from the mobs.
-  async function nightGuard() {
-    if (!isNight(bot) || !exposed(bot) || S.guarding || S.fetching || S.nightShift) return
-    // Alone on the server a bed ends the night in seconds. Gear does not: two in
-    // enchanted diamond were worn down by a dozen monsters beside their own house.
-    if (hasBed() && !starving() && Date.now() - (S.bedFailed ?? 0) > 60000 && !inWater(bot) && !attacker(bot, 16)) {
+  // Alone on the server a bed ends the night in seconds. Gear does not: two in
+  // enchanted diamond were worn down by a dozen monsters beside their own house.
+  async function bedtime() {
+    if (isNight(bot) && !S.guarding && !S.nightShift && hasBed() && !starving() && Date.now() - (S.bedFailed ?? 0) > 60000 && !inWater(bot) && !attacker(bot, 16)) {
       S.guarding = true
       try {
         await sleepInBed(S)
         for (let i = 0; i < 30 && isNight(bot); i++) await sleep(100) // the clock comes once a second
-        if (!isNight(bot)) return
+        if (!isNight(bot)) return true
       } catch (err) {
         if (err instanceof Abort) throw err
         log('survival', `night: bed failed: ${err.message}`)
       } finally { S.guarding = false }
       S.bedFailed = Date.now()
     }
+    return false
+  }
+  S.bedtime = bedtime
+
+  // Before surface work at night: sleep if we can, otherwise hide. This never
+  // ends a run: when nothing works we carry on, away from the mobs.
+  async function nightGuard() {
+    if (!isNight(bot) || !exposed(bot) || S.guarding || S.fetching || S.nightShift) return
+    if (await bedtime()) return
     if (nightReady()) return
     if (S.guardFailed && Date.now() - S.guardFailed < 60000) return
     if (inWater(bot) && !(await escapeWater(S))) { S.guardFailed = Date.now(); return } // at sea: keep swimming

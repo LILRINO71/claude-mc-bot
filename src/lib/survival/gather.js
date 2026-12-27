@@ -188,7 +188,7 @@ async function swimUp(S) {
 // Searching for trees down there finds nothing.
 export async function climb(S) {
   const bot = S.bot
-  if (isNight(bot) && !S.guarding && !S.fetching && !S.nightReady?.()) { // the mine is the safer place to wait for the morning
+  if (isNight(bot) && !S.guarding && !S.fetching && !S.nightReady?.() && !(await S.bedtime?.())) { // the mine is the safer place to wait for the morning
     if (S.nightShift) throw new Error('night: not going up now')
     if (await S.workBelow?.()) return climb(S)
     S.log('survival', 'night: staying under ground until the morning')
@@ -1284,7 +1284,9 @@ export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) 
   const bedIds = bot.registry.blocksArray.filter((b) => b.name.endsWith('_bed')).map((b) => b.id)
   // A block over either half makes a bed "obstructed".
   const lids = (b) => [b.position, ...DIRS.map((d) => b.position.plus(d)).filter((p) => bedIds.includes(bot.blockAt(p)?.type))].map((p) => p.offset(0, 1, 0)).filter((p) => !isFree(bot.blockAt(p)))
-  let bed = bot.findBlock({ matching: bedIds, maxDistance: 32, useExtraInfo: (b) => !lids(b).length })
+  // In a village the nearest bed has a villager in it, and ours stayed in the bag all night.
+  const taken = (b) => String(b.getProperties().occupied) === 'true'
+  let bed = bot.findBlock({ matching: bedIds, maxDistance: 32, useExtraInfo: (b) => !taken(b) && !lids(b).length })
   let placedBed = null
   if (!bed) {
     let item = findItem(bot, (n) => n.endsWith('_bed'))

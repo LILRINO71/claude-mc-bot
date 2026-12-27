@@ -608,7 +608,7 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
     check(S)
     if (Date.now() > end) throw new Error(`emeralds: ${count(bot, 'emerald')} of ${want} in ${minutes} minutes`)
     await waitCombat(S)
-    if (!awake(bot)) { await S.nightGuard?.(); if (isNight(bot) && !exposed(bot)) await S.workBelow?.(); await sleep(1000); if (!awake(bot)) continue }
+    if (!awake(bot)) { await S.nightGuard?.(); if (isNight(bot) && !exposed(bot) && !(await S.bedtime?.())) await S.workBelow?.(); await sleep(1000); if (!awake(bot)) continue }
     if (!ready) { ready = true; await outfit(S) }
     try { await toVillage(S) } catch (err) {
       if (err instanceof Abort || ++empty > 6) throw err
