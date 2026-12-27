@@ -6,6 +6,7 @@
 //   dive    elytra and rockets up, mace down, under open sky only
 //   lunge   a spear with Lunge throws us at him: spear, stab and back to the sword
 //           in one tick, so the sword is out again when we arrive
+//   escape  the same away from him, when he is about to land on us with a mace
 
 import { enchantLevel } from '../lib/enchants.js'
 import { lungeSpeed, stab } from './spear.js'
@@ -17,8 +18,8 @@ export class Tricks {
     this.c = combat
     this.bot = combat.bot
     this.busy = null
-    this.nextAt = { smash: 0, dive: 0, lunge: 0 }
-    this.stats = { smash: 0, smashHits: 0, dive: 0, diveHits: 0, lunge: 0 }
+    this.nextAt = { smash: 0, dive: 0, lunge: 0, escape: 0 }
+    this.stats = { smash: 0, smashHits: 0, dive: 0, diveHits: 0, lunge: 0, escape: 0 }
   }
 
   has(name) { return this.bot.inventory.items().find((i) => i.name === name) }
@@ -101,6 +102,29 @@ export class Tricks {
     at()
     await this.ticks(1) // the server has our view now
     stab(bot)
+  }
+
+  // He lands on us in `left` ticks: a dozen blocks to the side, which is more than he
+  // can steer in the time. So late that he cannot follow, so early that we are gone.
+  escape(t, hd, left) {
+    const { bot, c } = this
+    const me = bot.entity
+    if (!c.cfg.tricks || left === null || left < 4 || left > 14 || hd > 6 || c.cd.tick < this.nextAt.escape || bot.handBusy || !me.onGround || me.isInWater || c.webs.stuck() || !lungeSpeed(bot)) return false
+    const yaw = c.wayOut(t, 10)
+    if (yaw === null) return false
+    const p = me.position
+    for (let s = 3; s <= 12; s += 3) { const q = p.offset(Math.sin(yaw) * s, 0, Math.cos(yaw) * s); if (!c.footing(q) && !c.solid(q)) return false } // not over an edge
+    return this.run('escape', 20, async () => {
+      const look = () => bot.lookAt(bot.entity.position.offset(Math.sin(yaw) * 8, 1.62, Math.cos(yaw) * 8), true)
+      for (const k of ['forward', 'sprint', 'jump']) bot.setControlState(k, true)
+      look()
+      await this.ticks(1)
+      bot.setControlState('jump', false)
+      look()
+      await this.ticks(1) // the server has our view now
+      stab(bot)
+      await this.ticks(6)
+    })
   }
 
   ticks(n) {

@@ -920,6 +920,7 @@ export class CombatReflex {
   dodge(t, hd, any = false) {
     if (t.type !== 'player' || hd > 24) return false
     const left = this.foe.comesDown(t)
+    if (this.tricks.escape(t, hd, left)) return true
     if (this.guard(t, hd, left)) return true
     if (left === null || left > 45 && !any) return false
     if (this.bow.drawn) this.bow.stop()
