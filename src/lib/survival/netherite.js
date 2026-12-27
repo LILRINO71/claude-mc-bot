@@ -253,8 +253,10 @@ async function chain(S, h) {
   // home for them, and back by the same portal.
   // The same for gold, and for food: one stood there with 16 scrap, 7 ingots of gold
   // short, and began to starve.
+  // And for the diamonds the copies of the template take: with template and scrap in the
+  // bag one asked for them a hundred times over and gave up.
   S.homeWhenHungry = false
-  const short = h.only ? diamonds() > count(bot, 'diamond') && 'diamonds' : !hasPick(3) ? 'diamond pickaxe' : Math.max(0, todo().length - ingots()) * 4 > count(bot, 'gold_ingot') ? 'gold' : bot.food <= 10 && !foodCount(bot) && 'food'
+  const short = h.only ? diamonds() > count(bot, 'diamond') && 'diamonds' : !hasPick(3) ? 'diamond pickaxe' : Math.max(0, todo().length - ingots()) * 4 > count(bot, 'gold_ingot') ? 'gold' : templates() && copies() * 7 > count(bot, 'diamond') ? 'diamonds' : bot.food <= 10 && !foodCount(bot) && 'food'
   const away = inNether(bot) && short
   if (away) {
     log('survival', `no ${short} on this side: home for it`)
