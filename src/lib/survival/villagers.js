@@ -119,6 +119,9 @@ async function deal(S, w, i, n) {
   const { bot } = S
   const t = w.trades[i]
   let done = 0
+  // The library waits twenty seconds for news of a slot that may not change, and then the rest
+  // of the goods stayed unsold. We count in the bag what came of a click.
+  const click = (...a) => Promise.race([bot.clickWindow(...a).catch(() => {}), sleep(3000)])
   n = Math.min(n, usesLeft(t))
   while (done < n) {
     // What an earlier choice laid out still counts: the server puts it back first.
@@ -133,12 +136,12 @@ async function deal(S, w, i, n) {
     if (w.slots[2]?.name !== t.outputItem.name) { S.log('trade', `he lays out ${w.slots[2]?.name} for ${show(t)}`); break }
     // One by one when we want fewer than the price that lies there would buy.
     const lies = Math.floor((w.slots[0]?.count ?? 0) / t.realPrice)
-    if (n - done >= lies) await bot.clickWindow(2, 0, 1)
+    if (n - done >= lies) await click(2, 0, 1)
     else {
-      await bot.clickWindow(2, 0, 0)
+      await click(2, 0, 0)
       let to = w.slots.findIndex((s, k) => k >= w.inventoryStart && k < w.inventoryEnd && s?.name === t.outputItem.name && s.count + t.outputItem.count <= s.stackSize)
       if (to < 0) to = w.slots.findIndex((s, k) => k >= w.inventoryStart && k < w.inventoryEnd && !s)
-      await bot.clickWindow(to, 0, 0)
+      await click(to, 0, 0)
     }
     for (let k = 0; k < 12 && inBag(w, t.outputItem.name) <= had; k++) await sleep(25)
     await sleep(60)

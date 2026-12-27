@@ -172,6 +172,7 @@ export async function netherWood(S, { low = 12, want = 44, range = 72 } = {}) {
 export async function getFlint(S, n = 1) {
   const { bot } = S
   const id = bot.registry.blocksByName.gravel.id
+  const rounds = { none: 0, far: 0, dug: 0, failed: 0 }
   for (let i = 0; i < 60 + 30 * n && count(bot, 'flint') < n; i++) {
     check(S)
     await waitCombat(S)
@@ -179,15 +180,15 @@ export async function getFlint(S, n = 1) {
     const list = bot.findBlocks({ matching: id, maxDistance: 48, count: 200 })
       .filter((p) => !S.bad.has(`${p.x},${p.y},${p.z}`) && !liquidNear(bot, p, ['lava', 'water']))
       .sort((a, b) => a.distanceTo(me) - b.distanceTo(me)).slice(0, 32)
-    if (!list.length) { await tunnel(S, (b) => near(b, { x: Math.floor(me.x) + 32, y: Math.floor(me.y), z: Math.floor(me.z) }, 6)); continue }
+    if (!list.length) { rounds.none++; await tunnel(S, (b) => near(b, { x: Math.floor(me.x) + 32, y: Math.floor(me.y), z: Math.floor(me.z) }, 6)); continue }
     await tunnel(S, (b) => nextTo(b, list))
     const here = feet(bot)
     const p = list.find((q) => new GoalAdjacent(q).isEnd(here))
-    if (!p) continue
-    await digAt(S, p).catch((err) => { if (err instanceof Abort) throw err; S.bad.add(`${p.x},${p.y},${p.z}`) })
+    if (!p) { rounds.far++; continue }
+    await digAt(S, p).then(() => rounds.dug++, (err) => { if (err instanceof Abort) throw err; rounds.failed++; S.bad.add(`${p.x},${p.y},${p.z}`) })
     await sleep(550)
   }
-  if (count(bot, 'flint') < n) throw new Error('no flint')
+  if (count(bot, 'flint') < n) throw new Error(`no flint: ${JSON.stringify(rounds)}`)
 }
 
 export const KEEPS = /diamond|netherite|gold|iron|debris|coal$|_log$|_stem$|_planks$|^stick$|^stone_|^cobble|^netherrack$|furnace|crafting_table|smithing|bucket|obsidian|flint|gravel|shield|_bed$|bow$|^arrow$|potion|totem|_pickaxe$/
