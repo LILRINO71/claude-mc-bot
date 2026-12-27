@@ -771,7 +771,7 @@ export async function upgrade(S, item) {
   patchSmithing(bot)
   // worn pieces have to come off first
   const slot = [5, 6, 7, 8].find((s) => bot.inventory.slots[s]?.name === item)
-  if (slot) await makeRoom(bot, 1) // or it falls on the ground
+  await makeRoom(bot, 2) // or it falls on the ground
   if (slot) await bot.unequip({ 5: 'head', 6: 'torso', 7: 'legs', 8: 'feet' }[slot])
   bot.handBusy = true
   let w = null
@@ -794,7 +794,13 @@ export async function upgrade(S, item) {
     await bot.clickWindow(3, 0, 0)
     let empty = -1
     for (let i = w.inventoryStart; i < w.inventoryEnd && empty < 0; i++) if (!w.slots[i]) empty = i
+    // What lay about came into the last free slot meanwhile: change places with some
+    // stones and let those go. Netherite leggings fell out of the hand here, for good.
+    for (let i = w.inventoryStart; i < w.inventoryEnd && empty < 0; i++) if (/^(cobble|netherrack|blackstone|coal$|stick$)/.test(w.slots[i]?.name ?? '')) empty = i
+    for (let i = w.inventoryStart; i < w.inventoryEnd && empty < 0; i++) if (!/netherite|diamond|gold|emerald|totem|enchanted|shield|bucket|pickaxe|crafting_table/.test(w.slots[i]?.name ?? '')) empty = i
+    const full = !!w.slots[empty]
     await bot.clickWindow(empty, 0, 0)
+    if (full) await bot.clickWindow(-999, 0, 0)
     await sleep(150)
   } finally {
     if (w) bot.closeWindow(w)
