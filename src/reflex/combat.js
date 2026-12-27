@@ -461,7 +461,11 @@ export class CombatReflex {
   threat(e) {
     const me = this.bot.entity.position
     const hd = hdist(e.position, me)
-    if (e.name === 'creeper' && hd < this.cfg.creeperRadius) return { tier: 3, key: hd }
+    // One that is not lit yet and not beside us waits while a zombie hits us: we stood with the
+    // sword in the hand and an eye on the creeper, and three zombies took ten hearts. In iron
+    // the wall is the better answer (3 of 50 died this way, none before).
+    const strong = () => this.bot.inventory.slots.slice(5, 9).reduce((n, i) => n + armorPoints(i?.name), 0) >= 16
+    if (e.name === 'creeper' && hd < this.cfg.creeperRadius) return hd > 3 && !this.fusing(e) && strong() && this.biter() ? { tier: 1, key: hd } : { tier: 3, key: hd }
     if (shoots(e) && hd < this.cfg.rangedRadius && this.canSee(e)) return { tier: 2, key: hd }
     // It calls three new vexes every 17 seconds: killing those first never ends.
     // But a mob with an axe or a sword that comes at us goes before it.

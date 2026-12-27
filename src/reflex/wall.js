@@ -411,6 +411,7 @@ export class WallReflex {
     let shoves = 0
     let fewest = 99
     let gain = t0 // when a gap was closed last
+    const before = bot.health
     try {
       for (let i = 0; i < 8 && bot.handBusy; i++) await sleep(50)
       if (bot.targetDigBlock) bot.stopDigging()
@@ -437,6 +438,9 @@ export class WallReflex {
         // A piglin that has nothing against us does not step aside either, and the
         // brutes come in past it: angry company outside a closed wall costs nothing.
         const inGap = left.map((q) => this.blocker(q)).filter((e) => e && e.type !== 'player' && e.name !== 'creeper')
+        // Two or more in the gaps and they are winning: ten health went in here while we shoved
+        // and laid blocks. In good armour the sword clears them sooner than the wall goes up.
+        if (inGap.length > 1 && bot.health < before - 3 && armourPoints(bot) >= 16 && !inGap.some((e) => HEAVY.test(e.name)) && bot.inventory.items().some((i) => /^(iron|diamond|netherite)_sword$/.test(i.name))) { pause = 8000; break }
         const foe = inGap.find((e) => isHostile(e)) ?? (p ? undefined : inGap[0])
         const heavy = foe && HEAVY.test(foe.name)
         if ((heavy || foe && !isHostile(foe)) && await this.burrow()) break
