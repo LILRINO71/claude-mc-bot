@@ -182,16 +182,27 @@ export async function install(bot, log) {
       if (goal === 'diamond_max') return diamondMax(S, h)
       if (goal !== 'everything') return progress(goal)
       const out = inNether(bot) && !tableHere(S) ? {} : await diamondMax(S, h)
-      await side('base', () => buildBase(S))
-      await side('emeralds', () => gatherEmeralds(S, 32))
-      await side('hall', () => tradingHall(S, { cells: 4 }))
+      const parts = {
+        base: () => buildBase(S),
+        emeralds: () => gatherEmeralds(S, 32),
+        hall: () => tradingHall(S, { cells: 4 }),
+        home: async () => { await buildBase(S); await tendField(S) },
+        loot: () => lootPlaces(S, { minutes: 15, chests: 12 }),
+        store: () => store(S),
+        books: async () => { const r = await perfect(S); if (r.left.length) throw new Error(`${r.left.length} enchantments short`); return r },
+      }
+      for (const k of ['base', 'emeralds', 'hall']) await side(k, parts[k])
       out.netherite = await netheriteArmour(S, h)
       S.nether = 'done'
-      await side('home', async () => { await buildBase(S); await tendField(S) })
-      await side('loot', () => lootPlaces(S, { minutes: 15, chests: 12 }))
-      await side('store', () => store(S)) // the loot fills the bag, and books need room
-      await side('books', () => perfect(S))
-      return { ...out, home: S.home, sides: S.sides }
+      for (const k of ['home', 'loot', 'store', 'books']) await side(k, parts[k]) // the loot fills the bag, and books need room
+      // Two worlds said they were done with half the books missing. What failed gets more tries
+      // now that nothing else is left to do; another place and another day often help.
+      const open = () => Object.keys(parts).filter((k) => !S.sides[k])
+      for (let again = 0; again < 5 && open().length; again++) {
+        log('survival', `not done yet: ${open().join(', ')}`)
+        for (const k of open()) await side(k, parts[k])
+      }
+      return { ...out, home: S.home, sides: S.sides, failed: open() }
   }
   // The part of the plan that is not gear. Done once, also when we die later on,
   // and two failures are enough: the rest of the plan does not hang on it.
