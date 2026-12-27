@@ -185,6 +185,22 @@ async function lid(S, station) {
   try { await placeAt(S, stone, p) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `lid at ${p}: ${err.message}`) }
 }
 
+// The lid, and only when it is on do we take the station away: without it he is out at once.
+// He may stand in the low base of a brewing stand, with his head where the lid goes.
+async function shutLid(S, station) {
+  const { bot } = S
+  const top = station.offset(0, 1, 0)
+  const on = () => bot.blockAt(top)?.boundingBox === 'block'
+  const inWay = () => villagers(bot, 6).some((v) => Math.abs(v.position.x - top.x - 0.5) < 0.8 && Math.abs(v.position.z - top.z - 0.5) < 0.8 && Math.abs(v.position.y - station.y) < 1.5)
+  for (const end = Date.now() + 60000; Date.now() < end && !on() && LIDS.some((n) => has(bot, n));) {
+    check(S)
+    await waitCombat(S)
+    if (!inWay()) await lid(S, station)
+    await sleep(500)
+  }
+  return on()
+}
+
 // A step or two in a straight line, without a path: the hole of a cell is no way for
 // the path finder. Ends when done() says so.
 async function lean(S, p, done, ms = 1500) {
@@ -262,6 +278,32 @@ export async function reroll(S, station, good, tries = 20) {
     await goto(S, new goals.GoalNear(station.x, station.y, station.z + 1, 1), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
     await lid(S, station)
   }
+  const fetchOut = async () => {
+    // It may lie where it stood, out of reach from the front of the cell.
+    // Off with the lid then, and into the hole: we fill it, so he stays in.
+    for (let k = 0; k < 3 && !has(bot, table); k++) {
+      if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, station)
+      const front = station.offset(0, 0, 1)
+      if (walled) await clearFront(S, front)
+      if (walled) await goto(S, new goals.GoalBlock(front.x, front.y, front.z), { timeout: 6000, tries: 2, dig: false }).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `to the front of the cell: ${err.message}`) })
+      let pen = null
+      if (walled) {
+        // Most of them can be had with the lid on, from right in front of the hole.
+        await lean(S, station, () => has(bot, table), 600)
+        if (await until(() => has(bot, table), 300)) break
+        pen = await shutIn(S, front)
+        if (!pen) break
+        await digAt(S, station.offset(0, 1, 0), { reach: true })
+      }
+      if (walled) await lean(S, station, () => has(bot, table))
+      else await goto(S, new goals.GoalBlock(station.x, station.y, station.z), { timeout: 4000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
+      // Up to the thing itself: it lay in the corner of the block, and we stood a hand too far off.
+      const it = has(bot, table) ? null : Object.values(bot.entities).find((e) => e.name === 'item' && e.getDroppedItem?.()?.name === table && e.position.distanceTo(station) < 4 && Math.abs(e.position.y - bot.entity.position.y) < 1.5)
+      if (it) await lean(S, it.position.offset(-0.5, 0, -0.5), () => has(bot, table) || !it.isValid)
+      await until(() => has(bot, table), 1000)
+      if (walled) { await backOut(S, station); await letOut(S, pen) }
+    }
+  }
   for (let i = 1; i <= tries; i++) {
     // By night nobody looks for work, and one out of work wanders about first.
     for (let k = 0; k < (walled ? 25 : 4) && !(await until(at, walled ? 6000 : k ? 30000 : 4000)); k++) {
@@ -280,6 +322,8 @@ export async function reroll(S, station, good, tries = 20) {
         if (other && other !== table) await takeOne(S, other)
         await goto(S, new goals.GoalNear(station.x, station.y, station.z, 3), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
         if (bot.blockAt(station)?.name === table) { await digAt(S, station, { reach: true }); await collectDrops(S, station, 5, 3000) }
+        // Left lying in the hole, two lecterns were gone within ten seconds, and with them the books.
+        if (!has(bot, table)) await fetchOut()
         if (!has(bot, table)) await ensureItem(S, table, 1)
         await putStation(S, table, station)
         continue
@@ -330,30 +374,7 @@ export async function reroll(S, station, good, tries = 20) {
       continue
     }
     await collectDrops(S, station, 5, 3000)
-    // It may lie where it stood, out of reach from the front of the cell.
-    // Off with the lid then, and into the hole: we fill it, so he stays in.
-    for (let k = 0; k < 3 && !has(bot, table); k++) {
-      if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, station)
-      const front = station.offset(0, 0, 1)
-      if (walled) await clearFront(S, front)
-      if (walled) await goto(S, new goals.GoalBlock(front.x, front.y, front.z), { timeout: 6000, tries: 2, dig: false }).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `to the front of the cell: ${err.message}`) })
-      let pen = null
-      if (walled) {
-        // Most of them can be had with the lid on, from right in front of the hole.
-        await lean(S, station, () => has(bot, table), 600)
-        if (await until(() => has(bot, table), 300)) break
-        pen = await shutIn(S, front)
-        if (!pen) break
-        await digAt(S, station.offset(0, 1, 0), { reach: true })
-      }
-      if (walled) await lean(S, station, () => has(bot, table))
-      else await goto(S, new goals.GoalBlock(station.x, station.y, station.z), { timeout: 4000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
-      // Up to the thing itself: it lay in the corner of the block, and we stood a hand too far off.
-      const it = has(bot, table) ? null : Object.values(bot.entities).find((e) => e.name === 'item' && e.getDroppedItem?.()?.name === table && e.position.distanceTo(station) < 4 && Math.abs(e.position.y - bot.entity.position.y) < 1.5)
-      if (it) await lean(S, it.position.offset(-0.5, 0, -0.5), () => has(bot, table) || !it.isValid)
-      await until(() => has(bot, table), 1000)
-      if (walled) { await backOut(S, station); await letOut(S, pen) }
-    }
+    await fetchOut()
     if (!has(bot, table)) S.log('trade', `the ${table} is lost: ${bot.inventory.emptySlotCount()} free slots, lying about: ${Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(station) < 8).map((e) => `${e.getDroppedItem?.()?.name} ${e.position.minus(station).toString()}`).join(', ') || 'nothing'}, we are at ${bot.entity.position.minus(station)}, there: ${bot.blockAt(station)?.name}`)
     if (!has(bot, table)) await ensureItem(S, table, 1).catch(async (err) => { if (err instanceof Abort || !/_(log|planks)/.test(err.message)) throw err; await gatherWood(S, 4); await ensureItem(S, table, 1) })
     // Whoever loses his work now is the one of this station.
@@ -393,7 +414,7 @@ export async function retrain(S, table) {
       }
       await goto(S, new goals.GoalBlock(at.x, at.y, at.z), { timeout: 12000, tries: 2, dig: false })
       if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2, spot)
-      if (inside) await lid(S, spot)
+      if (inside && !(await shutLid(S, spot))) throw new Error('he stands in the way of the lid')
       if (bot.blockAt(spot)?.name === from) { await digAt(S, spot, { reach: true }); await collectDrops(S, spot, 3, 2000) }
       await putStation(S, to, spot)
     }
