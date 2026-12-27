@@ -279,7 +279,9 @@ export function useMoves(S, opts) {
     const safe = m.safeToBreak
     // At a run the last block of a ledge comes too fast to stop at.
     if (opts?.flee) { m.allowParkour = false; m.maxDropDown = 2 }
-    m.safeToBreak = (b) => !S.keep?.(b.position) && safe(b) // S.keep: what we have built
+    // S.keep: what we have built. Where nothing is loaded yet a block has no position, and asking
+    // for one there ended the whole program as soon as there was a hall to keep.
+    m.safeToBreak = (b) => !!b.position && !S.keep?.(b.position) && safe(b)
   }
   S.bot.pathfinder.setMovements(S[key])
   S.bot.pathfinder.thinkTimeout = 6000
