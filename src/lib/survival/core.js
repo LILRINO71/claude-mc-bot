@@ -225,6 +225,16 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
     .map((n) => reg.itemsByName[n]?.id).filter((x) => x !== undefined)
   if (!place) m.scafoldingBlocks = []
   if (square) m.getMoveDiagonal = () => {} // the follower can hang on a corner
+  else {
+    // A jump up over the corner needs room on both sides of it. One corner free was enough for
+    // the search: under a tree the head stayed in the leaves of the other, and five walks in a
+    // row ended where they began.
+    const slant = m.getMoveDiagonal.bind(m)
+    m.getMoveDiagonal = (node, dir, neighbors) => {
+      if (m.getBlock(node, dir.x, 0, dir.z).physical && [1, 2].some((y) => m.getBlock(node, dir.x, y, 0).physical || m.getBlock(node, 0, y, dir.z).physical)) return
+      slant(node, dir, neighbors)
+    }
+  }
   for (const n of ['crafting_table', 'furnace', 'chest', 'white_bed', 'red_bed']) if (reg.blocksByName[n]) m.blocksCantBreak.add(reg.blocksByName[n].id)
   for (const b of reg.blocksArray) if (b.name.endsWith('_bed')) m.blocksCantBreak.add(b.id)
   // Never dig the block under our feet (no straight-down mining). Dropping
