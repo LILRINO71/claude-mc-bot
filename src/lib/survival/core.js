@@ -602,6 +602,25 @@ function tracePath(bot) {
   return t
 }
 
+// Down inside a composter or a cauldron the pathfinder sees open ground on all sides and walks
+// against the rim: one stood in a village's composter for two minutes, and every villager was
+// out of reach. Jump out, to a side where there is room and a floor.
+const inPot = (bot) => /composter|cauldron|hopper/.test(bot.blockAt(bot.entity.position)?.name ?? '') && bot.entity.position.y % 1 !== 0
+async function outOfPot(S) {
+  const { bot } = S
+  const at = bot.entity.position.floored()
+  const open = (x, y, z) => bot.blockAt(at.offset(x, y, z))?.boundingBox === 'empty'
+  const floor = (x, z) => { for (let y = 0; y > -5; y--) { const b = bot.blockAt(at.offset(x, y, z)); if (!b || b.name === 'lava') return false; if (b.boundingBox === 'block') return true } return false }
+  for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (!inPot(bot)) return
+    if (!open(x, 1, z) || !open(x, 2, z) || !floor(x, z)) continue
+    await bot.lookAt(at.offset(x + 0.5, 1.6, z + 0.5), true)
+    bot.setControlState('jump', true)
+    bot.setControlState('forward', true)
+    try { for (let i = 0; i < 24 && (inPot(bot) || bot.entity.position.floored().equals(at.offset(0, 1, 0))); i++) { check(S); await sleep(50) } } finally { bot.setControlState('jump', false); bot.setControlState('forward', false) }
+  }
+}
+
 // pathfinder.goto with a watchdog: aborts on task stop, pauses for combat,
 // gives up after `timeout` ms. Returns true when the goal is reached.
 export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, wet = false, place = true } = {}) {
@@ -610,6 +629,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
   let fights = 0
   let nudges = 0
   let soaked = 0
+  let pots = 0
   let drop = 3
   const t00 = Date.now()
   const deadline = t00 + timeout * tries // interruptions never extend this
@@ -617,6 +637,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
     check(S)
     if (Date.now() > deadline) { lastErr = new Error('path timeout'); break }
     await waitCombat(S)
+    if (inPot(bot)) await outOfPot(S)
     if (dig) await cutBamboo(S, i > 0)
     useMoves(S, { canDig: dig, wet: wet || bot.entity.isInWater, place })
     bot.pathfinder.movements.maxDropDown = drop
@@ -663,6 +684,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
         dropTarget(bot.reflex.combat)
       }
       else if (Date.now() - t0 > timeout || Date.now() > deadline) why = 'timeout'
+      else if (inPot(bot) && bot.entity.onGround && pots < 4) why = 'pot'
       else if (noProgress()) why = 'no progress'
       if (why) bot.pathfinder.setGoal(null)
     }, 150)
@@ -693,6 +715,7 @@ export async function goto(S, goal, { timeout = 45000, tries = 2, dig = true, we
       await waitCombat(S)
       continue
     }
+    if (why === 'pot') { pots++; i--; continue }
     if (why === 'timeout' || why === 'no progress') lastErr = new Error(`path ${why}`)
     if (dig && await digDownPillar(S)) i--
     // Up in a tree or on a rock with a longer drop all round: then we take the
