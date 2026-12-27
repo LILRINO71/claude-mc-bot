@@ -481,6 +481,7 @@ export async function goFar(S, to, stop, [low, high] = [8, 28]) {
   const { bot } = S
   let side = 0
   let hold = 0 // keep to a detour for a while, or we walk back into the same wall
+  let top = high
   let seen = 0
   const trees = () => { // by hand it goes slowly: stop at the first tree
     if (!S.byHand || Date.now() - seen < 3000) return false
@@ -503,12 +504,16 @@ export async function goFar(S, to, stop, [low, high] = [8, 28]) {
     try {
       await tunnel(S, (b) => {
         const g = near(b, p, 8)
-        return { end: (x, y, z) => g.end(x, y, z) && y >= low && y <= high, h: (x, y, z) => g.h(x, y, z) + Math.max(0, y - high) * 6 }
+        return { end: (x, y, z) => g.end(x, y, z) && y >= low && y <= top, h: (x, y, z) => g.h(x, y, z) + Math.max(0, y - top) * 6 }
       })
+      top = high
       if (--hold <= 0) side = 0
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `way to ${p.x} ${p.z} from ${me} blocked: ${err.message}`)
+      // On a bastion in the lava sea there is no way down into the rock on any side: one stood
+      // up there for good. Over the lava first, and down where there is land.
+      if (inNether(bot) && me.y > top) { top = 100; continue }
       hold = 3
       side = side > 0 ? -side : -side + 1 // around whatever is there
       if (Math.abs(side) > 4) throw err
