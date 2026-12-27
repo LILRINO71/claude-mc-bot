@@ -1286,7 +1286,10 @@ export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) 
   const lids = (b) => [b.position, ...DIRS.map((d) => b.position.plus(d)).filter((p) => bedIds.includes(bot.blockAt(p)?.type))].map((p) => p.offset(0, 1, 0)).filter((p) => !isFree(bot.blockAt(p)))
   // In a village the nearest bed has a villager in it, and ours stayed in the bag all night.
   const taken = (b) => String(b.getProperties().occupied) === 'true'
-  let bed = bot.findBlock({ matching: bedIds, maxDistance: 32, useExtraInfo: (b) => !taken(b) && !lids(b).length })
+  // Ours first: we came near one in a house, on the far side of the wall or a floor down, and it was
+  // "too far", with our own in the bag. One spent four nights in a row so.
+  const found = bot.findBlock({ matching: bedIds, maxDistance: 32, useExtraInfo: (b) => !taken(b) && !lids(b).length })
+  let bed = findItem(bot, (n) => n.endsWith('_bed')) ? null : found
   let placedBed = null
   if (!bed) {
     let item = findItem(bot, (n) => n.endsWith('_bed'))
@@ -1303,8 +1306,10 @@ export async function sleepInBed(S, { force = false, maxMs = 15 * 60000 } = {}) 
       item = findItem(bot, (n) => n.endsWith('_bed'))
     }
     if (inWater(bot)) await escapeWater(S)
-    bed = await placeBed(S, item)
-    placedBed = bed.position
+    try { bed = await placeBed(S, item); placedBed = bed.position } catch (err) {
+      if (err instanceof Abort || !found) throw err
+      bed = found
+    }
   }
   await goto(S, new GoalReach(bed.position, 2.5), { timeout: 30000 })
   for (const p of lids(bed)) await digAt(S, p, { reach: true })
