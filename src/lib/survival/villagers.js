@@ -366,11 +366,13 @@ export async function reroll(S, station, good, tries = 20) {
     if (walled && spare) {
       // Without the station there is a hole in his cell: he was out of it within two
       // seconds and took the composter next door. So the second one goes in at once.
-      const lost = await until(() => all.some((e) => villagerOf(e).job !== job), 1500)
+      const lost = await until(() => all.some((e) => villagerOf(e).job !== job), 4000)
       others = new Set(all.filter((e) => villagerOf(e).job === job).map((e) => e.id))
       await putStation(S, table, station)
       await collectDrops(S, station, 4, 1500)
-      if (!lost && await until(at, 3000)) return null
+      // He sold something once and keeps his trade, and nobody else can come into his cell:
+      // for a minute we waited here, each time we came by.
+      if (!lost) return null
       continue
     }
     await collectDrops(S, station, 5, 3000)
