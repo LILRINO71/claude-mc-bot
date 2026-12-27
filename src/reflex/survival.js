@@ -630,6 +630,8 @@ export class SurvivalReflex {
     if (inLava && (!open || nearer || this.tickN - this.closerAt > 20) && this.tickN >= (this.climbAfter ?? 0)) {
       const way = this.lavaStep()
       if (way) { this.climbOut(way); return 'lava' }
+      const leaks = !open && !(this.tickN - this.plugAt < 60) && this.lavaLeaks()
+      if (leaks) { this.stopLeaks(leaks); return 'lava' }
       if (!shallow && splash()) return 'lava'
     }
     if (inLava && nearer) { this.steerTo(this.cliff.c, { jump: true }); return 'lava' }
@@ -696,6 +698,46 @@ export class SurvivalReflex {
       }
     }
     return best
+  }
+
+  // In a narrow tunnel of our own into which lava runs: the few cells beside and above our
+  // body that it comes from, the upper ones first and the one under us last. Null when there are too many, or none.
+  lavaLeaks() {
+    const base = this.bot.entity.position.floored()
+    const lava = (p) => this.bot.blockAt(p)?.name === 'lava'
+    const cells = [base.offset(0, 2, 0), ...[1, 0].flatMap((y) => SIDES.map((v) => base.offset(v.x, y, v.z))), base.offset(0, -1, 0)].filter(lava)
+    return cells.length && cells.length <= 4 && this.stones().length ? cells : null
+  }
+
+  // Shut them, and what is in here with us runs dry: half a second later in the Nether. One came
+  // through a portal, dug down beside it, and the lava that followed him in had no other end.
+  async stopLeaks(cells) {
+    const bot = this.bot
+    this.climbing = true
+    this.tookHand = false
+    bot.handBusy = true
+    this.stats.lavaPlugs = (this.stats.lavaPlugs ?? 0) + 1
+    const t0 = Date.now()
+    this.log('survival', `lava runs into our tunnel at ${bot.entity.position.floored()}: shutting ${cells.length} cells`)
+    try {
+      this.hold('forward', false)
+      this.hold('jump', false)
+      for (const p of cells) {
+        // Over a hole full of it: up a little, or our feet are in the way of the block.
+        const under = p.y < Math.floor(bot.entity.position.y + 0.3) && p.x === Math.floor(bot.entity.position.x) && p.z === Math.floor(bot.entity.position.z)
+        if (under) for (const t = Date.now(); Date.now() - t < 700 && bot.entity.position.y < p.y + 1.02;) { this.hold('jump'); await new Promise((r) => setTimeout(r, 25)) }
+        for (let i = 0; i < 2 && !(await this.fillCell(p)); i++);
+        this.hold('jump', false)
+      }
+      const base = bot.entity.position.floored()
+      while (Date.now() - t0 < 2500 && bot.health > 0 && [0, 1].some((y) => bot.blockAt(base.offset(0, y, 0))?.name === 'lava')) await new Promise((r) => setTimeout(r, 25))
+    } finally {
+      this.log('survival', `${bot.entity.isInLava ? 'still in the lava' : 'out of the lava'} after ${Date.now() - t0} ms, health ${bot.health.toFixed(1)}`)
+      this.climbing = false
+      this.climbAfter = this.tickN + 5
+      this.plugAt = this.tickN
+      bot.handBusy = false
+    }
   }
 
   stones() {
