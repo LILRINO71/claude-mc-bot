@@ -303,7 +303,7 @@ const sync = (bot) => Promise.race([bot._syncWindow(bot.inventory), sleep(1500)]
 // Enchant one piece with the best of the three offers. Returns what it got.
 export async function enchantPiece(S, kind, { min = 30 } = {}) {
   const { bot } = S
-  const name = `diamond_${kind}`
+  const name = pieceOf(bot, kind)?.name ?? `diamond_${kind}` // netherite too, by now
   const c = S.library?.table
   const t = c && at(bot, c) === 'enchanting_table' ? bot.blockAt(c) : bot.findBlock({ matching: bot.registry.blocksByName.enchanting_table.id, maxDistance: 5 })
   if (!t) throw new Error('no enchanting table here')
