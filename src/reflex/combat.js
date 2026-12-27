@@ -866,6 +866,20 @@ export class CombatReflex {
     return true
   }
 
+  // He comes down on us with a mace: out from under him, whatever we were doing. By the
+  // distance on the map alone he was near enough, and we stood there for every hit of a chain.
+  // `any`: also when he is still on the way up, and there is nothing better to do.
+  dodge(t, hd, any = false) {
+    if (t.type !== 'player' || hd > 24) return false
+    const left = this.foe.comesDown(t)
+    if (left === null || left > 45 && !any) return false
+    if (this.bow.drawn) this.bow.stop()
+    else if (this.eatingGapple) this.bow.letGo()
+    this.stats.dodges = (this.stats.dodges ?? 0) + 1
+    this.flee(t, 10)
+    return true
+  }
+
   // The same from a player, who hits us right through an apple when we stand
   // there. With a pearl if there is one, else on foot; he is as fast as we are,
   // so not for ever. An apple that still works needs the time as well.
@@ -1435,6 +1449,7 @@ export class CombatReflex {
     if (hd > (t.type === 'player' && this.explicit ? 90 : 32) || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
     this.foe.tick(t)
+    if (this.dodge(t, hd)) return
     if (this.bow.heal()) return
     if (t.type === 'player' ? this.breakAway(t, hd) : this.retreat()) return
     if (!this.bow.drawn && this.maybeGapple(t, hd)) return
@@ -1452,6 +1467,7 @@ export class CombatReflex {
     // Up to him at once, before he has eaten or healed. Four pearls are for getting away.
     if (t.type === 'player' && !this.bow.drawn && hd > (this.foe.weak(t) ? 6 : 9) && bot.health > 10 && this.pearls.count() > 4 && this.pearls.to(t)) return
     if (!webbed && this.bow.tick(t, hd)) return
+    if (this.dodge(t, hd, true)) return
     // A path leads us to it: the pathfinder has the keys and the hand, and a jump
     // it has begun is its own to the end.
     if (this.walk && (dist > REACH + 1 || !bot.entity.onGround && !bot.entity.isInWater)) { this.lowerShield(); this.releaseControls(); return }

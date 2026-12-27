@@ -25,7 +25,7 @@ export class Foe {
 
   of(e) {
     if (e?.type !== 'player' || e === this.c.bot.entity) return null
-    if (!this.seen.has(e.username)) this.seen.set(e.username, { pops: 0, apples: 0, pearls: 0, popAt: -1000, bareAt: null, eatAt: null })
+    if (!this.seen.has(e.username)) this.seen.set(e.username, { pops: 0, apples: 0, pearls: 0, popAt: -1000, bareAt: null, eatAt: null, mace: false, ys: [] })
     return this.seen.get(e.username)
   }
 
@@ -37,6 +37,8 @@ export class Foe {
     if (!f) return
     const now = this.c.cd.tick
     const [hand, off] = t.equipment ?? []
+    if (hand?.name === 'mace') f.mace = true
+    f.ys = [...f.ys.slice(-3), t.position.y]
     // Only a totem in a hand saves him. A second without one: the bag is empty, or he is slow.
     if ([hand, off].some((i) => i?.name === 'totem_of_undying')) f.bareAt = null
     else f.bareAt ??= now
@@ -50,6 +52,20 @@ export class Foe {
   }
 
   bare(t) { const f = this.of(t); return !!f && f.bareAt !== null && this.c.cd.tick - f.bareAt > 20 }
+
+  // Ticks until he is down at our height with a mace, or null when nobody comes from above.
+  // Without a mace seen yet: only from a height nobody jumps to.
+  comesDown(t) {
+    const f = this.of(t)
+    if (!f || f.ys.length < 4) return null
+    const up = t.position.y - this.c.bot.entity.position.y
+    if (up < (f.mace ? 2.5 : 5) || this.c.solid(t.position.offset(0, -0.6, 0))) return null
+    let vy = (f.ys[3] - f.ys[0]) / 3
+    let y = up
+    let n = 0
+    for (; y > 1.5 && n < 100; n++) { y += vy; vy = (vy - 0.08) * 0.98 }
+    return n
+  }
 
   // Weak right now: a hit or two from the next totem, he eats and cannot hit us, a
   // totem has just gone, none is left, or a piece of his armor is gone.
