@@ -67,7 +67,8 @@ export function makeRng(seed) {
 // These leave us alone until something angers them, and hitting one angers all
 // of its kind near by. The server tells us when one is after somebody: bit 2 of
 // the mob flags, and for an enderman its open mouth.
-const NEUTRAL = new Set(['zombified_piglin', 'piglin', 'enderman'])
+// A wolf was not in it: three of them killed a bot in its sixth minute that went on hunting a pig.
+const NEUTRAL = new Set(['zombified_piglin', 'piglin', 'enderman', 'wolf'])
 const META_MOB_FLAGS = 15
 const META_ENDERMAN_SCREAMING = 17
 const isAngry = (e) => (Number(e.metadata?.[META_MOB_FLAGS] ?? 0) & 4) !== 0 || e.name === 'enderman' && !!e.metadata?.[META_ENDERMAN_SCREAMING]

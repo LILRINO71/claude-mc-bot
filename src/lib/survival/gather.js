@@ -944,8 +944,10 @@ export const foodCount = (bot) => count(bot, (n) => FOODS.includes(n))
 const MEAT = { cow: 2, mooshroom: 2, pig: 2, sheep: 1.5, rabbit: 0.5 } // else 1
 export const game = (S, kinds = ANIMALS, range = 32) => {
   const shooters = archers(S.bot, 64) // no meat is worth a walk into a patrol
+  const wolves = Object.values(S.bot.entities).filter((e) => e.isValid && e.name === 'wolf') // one blow that goes wide, and the pack is on us
   return Object.values(S.bot.entities)
     .filter((x) => x.isValid && kinds.includes(x.name) && x.position.distanceTo(S.bot.entity.position) < range && !S.badMobs?.has(x.id) &&
+      !wolves.some((e) => e.position.distanceTo(x.position) < 8) &&
       !shooters.some((e) => e.position.distanceTo(x.position) < 20 && Math.abs(e.position.y - x.position.y) < 8))
 }
 
