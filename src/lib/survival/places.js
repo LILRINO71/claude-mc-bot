@@ -97,7 +97,7 @@ export async function findPlace(S, kind, { minutes = 25, skip } = {}) {
       if (Date.now() > end) throw Object.assign(new Error(`no ${kind} found in ${minutes} minutes`), { over: true })
       if (!exposed(bot)) { await explore(S, 24); continue }
       S.roamStop = () => !!nearestPlace(bot, kind, skip)
-      try { if (!(await roam(S, 100, LIKES[kind]))) await explore(S, 60) } finally { S.roamStop = null }
+      try { if (!(await roam(S, 100, LIKES[kind], 25, 240))) await explore(S, 60) } finally { S.roamStop = null }
     } catch (err) {
       if (err instanceof Abort || err.over) throw err
       S.log('survival', `looking for a ${kind}: ${err.message}`)
@@ -261,7 +261,7 @@ export async function lootPlaces(S, { minutes = 20, kind = null, want = null, ch
       if (!exposed(bot)) { await explore(S, 24); continue }
       const known = chestsKnown(S).length
       S.roamStop = () => chestsKnown(S).length > known
-      try { if (!(await roam(S, 100, LIKES[kind]))) await explore(S, 60) } finally { S.roamStop = null }
+      try { if (!(await roam(S, 100, LIKES[kind], 25, 240))) await explore(S, 60) } finally { S.roamStop = null }
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `looting: ${err.message}`)

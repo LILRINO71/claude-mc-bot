@@ -429,7 +429,8 @@ function barren(bot, x, y, z, like, cost) {
 // that is not near an earlier stop. Land is much cheaper than water, places
 // with trees are cheaper than ice, and away from where we began is cheaper
 // than back: on an ocean only a steady course finds the shore.
-export async function roam(S, dist = 80, like = null, cost = 25) {
+// `sight`: we look for a place and see this far, so ground that near to an earlier stop shows nothing new.
+export async function roam(S, dist = 80, like = null, cost = 25, sight = dist * 1.2) {
   const bot = S.bot
   S.roamed ??= []
   S.roamed.push(bot.entity.position.clone())
@@ -443,7 +444,7 @@ export async function roam(S, dist = 80, like = null, cost = 25) {
       if (far < d) return null
       let extra = (c.kind === WATER ? 400 : 0) + barren(bot, x, c.y, z, like, cost)
       if (S.roamed.length > 1) extra += Math.max(0, reached - Math.hypot(x - start.x, z - start.z)) * 0.8
-      for (const r of S.roamed) extra += Math.max(0, dist * 1.2 - Math.hypot(x - r.x, z - r.z)) * 2
+      for (const r of S.roamed) extra += Math.max(0, sight - Math.hypot(x - r.x, z - r.z)) * 2
       return extra
     }, { what: 'new ground', tries: 3 })
     if (end) return true
