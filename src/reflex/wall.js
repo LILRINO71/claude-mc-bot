@@ -274,6 +274,7 @@ export class WallReflex {
       this.after = Date.now() + 200
       this.log('survival', `through the hole: ${hits} hits in ${((Date.now() - t0) / 1000).toFixed(1)} s, health ${bot.health.toFixed(1)}${stop ? `, ended by ${stop}` : ''}`)
     }
+    return hits
   }
 
   // Who is worth hiding from: one of the heavy ones in sight, two of the others,

@@ -537,6 +537,10 @@ async function unguarded(S, b) {
   // The next plan goes round it. When it leads to the same block there is no other way.
   const again = S.guarded === String(b.position)
   S.guarded = String(b.position)
+  // Right at our wall it goes with us from side to side, and there is no way on any
+  // side: one bot sat a whole trip out like that. Through the hole it cannot hit back.
+  const wall = bot.reflex?.wall
+  if (again && wall?.on && !wall.busy && !wall.open().length && wall.prey().includes(e) && await wall.fight()) return false
   if (again) throw new Error(`${e.name} on guard there`)
   return false
 }
