@@ -951,6 +951,75 @@ async function helpOut(S) {
   }
 }
 
+// The way with the least digging from `from` to `to`, both the cell of the feet: the
+// blocks that have to go, or null. For a villager: one up, three down, through nothing
+// but earth and rock, never a house or the hall, and nothing that a liquid or sand comes in by.
+const EARTH = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|dirt_path|mud|clay|stone|andesite|diorite|granite|tuff|calcite|deepslate|sandstone|snow_block|terracotta|\w+_terracotta|coal_ore|iron_ore|copper_ore)$/
+async function wayOut(S, from, to, most = 16) {
+  const { bot } = S
+  const seen = new Map()
+  const at = (x, y, z) => {
+    const k = `${x},${y},${z}`
+    if (!seen.has(k)) {
+      const b = bot.blockAt(new Vec3(x, y, z))
+      const wet = (q) => /water|lava/.test(q?.name ?? 'lava')
+      let v = Infinity
+      if (b && !wet(b)) {
+        if (b.boundingBox === 'empty' || /_door$/.test(b.name)) v = 0
+        else if (EARTH.test(b.name) && !ofHall(S, b.position) && ![[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]].some((d) => wet(bot.blockAt(b.position.offset(...d)))) && !/sand$|gravel/.test(bot.blockAt(b.position.offset(0, 1, 0))?.name ?? '')) v = 1
+      }
+      seen.set(k, v)
+    }
+    return seen.get(k)
+  }
+  const start = from.floored()
+  // By the number of blocks dug first, then by the steps.
+  const queues = Array.from({ length: most + 1 }, () => [])
+  const best = new Map([[start.toString(), 0]])
+  queues[0].push({ p: [start.x, start.y, start.z], up: null, dig: [] })
+  let n = 0
+  for (let cost = 0; cost <= most; cost++) {
+    for (let i = 0; i < queues[cost].length; i++) {
+      const q = queues[cost][i]
+      const [x, y, z] = q.p
+      if (x === to.x && z === to.z && Math.abs(y - to.y) <= 1) { const out = []; for (let k = q; k; k = k.up) out.unshift(...k.dig); return out }
+      if (best.get(new Vec3(x, y, z).toString()) < cost) continue
+      if (++n > 40000) return null
+      if (n % 1500 === 0) await sleep(0)
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1, -1, -2, -3]) {
+        const c = [x + dx, y + dy, z + dz]
+        if (Math.abs(c[0] - start.x) > 56 || Math.abs(c[2] - start.z) > 56 || !(at(c[0], c[1] - 1, c[2]) > 0) || bot.blockAt(new Vec3(c[0], c[1] - 1, c[2]))?.boundingBox !== 'block') continue
+        const need = [[c[0], c[1], c[2]], [c[0], c[1] + 1, c[2]]]
+        if (dy > 0) need.push([x, y + 2, z])
+        for (let h = c[1] + 2; h <= y + 1; h++) need.push([c[0], h, c[2]])
+        const dig = need.filter((k) => at(...k) > 0)
+        const sum = cost + dig.reduce((m, k) => m + at(...k), 0)
+        const key = new Vec3(...c).toString()
+        if (!(sum <= most) || (best.get(key) ?? Infinity) <= sum) continue
+        best.set(key, sum)
+        queues[sum].push({ p: c, up: q, dig: dig.map((k) => new Vec3(...k)) })
+      }
+    }
+  }
+  return null
+}
+
+// Five of seven stood in pits and in a cave below the village, and the hall waited for
+// them till its time was up. The hall stands now: dig each of them a way to it.
+async function fetchWays(S, to) {
+  const { bot } = S
+  for (const v of movable(S).sort((a, b) => a.position.distanceTo(to) - b.position.distanceTo(to))) {
+    check(S)
+    if (isNight(bot)) return
+    if (!v.isValid || S.hall.cells.some((c) => inCell(c, v))) continue
+    const dig = await wayOut(S, v.position.offset(0, 0.2, 0), to)
+    if (!dig?.length) { if (!dig) S.log('hall', `no way to dig for the ${villagerOf(v).job} at ${v.position.floored()}`); continue }
+    let n = 0
+    try { for (const p of dig.sort((a, b) => b.y - a.y)) { await digAt(S, p, { reach: true }); n++ } } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `way for the ${villagerOf(v).job}: ${err.message}`) }
+    S.log('hall', `a way for the ${villagerOf(v).job} at ${v.position.floored()}: ${n} of ${dig.length} blocks`)
+  }
+}
+
 // A village with enough of them. The nearest one had a single one left once, and
 // the hall stood empty for twenty minutes.
 async function hallVillage(S, n) {
@@ -1042,6 +1111,12 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
     }
   }
   for (const c of h.cells) await footing(c)
+  // Two stones shut a cell. With one in the bag the wall stayed half, and he walked out.
+  const short = 2 * (h.cells.length - h.closed.size) + 4
+  if (cobbleCount(bot) < short) {
+    try { await mine(S, 'stone', short - cobbleCount(bot)) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `stones to shut the cells: ${err.message}`) }
+  }
+  await fetchWays(S, h.origin.offset(h.cells.length, 0, -1))
   let lone = Date.now()
   let last = lone
   let told = Date.now()
@@ -1059,7 +1134,12 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
       if (h.closed.has(i) || !who(c)) continue
       const stone = () => findItem(bot, (n) => /^(cobblestone|cobbled_deepslate|stone|andesite|diorite|granite)$/.test(n))?.name
       try {
-        for (const y of [0, 1]) await placeAt(S, stone(), c.plus(h.back).offset(0, y, 0))
+        for (const y of [0, 1]) {
+          const p = c.plus(h.back).offset(0, y, 0)
+          if (bot.blockAt(p)?.boundingBox === 'block') continue
+          if (!stone()) throw new Error('no stone left to shut it')
+          await placeAt(S, stone(), p)
+        }
         if (who(c)) { h.closed.add(i); last = Date.now(); for (const y of [1, 0]) await digAt(S, c.plus(h.front).offset(0, y, 0)); S.log('hall', `cell ${i + 1} (${h.stations[i]}) is taken: ${h.closed.size} of ${h.cells.length}`) } else {
           for (const y of [1, 0]) await digAt(S, c.plus(h.back).offset(0, y, 0))
         }
