@@ -19,6 +19,8 @@ const LEATHER = ['cow', 'mooshroom', 'horse', 'donkey', 'mule', 'llama']
 export const ORDER = ['chestplate', 'leggings', 'helmet', 'boots', 'sword', 'axe', 'shovel', 'pickaxe']
 export const SLOT = { helmet: [5, 'head'], chestplate: [6, 'torso'], leggings: [7, 'legs'], boots: [8, 'feet'] }
 const SHELVES = 15
+// Where cows and horses are born. Deserts, badlands and snow have none of them.
+const PASTURE = /^(?!snowy_plains|pale_garden|cherry)(.*(plains|forest|taiga|savanna|swamp|meadow|windswept|sparse_jungle))/
 const BAG = new RegExp(KEEPS.source + '|leather|sugar_cane|^paper$|book|lapis|enchanting')
 const WANTED = /^(leather|sugar_cane|paper|book|bookshelf|lapis_lazuli|obsidian|enchanting_table)$/
 
@@ -120,7 +122,7 @@ export async function gatherBooks(S, { maxMs = 45 * 60000, leather = () => leath
       if (leather() && game(S, LEATHER, 100).length) { await hunt(S, LEATHER, 100); continue }
       // On to new ground, and stop as soon as there is something to take.
       S.roamStop = () => leather() > 0 && game(S, LEATHER, 40).length > 0 || cane() > 0 && canes(S, 48).length > 0
-      try { if (!(await roam(S, 90))) await explore(S, 60) } finally { S.roamStop = null }
+      try { if (!(await roam(S, 90, leather() ? PASTURE : null, 150))) await explore(S, 60) } finally { S.roamStop = null }
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `books: ${err.message}`)
