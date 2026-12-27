@@ -294,21 +294,26 @@ async function pour(S, hole) {
   if (bot.blockAt(hole)?.name !== 'water') throw new Error('the water did not stay')
 }
 
-// Seeds come out of the grass, one in eight.
+// Seeds come out of the grass, one in eight. Always the tuft nearest to us: in the order they
+// were found one ran from side to side, fifty blocks and back, for up to sixteen minutes. And
+// each seed at once, where it falls.
 async function seeds(S, n) {
   const { bot } = S
   const ids = ['short_grass', 'tall_grass', 'fern'].map((k) => bot.registry.blocksByName[k].id)
-  for (const p of bot.findBlocks({ matching: ids, maxDistance: 48, count: 120 })) {
+  const left = bot.findBlocks({ matching: ids, maxDistance: 48, count: 120 })
+  while (left.length && count(bot, 'wheat_seeds') < n) {
     check(S)
-    if (count(bot, 'wheat_seeds') >= n) return
+    const far = (p) => p.distanceTo(bot.entity.position)
+    const i = left.reduce((m, p, k) => far(p) < far(left[m]) ? k : m, 0)
+    const [p] = left.splice(i, 1)
     if (!ids.includes(bot.blockAt(p)?.type)) continue
     try {
-      await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 8000, tries: 1, dig: false })
+      if (far(p) > 4) await goto(S, new goals.GoalNear(p.x, p.y, p.z, 3), { timeout: 8000, tries: 1, dig: false })
       await clearPlant(S, p)
-      if (Math.random() < 0.2) await collectDrops(S, p, 5, 2000)
+      await sleep(150)
+      if (Object.values(bot.entities).some((e) => e.name === 'item' && e.getDroppedItem?.()?.name === 'wheat_seeds' && e.position.distanceTo(p) < 3)) await collectDrops(S, p, 3, 2000)
     } catch (err) { quiet(err) }
   }
-  await collectDrops(S, bot.entity.position.clone(), 8, 3000)
   if (!seedOf(bot)) throw new Error('no seeds in the grass here')
 }
 
