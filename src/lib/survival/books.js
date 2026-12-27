@@ -195,6 +195,7 @@ async function shelfBooks(S) {
   try {
     if (count(bot, 'emerald') < price) await gatherEmeralds(S, price)
     if (!has(bot, 'bookshelf')) await buy(S, 'bookshelf', 1, { max: price + 2 })
+    if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2)
     const b = await placeNear(S, 'bookshelf')
     await digAt(S, b.position, { reach: true })
     await collectDrops(S, b.position, 5, 3000)
@@ -205,7 +206,7 @@ async function shelfBooks(S) {
 
 export async function perfect(S, { minutes = 90, most = 45 } = {}) {
   const { bot } = S
-  const end = Date.now() + minutes * 60000
+  let end = Date.now() + minutes * 60000
   const from = missing(bot).length
   let moves = 0 // villages in which nobody sold us a book
   let lost = 0 // rounds in a row in which we got to no librarian
@@ -274,6 +275,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       }
       await useBooks(S)
       lost = 0
+      end = Math.max(end, Date.now() + 60 * 60000) // as long as it goes on, so do we
     }
   } finally { bot.wanted = kept; bot.bagKeeps = keeps; S.leftHall = false }
   const left = missing(bot)
