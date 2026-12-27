@@ -327,6 +327,21 @@ const NETHER = /obsidian|^gold|^iron_(ingot|block)|^diamond|lapis|netherite|debr
 const CARRY = [[/_bed$/, 1], [/_(helmet|chestplate|leggings|boots|sword|pickaxe|axe|shovel|hoe)$|^shield$|^bow$|crossbow|mace|elytra|totem|bucket|flint_and_steel|ender_pearl|golden_apple|firework/, Infinity],
   [/^cooked_|^bread$|golden_carrot|baked_potato|^(beef|porkchop|mutton|rabbit|chicken)$/, 32], [/^arrow$/, 64], [/^torch$/, 32], [/^(cobblestone|cobbled_deepslate)$/, 64], [/_(log|stem)$/, 8], [/^stick$/, 16], [/^(diamond|iron_ingot)$/, 12], [/_planks$/, 16], [/^crafting_table$/, 1], [/^emerald$/, 64], [/_seeds$/, 16]]
 
+// Our only bed went into the house, and from then on the nights were spent awake: three of
+// four had none for half an hour to more than an hour. We are hardly ever at home, so it comes along.
+async function ownBed(S) {
+  const { bot } = S
+  const inBag = () => bot.inventory.items().some((i) => i.name.endsWith('_bed'))
+  const ids = bot.registry.blocksArray.filter((b) => b.name.endsWith('_bed')).map((b) => b.id)
+  const p = !inBag() && bot.findBlocks({ matching: ids, maxDistance: 8, count: 1, point: S.home })[0]
+  if (!p) return
+  try {
+    await digAt(S, p, { reach: true })
+    await collectDrops(S, p, 4, 3000)
+    if (inBag()) S.log('base', 'the bed comes along')
+  } catch (err) { quiet(err); S.log('base', `bed: ${err.message}`) }
+}
+
 export async function store(S) {
   const { bot } = S
   await goHome(S)
@@ -349,6 +364,7 @@ export async function store(S) {
     } catch (err) { quiet(err); S.log('base', `chest at ${p}: ${err.message}`) }
   }
   S.larderEmpty = false
+  await ownBed(S)
   S.log('base', `stored ${JSON.stringify(put)}`)
   return put
 }
