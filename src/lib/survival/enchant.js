@@ -81,11 +81,24 @@ async function cutCane(S) {
   return true
 }
 
+// A woodland mansion is the only building of dark oak with shelves in it, and its evokers
+// and vexes killed a bot in full diamond in five seconds.
+export function inMansion(bot, p) {
+  const id = bot.registry.blocksByName.dark_oak_planks.id
+  return bot.findBlocks({ point: p.offset(0.5, 0.5, 0.5), matching: id, maxDistance: 7, count: 12 }).length >= 12 ||
+    Object.values(bot.entities).some((e) => /^(evoker|vindicator|vex)$/.test(e.name) && e.position.distanceTo(p) < 48)
+}
+
 // Bookshelves of a village library: three books each.
 async function takeShelves(S) {
   const { bot } = S
   const list = bot.findBlocks({ matching: bot.registry.blocksByName.bookshelf.id, maxDistance: 64, count: 64 }).filter((p) => !S.bad.has(key(p)))
   if (!list.length) return false
+  if (inMansion(bot, list[0])) {
+    S.log('survival', `${list.length} bookshelves at ${list[0]}, but in a woodland mansion: not going there`)
+    for (const p of list) S.bad.add(key(p))
+    return false
+  }
   S.log('survival', `${list.length} bookshelves close by`)
   try { await tunnel(S, (b) => nextTo(b, list)) } catch (err) {
     if (err instanceof Abort) throw err
