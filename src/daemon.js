@@ -15,6 +15,7 @@ import { Cooldown } from './cooldown.js'
 import { CombatReflex } from './reflex/combat.js'
 import { SurvivalReflex } from './reflex/survival.js'
 import { depthStrider } from './reflex/strider.js'
+import { lowStep } from './reflex/lowstep.js'
 import { moveRiders } from './reflex/riders.js'
 import { safeHands, calmClicks, steadyMeals, pathWaits, quickPlace, quickUse, realKnockback } from './reflex/hands.js'
 import { WallReflex } from './reflex/wall.js'
@@ -119,6 +120,7 @@ function createBot() {
     const survival = new SurvivalReflex(bot, combat, log)
     calmClicks(bot)
     depthStrider(bot)
+    lowStep(bot)
     moveRiders(bot)
     safeHands(bot, log)
     steadyMeals(bot)
