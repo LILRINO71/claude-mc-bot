@@ -261,7 +261,7 @@ export async function reroll(S, station, good, tries = 20) {
   }
   for (let i = 1; i <= tries; i++) {
     // By night nobody looks for work, and one out of work wanders about first.
-    for (let k = 0; k < (walled ? 25 : 8) && !(await until(at, walled ? 6000 : k ? 30000 : 4000)); k++) {
+    for (let k = 0; k < (walled ? 25 : 4) && !(await until(at, walled ? 6000 : k ? 30000 : 4000)); k++) {
       // Somebody outside has his eye on it and holds it for a minute without ever getting
       // there. Set down anew, it goes to whoever looks first: the one in the cell in the end.
       if (walled && k % 2 && !isNight(bot)) {
@@ -632,6 +632,8 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
     S.log('trade', `emeralds: ${count(bot, 'emerald')} of ${want}`)
     if (count(bot, 'emerald') >= want) break
     idle = made ? 1 : idle + 1
+    // Who has lost his work since buys nothing any more: for a smith like that we went down for coal twice.
+    for (const v of villagers(bot)) { const id = v.uuid ?? v.id; if (S.offers?.has(id) && S.offers.get(id).job !== villagerOf(v).job) S.offers.delete(id) }
     const buyers = () => asked(S).filter((o) => doable(bot, o.t)).length
     const knew = buyers()
     // One errand that comes to nothing is not the end of the trade.
@@ -641,7 +643,7 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
       // What we did get done sells: 128 sticks waited three minutes in the bag.
       if (idle > 1 && !payable(S)) await restock(S)
     }
-    if (buyers() > knew) { idle = 1; continue } // somebody learnt to buy what we have: to him first
+    if (buyers() > knew) { idle = 1; end = Math.max(end, Date.now() + 10 * 60000); continue } // somebody learnt to buy what we have: to him first
     // They restock by day at their work: two minutes a round, so a whole day and night. One went
     // home with 15 of 16 emeralds, a minute after sunrise, and Mending on offer.
     // Beside our own hall we wait longer, but not among people who want nothing we have:
@@ -705,6 +707,7 @@ async function earn(S, jobs, short, idle = 0) {
           if (!bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40, useExtraInfo: (b) => b.position.y > y })) continue
           await getFlint(S, 2)
         }
+        if (table === 'smithing_table' && count(bot, 'iron_ingot') < 2 && count(bot, 'raw_iron') >= 2) { await smelt(S, 'raw_iron', Math.min(8, count(bot, 'raw_iron'))); await pickUpPlaced(S, 'furnace') }
         // Four planks of one kind, and as many for a table to make it on.
         if (Math.max(0, ...planksByKind(bot)) < 8) await gatherWood(S, 3)
         await ensureItem(S, table, 1)
@@ -734,7 +737,8 @@ async function earn(S, jobs, short, idle = 0) {
     }
     return
   }
-  if (buys('coal')) { await mine(S, 'coal', 30); return }
+  // With four stacks in the bag we went down for thirty more. Then it is he who has to restock.
+  if (buys('coal') && spare(bot, 'coal') < 30) { await mine(S, 'coal', 30); return }
   if (buys('iron_ingot')) { await mine(S, 'iron', 16); await smelt(S, 'raw_iron', count(bot, 'raw_iron')); await pickUpPlaced(S, 'furnace'); return }
   // Panes for a cartographer who has learnt a little: six glass make sixteen.
   if (buys('glass_pane')) {
