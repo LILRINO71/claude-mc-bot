@@ -235,14 +235,17 @@ async function letOut(S, put) {
   for (const p of [...put].reverse()) try { await digAt(S, p, { reach: true }) } catch (err) { if (err instanceof Abort) throw err; S.log('hall', `our way out at ${p}: ${err.message}`) }
 }
 
-// Out of the hole and the lid on again. With him in the hole the server takes no block there:
-// back in then, which pushes him to the end of his cell.
+// Out of the hole and the lid on again. We push him to the end of his cell first, or he comes
+// out right behind us. He can walk through us: once he stood in front with us, the lid went
+// on, and when we opened the front he was gone. Then we go in, and out again after him.
 async function backOut(S, station) {
   const { bot } = S
   const front = station.offset(0, 0, 1)
-  const him = () => villagers(bot, 6).map((v) => v.position.minus(station)).filter((p) => p.x > 0 && p.x < 1 && Math.abs(p.y) < 1 && p.z < 1.3 && p.z > -2.1).sort((a, b) => b.z - a.z)[0]
-  for (let k = 0; k < 8; k++) {
-    await lean(S, station, () => !him() || him().z < -0.9, 1500)
+  const end = station.offset(0, 0, -2)
+  const him = () => villagers(bot, 6).map((v) => v.position.minus(station)).filter((p) => p.x > 0 && p.x < 1 && Math.abs(p.y) < 1 && p.z < 2 && p.z > -2.1).sort((a, b) => b.z - a.z)[0]
+  for (let k = 0; k < 12; k++) {
+    if (him() && him().z > bot.entity.position.z - station.z) await lean(S, end, () => !him() || him().z < bot.entity.position.z - station.z || him().z < -0.5, 8000)
+    await lean(S, end, () => !him() || him().z < -1.1, 1500)
     await lean(S, front, () => bot.entity.position.z > station.z + 1.35)
     if ((him()?.z ?? -9) < -0.3) await lid(S, station)
     if (bot.blockAt(station.offset(0, 1, 0))?.boundingBox === 'block') return
