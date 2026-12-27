@@ -524,6 +524,7 @@ export class CombatReflex {
   worthSwitch(pick) {
     const cur = this.target
     if (!cur || !cur.isValid) return true
+    if (!this.canSee(cur) && this.canSee(pick) && this.biter()) return true
     const a = this.threat(pick)
     const b = this.threat(cur)
     if (a.tier !== b.tier) return a.tier > b.tier
@@ -1405,7 +1406,10 @@ export class CombatReflex {
     // the air keeps the hand and the camera.
     this.trackFuses()
     const boom = this.creeperEmergency()
-    if (boom && (!bot.handBusy || bot.entity.onGround)) {
+    // Shut out by a block already, and a zombie is in here with us: that one now. One in
+    // iron stood behind its block for twelve seconds and let the zombie hit it to death.
+    const shutOut = boom && !this.canSee(boom) && this.biter()
+    if (boom && !shutOut && (!bot.handBusy || bot.entity.onGround)) {
       if (!this.fleeing) { this.fleeing = true; this.stats.fled++; this.log('combat', 'creeper fusing: running') }
       if (this.bow.drawn) this.bow.stop()
       else if ((this.eatingGapple || bot.reflex?.survival?.eating) && bot.usingHeldItem) this.bow.letGo()
@@ -1462,8 +1466,10 @@ export class CombatReflex {
       const c = Object.values(bot.entities).find((e) => e.name === 'creeper' && e.isValid && e.position.distanceTo(bot.entity.position) < 5 && (this.shutOut.get(e.id) ?? 0) < 6)
       if (c && this.canSee(c) && this.cornered(c) && !this.walling && this.wallOff(c)) {
         if (this.walling) this.shutOut.set(c.id, (this.shutOut.get(c.id) ?? 0) + 1) // a block went down
-        this.drive({})
-        return
+        if (this.walling || !this.biter()) {
+          this.drive({})
+          return
+        }
       }
     }
 
