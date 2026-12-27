@@ -48,6 +48,9 @@ export function patchPathfinder(S) {
     // Two steps of one path can list the same block. Digging air never
     // finishes, so the bot would stand there until the timeout.
     if (busy() && AIR.test(block?.name ?? '')) return Promise.resolve()
+    // An elder guardian's Mining Fatigue lasts five minutes, and one block of ice then takes
+    // fourteen: one bot waited for it in the water. No such dig: the caller goes another way.
+    if (bot.entity.effects?.[bot.registry.effectsByName?.MiningFatigue?.id] && bot.digTime(block) > 30000) return Promise.reject(new Error(`mining fatigue: no digging ${block.name} now`))
     S.digging = block?.position ?? null
     return dig(block, ...rest)
   }
