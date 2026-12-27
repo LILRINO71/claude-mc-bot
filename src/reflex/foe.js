@@ -54,12 +54,14 @@ export class Foe {
   bare(t) { const f = this.of(t); return !!f && f.bareAt !== null && this.c.cd.tick - f.bareAt > 20 }
 
   // Ticks until he is down at our height with a mace, or null when nobody comes from above.
-  // Without a mace seen yet: only from a height nobody jumps to.
+  // Who swaps to it for the tick of the hit never shows it: one time at a height nobody
+  // jumps to, with nothing under him, counts as having seen it.
   comesDown(t) {
     const f = this.of(t)
     if (!f || f.ys.length < 4) return null
     const up = t.position.y - this.c.bot.entity.position.y
     if (up < (f.mace ? 2.5 : 5) || this.c.solid(t.position.offset(0, -0.6, 0))) return null
+    f.mace = true
     let vy = (f.ys[3] - f.ys[0]) / 3
     let y = up
     let n = 0

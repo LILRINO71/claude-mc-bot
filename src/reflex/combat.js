@@ -866,12 +866,61 @@ export class CombatReflex {
     return true
   }
 
+  // Too late to run from a smash: a shield in the main hand (the totem stays in the
+  // other one) blocks it from the front, and without a hit Wind Burst does not throw
+  // him up again. It has to be up for five ticks before it holds.
+  guard(t, hd, left) {
+    const { bot } = this
+    const now = this.cd.tick
+    if (!this.guarding) {
+      if (left === null || left > 10 || hd > 5 || bot.handBusy || this.equipping || this.swapping || now < this.myShieldDisabledUntil) return false
+      const slot = this.offhand()?.name === 'shield' ? -1 : this.hotbarSlotOf((n) => n === 'shield')
+      if (slot < 0) return false
+      this.guarding = { from: now, until: 0, at: now }
+      bot.handBusy = true
+      bot.setQuickBarSlot(slot)
+      bot.activateItem()
+      this.stats.guards = (this.stats.guards ?? 0) + 1
+    }
+    const g = this.guarding
+    if (left !== null) g.until = now + left + 6
+    if (now > g.until || now - g.from > 40 || now < this.myShieldDisabledUntil) { this.endGuard(); return false }
+    g.at = now
+    bot.lookAt(t.position.offset(0, 1, 0), true)
+    this.drive({})
+    return true
+  }
+
+  endGuard() {
+    this.guarding = null
+    this.bot.deactivateItem()
+    this.bot.handBusy = false
+    this.ensureWeapon()
+  }
+
+  // He has a mace: the shield from the bag into the hotbar, for guard().
+  ensureGuard(t) {
+    const { bot } = this
+    if (!this.foe.of(t)?.mace || this.cd.tick < (this.guardAfter ?? 0) || bot.handBusy || bot.currentWindow || this.swapping || this.equipping || this.equippingShield) return
+    if (this.offhand()?.name === 'shield' || this.hotbarSlotOf((n) => n === 'shield') >= 0) return
+    const shield = bot.inventory.items().find((i) => i.name === 'shield')
+    if (!shield) return
+    const bar = bot.inventory.slots.slice(36, 45)
+    const free = (pred) => bar.findIndex((i, n) => n !== bot.quickBarSlot && pred(i))
+    const to = [free((i) => !i), free((i) => i && !FIGHT_ITEM.test(i.name) && !/_axe$|_spear$/.test(i.name)), free((i) => /bow$|potion$/.test(i?.name ?? ''))].find((n) => n >= 0)
+    if (to === undefined) return
+    this.guardAfter = this.cd.tick + 40
+    this.equipping = true
+    bot.moveSlotItem(shield.slot, 36 + to).catch(() => {}).finally(() => { this.equipping = false })
+  }
+
   // He comes down on us with a mace: out from under him, whatever we were doing. By the
   // distance on the map alone he was near enough, and we stood there for every hit of a chain.
   // `any`: also when he is still on the way up, and there is nothing better to do.
   dodge(t, hd, any = false) {
     if (t.type !== 'player' || hd > 24) return false
     const left = this.foe.comesDown(t)
+    if (this.guard(t, hd, left)) return true
     if (left === null || left > 45 && !any) return false
     if (this.bow.drawn) this.bow.stop()
     else if (this.eatingGapple) this.bow.letGo()
@@ -1338,6 +1387,7 @@ export class CombatReflex {
   step() {
     const bot = this.bot
     const now = this.cd.tick
+    if (this.guarding && now - this.guarding.at > 1) this.endGuard() // something else came first
 
     // A fusing creeper beats everything else, eating included: run first.
     // Let go of a drawn bow or a meal, both make us walk. Only a water clutch in
@@ -1410,7 +1460,7 @@ export class CombatReflex {
 
     // Survival owns the hand (clutch, eating): stay out of its way, and let go
     // of the keys so we do not keep walking blind through the whole meal.
-    if (bot.handBusy && !this.eatingGapple && !this.bow.drawn) {
+    if (bot.handBusy && !this.eatingGapple && !this.bow.drawn && !this.guarding) {
       this.lowerShield() // with a real release, or the server starts no meal
       this.releaseControls()
       return
@@ -1449,6 +1499,7 @@ export class CombatReflex {
     if (hd > (t.type === 'player' && this.explicit ? 90 : 32) || (!this.explicit && hd > (this.group?.radius ?? 20) + 4)) { this.log('combat', 'target out of range, dropping'); this.dropTarget(); return }
 
     this.foe.tick(t)
+    this.ensureGuard(t)
     if (this.dodge(t, hd)) return
     if (this.bow.heal()) return
     if (t.type === 'player' ? this.breakAway(t, hd) : this.retreat()) return
