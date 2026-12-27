@@ -1131,6 +1131,9 @@ export class SurvivalReflex {
 
   suffocate() {
     const bot = this.bot
+    // In bed the eyes are down on the pillow. Taken for standing, one dug out the low ceiling over
+    // its bed, the lake above came in, and the bed was lost: no sleep in all the nights after it.
+    if (bot.isSleeping) { this.inWall = 0; return null }
     const me = bot.entity
     // The game looks at a box round our eyes, 0.48 wide, not only at one block.
     const chokes = (b) => b && b.boundingBox === 'block' && !b.transparent && !/glass|leaves/.test(b.name)
