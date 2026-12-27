@@ -524,7 +524,10 @@ async function unguarded(S, b) {
   if (!/nether/.test(bot.game.dimension)) return true
   const room = SIX.map(([dx, dy, dz]) => b.position.offset(dx, dy, dz))
     .filter((p) => !S.dug.has(key(p.x, p.y, p.z)) && free(bot.blockAt(p)) && p.distanceTo(bot.entity.position) > 1)
-  const near = () => room.flatMap((p) => guards(bot, p)).find((e) => !bot.reflex?.combat?.canSee(e))
+  // Two piglins right behind it fill the gaps we would have to close, and a hit on one
+  // to make room is a hit on all of them: one bot in diamond was dead in a second and a half.
+  const crowd = () => room.map((p) => Object.values(bot.entities).filter((e) => e.isValid && e.name === 'piglin' && Math.abs(e.position.y - p.y) < 2 && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < 2.5)).find((l) => l.length > 1)?.[0]
+  const near = () => room.flatMap((p) => guards(bot, p)).find((e) => !bot.reflex?.combat?.canSee(e)) ?? crowd()
   let e = near()
   if (!e) return true
   if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${e.name} behind ${b.position}: waiting`)
