@@ -393,8 +393,10 @@ export async function ensurePickaxe(S, minTier = 0) {
   // In the Nether wood is what runs out: iron lasts twice as long on the same sticks.
   if (count(bot, 'iron_ingot') >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
   opts.push('wooden_pickaxe')
-  // The last wood on that side goes into the one that lasts twelve times as long.
-  if (count(bot, 'diamond') >= 3) opts[inNether(bot) && plankEquiv(bot) < 12 ? 'unshift' : 'push']('diamond_pickaxe')
+  // The last wood on that side goes into the one that lasts twelve times as long. So does any
+  // wood while 21 diamonds are left over for the copies of the template: with 42 in the bag
+  // one dug through a bastion with wooden ones, sixty blocks each.
+  if (count(bot, 'diamond') >= 3) opts[inNether(bot) && (plankEquiv(bot) < 12 || count(bot, 'diamond') >= 24) ? 'unshift' : 'push']('diamond_pickaxe')
   for (const name of opts.filter((n) => tierOf(n) >= minTier)) {
     try {
       await ensureItem(S, name, 1)
