@@ -196,6 +196,9 @@ async function lean(S, p, done, ms = 1500) {
 export async function reroll(S, station, good, tries = 20) {
   const { bot } = S
   const cell = S.hall?.cells.findIndex((c) => c.offset(0, 0, 1).equals(station)) ?? -1
+  // Back from where the paper and the leather for a new lectern grow. One was 240 blocks
+  // off, had no such place loaded, and all the books were given up.
+  if (cell >= 0) await walkNear(S, station, 8)
   // Lost on the last try: the hall knows what belongs here.
   if (cell >= 0 && !STATIONS[bot.blockAt(station)?.name]) { await ensureItem(S, S.hall.stations[cell], 1); await putStation(S, S.hall.stations[cell], station) }
   const table = bot.blockAt(station)?.name
