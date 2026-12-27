@@ -174,9 +174,28 @@ export class SurvivalReflex {
     }
     if (hazard) this.lastHazardTick = this.tickN
     if (!hazard) this.pickUpWater()
+    this.blackBox()
     this.voidGuard()
     this.totem()
     this.eat()
+  }
+
+  // The last ticks in and beside lava, written out once when it gets dangerous: a death in
+  // there leaves nothing else to go by.
+  blackBox() {
+    const me = this.bot.entity
+    if (me.isInLava) this.inLavaAt = this.tickN
+    if (!(this.tickN - this.inLavaAt < 60)) { this.box = null; return }
+    const p = me.position
+    const keys = ['forward', 'back', 'left', 'right', 'jump', 'sneak'].filter((k) => this.bot.getControlState(k)).join('+')
+    const at = (d) => this.bot.blockAt(p.offset(0, d, 0).floored())?.name
+    const box = this.box ??= []
+    box.push(`${this.tickN}: ${p.x.toFixed(2)} ${p.y.toFixed(2)} ${p.z.toFixed(2)} yaw ${me.yaw.toFixed(1)} ${keys || 'no keys'}, ${me.onGround ? 'on ground' : 'afloat'}, ${at(0)} on ${at(-1)}, ${this.bot.hazard}${this.climbing ? ', climbing' : ''}, since ${this.lavaSince}, closer ${this.closerAt}, to ${this.lavaTo}, dig ${this.bot.targetDigBlock?.name}`)
+    if (box.length > 160) box.shift()
+    if (this.bot.health < 7 && this.bot.health > 0 && !(this.tickN - this.boxAt < 1200)) {
+      this.boxAt = this.tickN
+      for (let i = 0; i < box.length; i += i < box.length - 40 ? 4 : 1) this.log('lava', box[i])
+    }
   }
 
   // ---- controls owned by hazard reflexes ----
@@ -596,18 +615,23 @@ export class SurvivalReflex {
     // Lava on all sides, and no better place in reach: untouched for five seconds will do.
     const stay = me.onGround && this.tickN - this.lavaSince > 100
     if (!inLava && !grazed && !(this.lavaSince != null && this.lavaNear(me.position) && !stay)) { this.lavaSince = this.lavaYaw = null; return null }
-    if (this.lavaSince == null) { this.lavaSince = this.tickN; this.stats.lavaEscapes++
+    if (this.lavaSince == null) { this.lavaSince = this.tickN; this.cliffTick = null; this.stats.lavaEscapes++
       this.pausePath()
       if (bot.targetDigBlock) bot.stopDigging()
       for (const c of ['forward', 'back', 'left', 'right', 'sneak']) this.setKey(c, false)
     }
-    let safe = this.nearestSafe(6, (p) => !this.lavaNear(p.offset(0.5, 0, 0.5))) ?? this.nearestSafe(6)
+    // Afloat we get up one block above the lava, no more: under a ledge two blocks up one
+    // bobbed until it was dead.
+    const top = me.onGround && !inLava ? Infinity : this.lavaLevel()
+    const reach = (p) => p.y <= top + 1
+    let safe = this.nearestSafe(6, (p) => reach(p) && !this.lavaNear(p.offset(0.5, 0, 0.5))) ?? this.nearestSafe(6, reach)
     if (!safe && inLava) {
       // Far out on a lake. The wide search is slow, so not on every tick.
-      if (!(this.tickN - this.shoreTick < 20)) { this.shoreTick = this.tickN; this.shore = this.nearestSafe(24, (p) => this.straightOpen(me.position, p)) }
+      if (!(this.tickN - this.shoreTick < 20)) { this.shoreTick = this.tickN; this.shore = this.nearestSafe(24, (p) => reach(p) && this.straightOpen(me.position, p)) }
       safe = this.shore
     }
     const open = safe && this.straightOpen(me.position, safe)
+    this.lavaTo = `${safe}${open ? '' : ' (shut)'}`
     // Water on ourselves turns the lava we stand in into water (and the
     // sources next to it into obsidian). Aim at the floor under the lava. Two
     // or more deep it only wets the bottom, so there it is the last resort.
@@ -627,7 +651,7 @@ export class SurvivalReflex {
     // The nearest shore can be a cliff, where only a step cut into it gets us out.
     // One bot swam along such a wall to a flat shore 13 blocks away, and burnt.
     if (!inLava || this.lavaSince === this.tickN) this.cliff = null
-    if (inLava && (!open || far > 5) && this.tickN % 20 === 0) this.cliff = this.lavaStep(9)
+    if (inLava && (!open || far > 5) && !(this.tickN - this.cliffTick < 20)) { this.cliffTick = this.tickN; this.cliff = this.lavaStep(9) }
     const cliffAt = this.cliff ? Math.hypot(this.cliff.c.x + 0.5 - me.position.x, this.cliff.c.z + 0.5 - me.position.z) : 99
     const nearer = cliffAt < (open ? far - 3 : 99)
     if (inLava && (!open || nearer || this.tickN - this.closerAt > 20) && this.tickN >= (this.climbAfter ?? 0)) {
@@ -640,6 +664,13 @@ export class SurvivalReflex {
     if (inLava && nearer) { this.steerTo(this.cliff.c, { jump: true }); return 'lava' }
     if (process.env.DEBUG_LAVA && this.tickN % 5 === 0) this.log('debug', `lava: pos ${me.position.x.toFixed(2)} ${me.position.y.toFixed(2)} ${me.position.z.toFixed(2)} in ${inLava} safe ${safe}`)
     if (!safe && grazed) safe = me.position.floored()
+    // Out, on a block with lava round it: stay on it. We ran on toward a better place, and
+    // were in the lava again until it killed us.
+    if (me.onGround && !inLava && !grazed && !(safe && this.dryTo(safe))) {
+      for (const c of ['forward', 'sprint', 'jump']) this.hold(c, false)
+      this.hold('sneak')
+      return 'lava'
+    }
     if (safe) this.steerTo(safe, { jump: inLava })
     else {
       // No shore in sight: one way all the time gets us to one, floating does not.
@@ -648,6 +679,30 @@ export class SurvivalReflex {
       this.hold('forward', inLava)
     }
     return 'lava'
+  }
+
+  // Firm ground all the way to p, not higher than we stand.
+  dryTo(p) {
+    const me = this.bot.entity.position
+    const y = Math.floor(me.y + 0.01)
+    if (p.y > y) return false
+    const n = Math.ceil(Math.hypot(p.x + 0.5 - me.x, p.z + 0.5 - me.z) * 3)
+    for (let i = 1; i <= n; i++) {
+      const q = new Vec3(me.x + (p.x + 0.5 - me.x) * i / n, y, me.z + (p.z + 0.5 - me.z) * i / n).floored()
+      if (this.isLava(this.bot.blockAt(q)) || this.bot.blockAt(q.offset(0, -1, 0))?.boundingBox !== 'block') return false
+    }
+    return true
+  }
+
+  // The highest lava block in our column, from a little under our feet up.
+  lavaLevel() {
+    const base = this.bot.entity.position.floored()
+    const lava = (y) => this.bot.blockAt(new Vec3(base.x, y, base.z))?.name === 'lava'
+    let y = base.y
+    while (!lava(y) && y > base.y - 3) y--
+    if (!lava(y)) return Infinity
+    while (lava(y + 1)) y++
+    return y
   }
 
   // The cheapest step out of the lava: a block level with the surface, there
@@ -684,6 +739,9 @@ export class SurvivalReflex {
     const down = new Vec3(0, -1, 0)
     const beside = (p) => [down, ...SIDES].some((v) => block(p.plus(v)))
     const anchored = (floor, c) => beside(floor) || beside(floor.plus(down)) || beside(c.plus(down))
+    // Nothing in the lava to hold on to, but something hangs over it: a block goes under that
+    // first, and the step beside it.
+    const under = (floor, c) => SIDES.map((v) => floor.plus(v)).find((p) => !p.equals(c) && lava(p) && block(p.offset(0, 1, 0)))
     let best = null
     for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
       let c = base.offset(dx, 0, dz)
@@ -694,10 +752,11 @@ export class SurvivalReflex {
       for (const v of SIDES) {
         const floor = c.plus(v)
         const build = lava(floor)
-        if (build ? !canBuild || !anchored(floor, c) : !holds(floor)) continue
+        const via = build && canBuild && !anchored(floor, c) ? under(floor, c) : null
+        if (build ? !canBuild || !via && !anchored(floor, c) : !holds(floor)) continue
         const cells = [...own, floor.offset(0, 2, 0), floor.offset(0, 1, 0)]
-        const cost = cells.reduce((n, p) => n + opens(p, c), 0) + Math.hypot(dx, dz) * 1.5 + (build ? 0.7 : 0)
-        if (cost < (best?.cost ?? Infinity)) best = { cost, c, to: floor.offset(0, 1, 0), cells, build }
+        const cost = cells.reduce((n, p) => n + opens(p, c), 0) + Math.hypot(dx, dz) * 1.5 + (build ? 0.7 : 0) + (via ? 0.7 : 0)
+        if (cost < (best?.cost ?? Infinity)) best = { cost, c, to: floor.offset(0, 1, 0), cells, build, via }
       }
     }
     return best
@@ -765,7 +824,7 @@ export class SurvivalReflex {
     return bot.blockAt(p)?.boundingBox === 'block'
   }
 
-  async climbOut({ c, to, cells, build }) {
+  async climbOut({ c, to, cells, build, via }) {
     const bot = this.bot
     const me = bot.entity
     this.climbing = true
@@ -791,6 +850,7 @@ export class SurvivalReflex {
       const under = c.offset(0, -1, 0)
       if (todo().length || build) for (let i = 0; i < 3 && this.isLava(bot.blockAt(under)) && await wait(500, up); i++) if (await this.fillCell(under)) break
       const floor = to.offset(0, -1, 0)
+      if (via) for (let i = 0; i < 2 && !(await this.fillCell(via)); i++) await wait(300, up)
       if (build) {
         for (let i = 0; i < 2 && !(await this.fillCell(floor)); i++) await this.fillCell(floor.offset(0, -1, 0))
         if (bot.blockAt(floor)?.boundingBox !== 'block') return
@@ -812,6 +872,7 @@ export class SurvivalReflex {
     } catch (err) {
       note(err.message)
     } finally {
+      this.hold('forward', false) // or it carries us over the far edge
       this.log('survival', `${me.position.y >= to.y - 0.05 ? 'out of the lava' : 'still in the lava'} after ${Date.now() - t0} ms, health ${bot.health.toFixed(1)}`)
       this.climbing = false
       this.climbAfter = this.tickN + 5
