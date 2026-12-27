@@ -33,6 +33,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
       .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
   }
   let fails = 0
+  const missed = new Map() // ore we found no way to, and how often
   let dir = null
   let wet = 0
   let trees = 0
@@ -97,7 +98,7 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
           if (bot.blockAt(q)?.name.replace('deepslate_', '') === ore?.replace('deepslate_', '') && !vein.some((v) => v.equals(q))) vein.push(q)
         }
         S.log('survival', `${ore}: now ${JSON.stringify(held(bot, wants))}`)
-        fails = 0
+        fails = S.noWay = 0
         continue
       }
       // Nothing in range: to the best level, then straight on.
@@ -115,12 +116,23 @@ export async function gatherOres(S, wants, { range = 48, maxMs = 15 * 60000, ext
       if (err instanceof Abort) throw err
       S.log('survival', `gather: ${err.message}`)
       dir = null
-      for (const p of list.slice(0, 32)) S.bad.add(`${p.x},${p.y},${p.z}`)
       if (++fails > 12) throw new Error(`gather: ${err.message}`)
+      // No way from here can be one from twenty blocks on, so nothing is given up at the first
+      // try, and after four sides all of it counts again. High over the lava sea one crossed
+      // off every piece of debris and went round the same square for a quarter of an hour.
+      for (const p of list.slice(0, 32)) {
+        const k = `${p.x},${p.y},${p.z}`
+        missed.set(k, (missed.get(k) ?? 0) + 1)
+        if (missed.get(k) > 1) S.bad.add(k)
+      }
+      if (fails % 4 === 0) { for (const k of missed.keys()) S.bad.delete(k); missed.clear() }
+      // Each round of four goes further out, also when the caller starts us again.
+      S.noWay = (S.noWay ?? 0) + 1
+      const far = 28 * Math.min(6, Math.ceil(S.noWay / 4))
       // boxed in by water or lava: look for a way from somewhere else
-      const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][fails % 4]
+      const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][S.noWay % 4]
       const q = bot.entity.position.floored()
-      try { await tunnel(S, (b) => near(b, { x: q.x + dx * 28, z: q.z + dz * 28 }, 8)) } catch (e) { if (e instanceof Abort) throw e }
+      try { await tunnel(S, (b) => near(b, { x: q.x + dx * far, z: q.z + dz * far }, 8)) } catch (e) { if (e instanceof Abort) throw e }
     }
   }
   return held(bot, wants)
