@@ -580,7 +580,9 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
       // What we did get done sells: 128 sticks waited three minutes in the bag.
       if (idle > 1 && !payable(S)) await restock(S)
     }
-    if (idle > (S.hall || suited(S) ? 6 : 3)) {
+    // They restock by day at their work: two minutes a round, so a whole day and night. One went
+    // home with 15 of 16 emeralds, a minute after sunrise, and Mending on offer.
+    if (idle > (S.hall ? 14 : suited(S) ? 6 : 3)) {
       if (S.hall || ++empty > 6) throw new Error('nobody buys anything from us')
       S.log('trade', 'nobody buys anything from us here: on to the next village')
       crossOff(S)

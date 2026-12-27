@@ -3,7 +3,7 @@
 // is enough for every piece. The anvil travels in the bag, and the smithing table
 // keeps all enchantments, so this works before and after the netherite.
 
-import { Abort, check, sleep, count, has, plankEquiv, planksByKind, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach } from './core.js'
+import { Abort, check, sleep, count, has, plankEquiv, planksByKind, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach, digAt, collectDrops } from './core.js'
 import { gatherOres, KEEPS } from './netherite.js'
 import { gatherWood, exposed, climb } from './gather.js'
 import { walkNear } from './places.js'
@@ -172,7 +172,8 @@ async function lecterns(S) {
   // Two: while one lies on the ground the other one closes the cell, see reroll.
   const need = () => 2 - count(bot, 'lectern')
   if (need() > 0) {
-    const books = () => count(bot, 'bookshelf') * 3 + count(bot, 'book') - (need() - 1) * 3
+    // And one to pay with: it went into the lectern, he offered Mending, and nothing was bought.
+    const books = () => count(bot, 'bookshelf') * 3 + count(bot, 'book') - (need() - 1) * 3 - 1
     await gatherBooks(S, { leather: () => Math.max(0, 3 - books() - count(bot, 'leather')), cane: () => Math.max(0, (3 - books()) * 3 - count(bot, 'paper') - count(bot, 'sugar_cane')) })
     if (Math.max(0, ...planksByKind(bot)) < 12 * need()) await gatherWood(S, 4 * need())
     await ensureItem(S, 'lectern', 2)
@@ -182,6 +183,24 @@ async function lecterns(S) {
 async function ownLibrarian(S) {
   await lecterns(S)
   return retrain(S, 'lectern')
+}
+
+// Books to pay with, from a librarian who sells shelves: one is three books when it breaks. A
+// cow for the leather was 35 minutes away once, with Mending on offer here.
+async function shelfBooks(S) {
+  const { bot } = S
+  const price = [...(S.offers?.values() ?? [])].filter((o) => o.at.distanceTo(bot.entity.position) < 48)
+    .flatMap((o) => o.trades.map((t, i) => (o.left[i] > 0 ? Number(/^(\d+) emerald -> 1 bookshelf$/.exec(t)?.[1]) : NaN))).filter((n) => n <= 16).sort((a, b) => a - b)[0]
+  if (!price) return false
+  try {
+    if (count(bot, 'emerald') < price) await gatherEmeralds(S, price)
+    if (!has(bot, 'bookshelf')) await buy(S, 'bookshelf', 1, { max: price + 2 })
+    const b = await placeNear(S, 'bookshelf')
+    await digAt(S, b.position, { reach: true })
+    await collectDrops(S, b.position, 5, 3000)
+    S.log('trade', `a bookshelf for ${price} emeralds: ${count(bot, 'book')} books`)
+  } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `books from a shelf: ${err.message}`) }
+  return has(bot, 'book')
 }
 
 export async function perfect(S, { minutes = 90, most = 45 } = {}) {
@@ -201,7 +220,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       check(S)
       await gatherEmeralds(S, Math.max(1, Math.min(8, count(bot, 'emerald')))) // to the village, where they live
       // The book first: he only keeps an offer once he has sold.
-      if (!has(bot, 'book')) await gatherBooks(S, { leather: () => (has(bot, 'book') || has(bot, 'leather') ? 0 : 1), cane: () => (has(bot, 'book') ? 0 : Math.max(0, 3 - count(bot, 'paper') - count(bot, 'sugar_cane'))) })
+      if (!has(bot, 'book') && !(await shelfBooks(S))) await gatherBooks(S, { leather: () => (has(bot, 'book') || has(bot, 'leather') ? 0 : 1), cane: () => (has(bot, 'book') ? 0 : Math.max(0, 3 - count(bot, 'paper') - count(bot, 'sugar_cane'))) })
       if (!has(bot, 'book') && plankEquiv(bot) < 8) await gatherWood(S, 3)
       await ensureItem(S, 'book', 1)
       // The iron for the anvil came from a mine: up again first.
@@ -244,6 +263,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       }
       if (bot.entity.position.distanceTo(offer.at) > 5) await walkNear(S, offer.at, 4)
       if (count(bot, 'emerald') < offer.price) await gatherEmeralds(S, offer.price)
+      if (!has(bot, 'book') && !(await shelfBooks(S))) continue // the last one went into a lectern
       if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, offer.at) // the coal for the emeralds filled the bag
       // The price goes up with every one he sells: ask again, and earn what is short now.
       try { await buy(S, (t) => isBook(t.outputItem) && JSON.stringify(enchantsOf(bot, t.outputItem)) === offer.key, 1, { max: offer.price + 8 }) } catch (err) {
