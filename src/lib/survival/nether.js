@@ -404,7 +404,7 @@ async function walk(S, cell, ms = 4000) {
       const n = new Vec3(p.x + dx * k, p.y + 0.2, p.z + dz * k).floored()
       const feet = name(bot, n.x, n.y, n.z)
       const under = name(bot, n.x, n.y - 1, n.z)
-      const ok = !/lava|fire|magma/.test(feet + under) && (feet === 'water' || under === 'water' || solid(at(bot, n.x, n.y - 1, n.z)))
+      const ok = !/lava|fire|magma/.test(feet + under) && (feet === 'water' || under === 'water' || under === 'nether_portal' || solid(at(bot, n.x, n.y - 1, n.z)))
       if (!ok) return false
       bot.look(Math.atan2(-dx, -dz), 0, true)
       bot.setControlState('forward', true)

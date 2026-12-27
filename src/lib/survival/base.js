@@ -86,6 +86,9 @@ async function toPortal(S) {
   const name = (q) => bot.blockAt(q)?.name
   const alongX = [1, -1].some((d) => name(p.offset(d, 0, 0)) === 'nether_portal')
   const front = [1, -1].map((d) => (alongX ? p.offset(0, 0, d) : p.offset(d, 0, 0)))
+  // One higher will do as well: with lava on both sides of it there is no other way in, and
+  // one gave up its whole run standing beside the frame.
+  if (name(p.offset(0, 1, 0)) === 'nether_portal') front.push(...front.map((q) => q.offset(0, 1, 0)))
   await tunnel(S, (b) => { const g = near(b, p, 1); return { ...g, end: (x, y, z) => front.some((q) => q.x === x && q.y === y && q.z === z) } })
   await enterPortal(S, p)
 }

@@ -511,8 +511,8 @@ export async function goFar(S, to, stop, [low, high] = [8, 28]) {
     } catch (err) {
       if (err instanceof Abort) throw err
       S.log('survival', `way to ${p.x} ${p.z} from ${me} blocked: ${err.message}`)
-      // On a bastion in the lava sea there is no way down into the rock on any side: one stood
-      // up there for good. Over the lava first, and down where there is land.
+      // On a bastion in the lava sea there is no way down into the rock on any side: one lost
+      // 42 minutes up there. Over the lava first, and down where there is land.
       if (inNether(bot) && me.y > top) { top = 100; continue }
       hold = 3
       side = side > 0 ? -side : -side + 1 // around whatever is there
