@@ -119,13 +119,13 @@ async function deal(S, w, i, n) {
     // What an earlier choice laid out still counts: the server puts it back first.
     const hold = (name) => inBag(w, name) + [0, 1].reduce((k, j) => k + (w.slots[j]?.name === name ? w.slots[j].count : 0), 0)
     const can = Math.min(Math.floor(hold(t.inputItem1.name) / t.realPrice), t.hasItem2 ? Math.floor(hold(t.inputItem2.name) / t.inputItem2.count) : Infinity)
-    if (can < 1) break
-    if (!w.slots.slice(w.inventoryStart, w.inventoryEnd).some((s) => !s || s.name === t.outputItem.name && s.count + t.outputItem.count <= s.stackSize)) break
+    if (can < 1) { if (!done) S.log('trade', `cannot pay ${show(t)}: ${hold(t.inputItem1.name)} ${t.inputItem1.name}, ${t.hasItem2 ? `${hold(t.inputItem2.name)} ${t.inputItem2.name}` : ''}`); break }
+    if (!w.slots.slice(w.inventoryStart, w.inventoryEnd).some((s) => !s || s.name === t.outputItem.name && s.count + t.outputItem.count <= s.stackSize)) { S.log('trade', `no room in the bag for ${t.outputItem.name}`); break }
     const had = inBag(w, t.outputItem.name)
     w.selectedTrade = t // the library reads it at every click
     bot._client.write('select_trade', { slot: i })
     for (let k = 0; k < 20 && w.slots[2]?.name !== t.outputItem.name; k++) await sleep(25)
-    if (w.slots[2]?.name !== t.outputItem.name) break
+    if (w.slots[2]?.name !== t.outputItem.name) { S.log('trade', `he lays out ${w.slots[2]?.name} for ${show(t)}`); break }
     // One by one when we want fewer than the price that lies there would buy.
     const lies = Math.floor((w.slots[0]?.count ?? 0) / t.realPrice)
     if (n - done >= lies) await bot.clickWindow(2, 0, 1)
@@ -203,7 +203,9 @@ export async function reroll(S, station, good, tries = 20) {
   if (!job) throw new Error(`no work station at ${station}`)
   // Another one of the same trade may work right beside this station: not him.
   let others = new Set()
-  const workers = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && !others.has(v.id) && v.position.distanceTo(station) < 12).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))
+  // In the hall it is the one in this cell and nobody else: the librarian two cells on had sold,
+  // so he kept his offers, and after five seconds the new one was given up.
+  const workers = () => villagers(bot, 64).filter((v) => villagerOf(v).job === job && !others.has(v.id) && (cell >= 0 ? inCell(S.hall.cells[cell], v) : v.position.distanceTo(station) < 12)).sort((a, b) => a.position.distanceTo(station) - b.position.distanceTo(station))
   const at = () => workers()[0]
   const walled = cell >= 0
   let shy = 0 // times in a row that he did not trade
@@ -453,17 +455,21 @@ export async function toVillage(S) {
     await walkNear(S, last, 8)
     if (villagers(bot, 48).length) return
   }
-  if (S.hall) { await walkNear(S, S.hall.cells[0], 8); if (villagers(bot, 48).length) return }
-  await findPlace(S, 'village', { skip: gone })
-  for (let i = 0; i < 20 && !villagers(bot, 64).length; i++) await sleep(250)
-  if (villagers(bot, 64).length) return
-  crossOff(S)
+  if (S.hall && !S.leftHall) { await walkNear(S, S.hall.cells[0], 8); if (villagers(bot, 48).length) return }
+  // An empty village is no reason to give up: one stopped there with 31 emeralds in the bag.
+  for (let k = 0; k < 4; k++) {
+    await findPlace(S, 'village', { skip: gone })
+    for (let i = 0; i < 20 && !villagers(bot, 64).length; i++) await sleep(250)
+    if (villagers(bot, 64).length) return
+    S.log('survival', 'nobody lives here: on to the next village')
+    crossOff(S)
+  }
   throw new Error('nobody lives here')
 }
 
 // No use to us. Every chunk of a village is a place of its own: all of those round
 // here at once, or the next village is the same one again.
-function crossOff(S) {
+export function crossOff(S) {
   const gone = (p) => S.bad.has(`empty ${p.x},${p.z}`)
   for (let p; (p = nearestPlace(S.bot, 'village', gone))?.d < 96;) S.bad.add(`empty ${p.x},${p.z}`)
 }
@@ -584,6 +590,28 @@ async function earnEmeralds(S, want, { minutes = 40 } = {}) {
   return count(bot, 'emerald')
 }
 
+// A work station beside one who has no work: where it stands, or null when all have some.
+async function offerWork(S, table) {
+  const { bot } = S
+  const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !S.bad.has(`jobless ${e.id}`))
+  if (!v) return null
+  S.bad.add(`jobless ${v.id}`)
+  const a = v.position
+  await goto(S, new goals.GoalNear(a.x, a.y, a.z, 3), { timeout: 20000, tries: 1, dig: false })
+  const p = v.position.floored()
+  const round = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]].map(([x, z]) => p.offset(x, 0, z))
+    .filter((q) => !q.equals(bot.entity.position.floored()) && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
+  let spot = round.find((q) => bot.blockAt(q)?.name === 'air')
+  if (!spot) { // he went down a tunnel of ours: a niche in its wall
+    spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => p.offset(x, 0, z)).find((q) => /^(dirt|stone|deepslate|andesite|granite|diorite|sand|gravel|grass_block)$/.test(bot.blockAt(q)?.name) && !liquidNear(bot, q))
+    if (!spot) throw new Error('no room beside him')
+    await digAt(S, spot, { reach: true })
+  }
+  await placeAt(S, table, spot)
+  S.log('trade', `a ${table} for one without work`)
+  return spot
+}
+
 // Something to sell that we can always make: sticks for the fletcher, else what
 // the offers we have seen ask for.
 async function earn(S, jobs, short, idle = 0) {
@@ -610,22 +638,8 @@ async function earn(S, jobs, short, idle = 0) {
         await ensureItem(S, table, 1)
       }
       await toVillage(S) // the gravel or the wood took us away from them
-      const v = villagers(bot).find((e) => villagerOf(e).job === 'none' && !S.bad.has(`jobless ${e.id}`))
-      if (!v) break
-      S.bad.add(`jobless ${v.id}`)
-      const a = v.position
-      await goto(S, new goals.GoalNear(a.x, a.y, a.z, 3), { timeout: 20000, tries: 1, dig: false })
-      const p = v.position.floored()
-      const round = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]].map(([x, z]) => p.offset(x, 0, z))
-        .filter((q) => !q.equals(bot.entity.position.floored()) && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
-      let spot = round.find((q) => bot.blockAt(q)?.name === 'air')
-      if (!spot) { // he went down a tunnel of ours: a niche in its wall
-        spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => p.offset(x, 0, z)).find((q) => /^(dirt|stone|deepslate|andesite|granite|diorite|sand|gravel|grass_block)$/.test(bot.blockAt(q)?.name) && !liquidNear(bot, q))
-        if (!spot) throw new Error('no room beside him')
-        await digAt(S, spot, { reach: true })
-      }
-      await placeAt(S, table, spot)
-      S.log('trade', `a ${table} for one without work`)
+      const spot = await offerWork(S, table)
+      if (!spot) break
       if (await reroll(S, spot, (t) => good.test(show(t)) && doable(bot, show(t)), 8)) return
     } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a job for one of them: ${err.message}`) }
   }
@@ -721,6 +735,26 @@ async function takeOne(S, name) {
     S.log('hall', `took the ${name} at ${p}: the one in the cell worked there`)
   } catch (err) { if (err instanceof Abort) throw err; S.bad.add(`station ${p}`); S.log('hall', `${name} at ${p}: ${err.message}`) }
 }
+// A librarian in the open, where no hall came about: a lectern for one without work, and
+// when all have some, theirs is taken away first.
+export async function villageLibrarian(S, good) {
+  await toVillage(S) // what a lectern is made of grows elsewhere
+  for (let i = 0, freed = false; i < 6; i++) {
+    check(S)
+    try {
+      const spot = await offerWork(S, 'lectern')
+      const v = spot && await reroll(S, spot, good, 100)
+      if (v) return v
+      if (spot) continue
+    } catch (err) { if (err instanceof Abort) throw err; S.log('trade', `a librarian of the village: ${err.message}`); if (!has(S.bot, 'lectern')) return null; continue }
+    if (freed || !(await freeThem(S))) return null
+    freed = true
+    await toVillage(S)
+    await sleep(3000)
+  }
+  return null
+}
+
 async function freeThem(S) {
   const before = held(S.bot).length
   return (await takeStations(S, 99)).length > before
@@ -849,6 +883,7 @@ async function hall(S, { cells = 4, minutes = 20 } = {}) {
     await hallVillage(S, Math.min(cells, 3))
     const folk = movable(S)
     const heart = amid(folk)
+    if (!heart) throw new Error('nobody here for a hall') // ten minutes of digging stone for it came first
     cells = Math.min(cells, Math.max(1, folk.length))
     let list = await takeStations(S, 99)
     // Two of a trade only when there is nothing else.

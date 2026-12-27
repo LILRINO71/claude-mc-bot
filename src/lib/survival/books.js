@@ -8,7 +8,7 @@ import { gatherOres, KEEPS } from './netherite.js'
 import { gatherWood, exposed, climb } from './gather.js'
 import { walkNear } from './places.js'
 import { gatherBooks, gatherLevels, ORDER, SLOT, pieceOf } from './enchant.js'
-import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, retrain, buy } from './villagers.js'
+import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, retrain, villageLibrarian, crossOff, buy } from './villagers.js'
 import { enchantsOf } from '../enchants.js'
 
 const BAG = new RegExp(KEEPS.source + '|leather|sugar_cane|^paper$|book|lapis|lectern|emerald|anvil')
@@ -188,6 +188,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
   const { bot } = S
   const end = Date.now() + minutes * 60000
   const from = missing(bot).length
+  let moves = 0 // villages in which nobody sold us a book
   let lost = 0 // rounds in a row in which we got to no librarian
   const kept = bot.wanted
   bot.wanted = (n) => /^(book|bookshelf|lectern|paper|leather|sugar_cane|enchanted_book|.*anvil)$/.test(n) || !!kept?.(n)
@@ -205,7 +206,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       await ensureItem(S, 'book', 1)
       // The iron for the anvil came from a mine: up again first.
       if (S.hall && S.hall.cells[0].y - bot.entity.position.y > 5 && !exposed(bot)) await climb(S)
-      if (S.hall?.stations.includes('lectern')) await walkNear(S, S.hall.cells[0], 8)
+      if (!S.leftHall && S.hall?.stations.includes('lectern')) await walkNear(S, S.hall.cells[0], 8)
       await toVillage(S) // with the emeralds in the bag nobody went there: one looked for librarians in a dungeon
       let offer = await onOffer(S, most)
       if (!offer && S.unasked && lost++ < 3) { await sleep(5000); continue }
@@ -218,25 +219,32 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
         let found = null
         for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
         // One who has sold keeps his books: for other ones another villager of the hall.
-        if (!found && S.hall?.stations.some((n, i) => n !== 'lectern' || !S.hall.closed.has(i))) {
+        if (!found && !S.leftHall && S.hall?.stations.some((n, i) => n !== 'lectern' || !S.hall.closed.has(i))) {
           const p = await ownLibrarian(S).catch((err) => { if (err instanceof Abort || !/nobody in the hall/.test(err.message)) throw err; return null })
-          if (!p) throw new Error('no librarian here sells what we lack')
           // He may have got out: then the next one of the hall.
-          for (let k = 0, q = p; k < 3 && !found; k++) {
+          for (let k = 0, q = p; k < 2 && !found; k++) {
             if (!q) break
             let fail = null
-            found = await reroll(S, q, good, 100).catch((err) => { if (err instanceof Abort || k > 1) throw err; fail = err; S.log('trade', `our librarian: ${err.message}`); return null })
+            found = await reroll(S, q, good, 100).catch((err) => { if (err instanceof Abort) throw err; fail = err; S.log('trade', `our librarian: ${err.message}`); return null })
             // The lecterns are gone, and what they are made of grows elsewhere.
             if (/^need .*(sugar_cane|leather|paper|book)/.test(fail?.message)) await lecterns(S)
             if (/ is empty$/.test(fail?.message)) q = await ownLibrarian(S).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `another librarian: ${err.message}`); return null })
           }
         }
+        // Six worlds ended here, without a hall or with nobody left in it, among villagers
+        // whom nobody had offered a lectern.
+        if (!found) {
+          await lecterns(S)
+          found = await villageLibrarian(S, good).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `a librarian of the village: ${err.message}`); return null })
+        }
+        if (!found && moves++ < 3) { S.log('trade', 'no librarian here sells what we lack: on to the next village'); crossOff(S); S.folkAt = null; S.leftHall = true; continue }
         if (!found) throw new Error('no librarian here sells what we lack')
         offer = await onOffer(S, most)
         if (!offer) throw new Error('the librarian took his offer back')
       }
       if (bot.entity.position.distanceTo(offer.at) > 5) await walkNear(S, offer.at, 4)
       if (count(bot, 'emerald') < offer.price) await gatherEmeralds(S, offer.price)
+      if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, offer.at) // the coal for the emeralds filled the bag
       // The price goes up with every one he sells: ask again, and earn what is short now.
       try { await buy(S, (t) => isBook(t.outputItem) && JSON.stringify(enchantsOf(bot, t.outputItem)) === offer.key, 1, { max: offer.price + 8 }) } catch (err) {
         if (err instanceof Abort || lost++ > 3) throw err
@@ -246,7 +254,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       await useBooks(S)
       lost = 0
     }
-  } finally { bot.wanted = kept; bot.bagKeeps = keeps }
+  } finally { bot.wanted = kept; bot.bagKeeps = keeps; S.leftHall = false }
   const left = missing(bot)
   S.log('survival', `gear: ${from - left.length} wishes came true, ${left.length} left`)
   return { done: from - left.length, left: left.map((m) => `${m.kind} ${m.name} ${m.level}`) }
