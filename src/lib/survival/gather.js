@@ -79,7 +79,7 @@ function underSea(bot, p) {
 
 // In water under a roof, or beside it: swim through the water itself, round corners and up
 // shafts, to the nearest place with nothing above it. False when none is near.
-async function swimOut(S) {
+async function swimOut(S, to = null) {
   const { bot } = S
   const open = (p) => [0, 1].every((y) => { const b = bot.blockAt(p.offset(0, y, 0)); return b && (WET.test(b.name) || isFree(b)) })
   const start = feet(bot)
@@ -88,7 +88,7 @@ async function swimOut(S) {
   let end = null
   for (let i = 0; i < queue.length && i < 4000 && !end; i++) {
     const p = queue[i]
-    if (i && exposed(bot, p)) { end = p; break }
+    if (to ? to(p) : i && exposed(bot, p)) { end = p; break }
     for (const d of [new Vec3(0, 1, 0), ...DIRS, new Vec3(0, -1, 0)]) {
       const q = p.plus(d)
       // Up only through water, and never far: the air has to last.
@@ -119,7 +119,42 @@ async function swimOut(S) {
       }
     }
   } finally { bot.swimming = false; for (const c of ['forward', 'jump', 'sneak']) bot.setControlState(c, false) }
-  return exposed(bot)
+  return to ? true : exposed(bot)
+}
+
+// Out of the water of a flooded cave onto a floor of our own, cut into the wall at the water
+// line. Afloat nothing else works: the digging planner needs a floor, and the path search ran
+// out of time for 35 minutes in a pocket of air one block wide.
+async function cutLedge(S) {
+  const { bot } = S
+  const name = (p) => bot.blockAt(p)?.name ?? ''
+  const wet = (p) => WET.test(name(p)) || name(p) === 'lava'
+  // What has to be dug to climb out of water cell p on the side of d; null when that lets water in.
+  const ledge = (p, d) => {
+    if (!isSolid(bot.blockAt(p.plus(d))) || !isFree(bot.blockAt(p.offset(0, 1, 0)))) return null
+    const cells = [p.offset(0, 2, 0), p.plus(d).offset(0, 1, 0), p.plus(d).offset(0, 2, 0)]
+    const dig = cells.filter((c) => !isFree(bot.blockAt(c)))
+    return dig.every((c) => isSolid(bot.blockAt(c)) && !LOOSE.test(name(c.offset(0, 1, 0))) && !/obsidian$|spawner|bedrock/.test(name(c)) && ![...DIRS, new Vec3(0, 1, 0)].some((v) => wet(c.plus(v)))) ? dig : null
+  }
+  let p = null
+  if (!(await swimOut(S, (q) => { const ok = WET.test(name(q)) && DIRS.some((d) => ledge(q, d)); if (ok) p = q; return ok }))) return false
+  const d = DIRS.filter((v) => ledge(p, v)).sort((a, b) => ledge(p, a).length - ledge(p, b).length)[0]
+  const to = p.plus(d).offset(0, 1, 0)
+  S.log('survival', `cutting a ledge at ${to} to get out of the water`)
+  bot.swimming = true
+  bot.setControlState('jump', true)
+  try {
+    for (const c of ledge(p, d)) await digAt(S, c, { reach: true })
+    for (let t = 0; t < 80 && !(bot.entity.onGround && feet(bot).equals(to)); t++) {
+      check(S)
+      const me = bot.entity.position
+      await bot.lookAt(new Vec3(to.x + 0.5, me.y + 1.62, to.z + 0.5), true)
+      bot.setControlState('forward', true)
+      bot.setControlState('jump', me.y < to.y)
+      await sleep(50)
+    }
+  } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `the ledge: ${err.message}`) } finally { bot.swimming = false; for (const c of ['forward', 'jump']) bot.setControlState(c, false) }
+  return !inWater(bot)
 }
 
 // Out of a cave under the sea: dig to where only a thin roof is left, open it
@@ -163,7 +198,7 @@ export async function climb(S) {
   S.log('survival', `under ground at y=${Math.floor(bot.entity.position.y)}: going up first`)
   // In a river under an overhang the open sky was four blocks away, over the water. No
   // path search looks there: ten minutes of drowning and coming up again.
-  if (inWater(bot) && await swimOut(S)) return true
+  if (inWater(bot) && (await swimOut(S) || !(await cutLedge(S)) && exposed(bot))) return true
   // The digging planner knows the way in no time, where the path search gives up
   // after ten seconds in a big cave. It cannot cross water.
   if (!bot.entity.isInWater) {
