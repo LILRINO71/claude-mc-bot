@@ -488,7 +488,7 @@ const asked = (S) => [...(S.offers?.values() ?? [])].filter((o) => o.at.distance
   .flatMap((o) => o.trades.map((t, i) => ({ t, left: o.left[i] }))).filter((o) => o.left > 0 && /-> \d+ emerald$/.test(o.t))
 
 // An offer we can meet: with what we can always make or dig, or hold enough of.
-const doable = (bot, t) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return !!m && (/^(stick|coal|iron_ingot)$/.test(m[2]) || count(bot, m[2]) >= Number(m[1])) }
+const doable = (bot, t) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return !!m && (/^(stick|coal|iron_ingot)$/.test(m[2]) || spare(bot, m[2]) >= Number(m[1])) }
 // Someone near us has one, sold out or not.
 const suited = (S) => [...(S.offers?.values() ?? [])].some((o) => o.at.distanceTo(S.bot.entity.position) < 96 && o.trades.some((t) => doable(S.bot, t)))
 // Sold out, that is: he buys again tomorrow. One who still has room for our goods and got none
@@ -537,7 +537,7 @@ export function crossOff(S) {
 
 // Back to one who buys what we hold now. Cutting wood for the fletcher's sticks
 // took us past other villagers, and there we stayed with 800 sticks in the bag.
-const pays = (bot, o) => o.trades.some((t, i) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return m && o.left[i] > 0 && count(bot, m[2]) >= Number(m[1]) })
+const pays = (bot, o) => o.trades.some((t, i) => { const m = /^(\d+) (\w+) -> \d+ emerald$/.exec(t); return m && o.left[i] > 0 && spare(bot, m[2]) >= Number(m[1]) })
 const payable = (S) => [...(S.offers?.values() ?? [])].some((o) => o.at.distanceTo(S.bot.entity.position) < 200 && pays(S.bot, o))
 async function toBuyer(S) {
   const { bot } = S
@@ -701,7 +701,7 @@ async function earn(S, jobs, short, idle = 0) {
     .filter(([job]) => job !== 'farmer' || ['wheat', 'potato', 'carrot', 'beetroot'].some((n) => count(bot, n) >= 26))
   // From dusk on they are on the way to bed and take no work.
   for (const [job, table, good] of jobs.has('none') && (bot.time.timeOfDay < 10800 || bot.time.timeOfDay > 23900) ? work : []) {
-    if (idle < 2 && asks.some((o) => good.test(o.t) && doable(bot, o.t))) continue // those we have are sold out: one more of them
+    if (idle < 3 && asks.some((o) => good.test(o.t) && doable(bot, o.t))) continue // those we have are sold out: one more of them
     try {
       if (!has(bot, table)) {
         if (table === 'fletching_table' && count(bot, 'flint') < 2) {
@@ -725,7 +725,9 @@ async function earn(S, jobs, short, idle = 0) {
   if (buys('iron_ingot') && count(bot, 'raw_iron') >= 8) { await smelt(S, 'raw_iron', Math.min(64, count(bot, 'raw_iron'))); await pickUpPlaced(S, 'furnace'); return }
   if (jobs.has('fletcher') && buys('stick')) {
     // Four stacks at a time: a full bag throws out what is more than that.
-    const sticks = Math.min(short, 8) * 32 - count(bot, 'stick')
+    // Counted without those we keep: with 32 to 39 in the bag none was sold and none made, one
+    // emerald short, for ten minutes on end.
+    const sticks = Math.min(short, 8) * 32 - spare(bot, 'stick')
     if (sticks <= 0) { if (idle) await restock(S); return }
     const lots = () => planksByKind(bot).map((p) => Math.floor(p / 2) * 4)
     const lacking = sticks - lots().reduce((a, b) => a + b, 0)
