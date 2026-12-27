@@ -668,11 +668,16 @@ export async function install(bot, log) {
     if (S.nightShift || starving() || tier < 1 || inNether(bot) || Date.now() - (S.shiftFailed ?? 0) < 120000) return false
     const more = (n, k) => count(bot, n) + k
     const wants = tier < 2 ? { raw_iron: more('raw_iron', 32), coal: more('coal', 16) } : { diamond: more('diamond', 24), raw_iron: more('raw_iron', 16), coal: more('coal', 16) }
-    S.nightShift = true
+    // The bed that failed up there, for a monster or for want of room, may do down here.
+    const bedAgain = () => hasBed() && !S.guarding && !starving() && !exposed(bot) && !inWater(bot) && !attacker(bot, 16) && Date.now() - (S.bedFailed ?? 0) > 60000
     log('survival', 'night: mining until the morning')
     try {
-      await gatherOres(S, wants, { extra: ['coal'], enough: () => !isNight(bot) || starving() })
-      return true
+      for (;;) {
+        S.nightShift = true
+        await gatherOres(S, wants, { extra: ['coal'], enough: () => !isNight(bot) || starving() || bedAgain() })
+        S.nightShift = false
+        if (!isNight(bot) || !bedAgain() || await bedtime()) return true
+      }
     } catch (err) {
       if (err instanceof Abort) throw err
       S.shiftFailed = Date.now()

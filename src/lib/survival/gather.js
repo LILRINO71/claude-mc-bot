@@ -1351,10 +1351,14 @@ async function fullBed(bot, a) {
 async function placeBed(S, item) {
   const bot = S.bot
   const me = bot.entity.position.floored()
-  for (const d of DIRS) {
+  // In a shaft of ours there is no room for one, and the night was spent digging: make a niche.
+  const rock = (p) => /^(stone|deepslate|tuff|granite|diorite|andesite|dirt|netherrack)$/.test(bot.blockAt(p)?.name) && !liquidNear(bot, p, LIQ)
+  for (const [d, dig] of [false, ...exposed(bot) ? [] : [true]].flatMap((dig) => DIRS.map((d) => [d, dig]))) {
     const a = me.plus(d)
     const b = a.plus(d)
-    if ([a, b, a.offset(0, 1, 0), b.offset(0, 1, 0)].every((p) => isFree(bot.blockAt(p))) && isSolid(bot.blockAt(a.offset(0, -1, 0))) && isSolid(bot.blockAt(b.offset(0, -1, 0)))) {
+    const cells = [a.offset(0, 1, 0), a, b.offset(0, 1, 0), b]
+    if (cells.every((p) => isFree(bot.blockAt(p)) || dig && rock(p)) && isSolid(bot.blockAt(a.offset(0, -1, 0))) && isSolid(bot.blockAt(b.offset(0, -1, 0)))) {
+      if (dig) for (const p of cells) if (!isFree(bot.blockAt(p))) await digAt(S, p, { reach: true })
       await clearPlant(S, b)
       await bot.lookAt(b.offset(0.5, 0, 0.5), true)
       try {
