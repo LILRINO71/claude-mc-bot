@@ -161,7 +161,7 @@ export async function install(bot, log) {
 
   R('walls', 'Close ourselves in with blocks when piglin brutes or several monsters come at us, and heal behind them. args: {on: true}',
     ({ on = true }) => { bot.reflex.wall.on = !!on; return `walls ${on ? 'on' : 'off'}` })
-  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"|"everything" (diamond_max, then a base, emeralds and a trading hall, then netherite)}',
+  R('progress', 'Speedrun-style progression from whatever we hold. args: {goal: "iron_gear"|"diamond_gear"|"diamond_max" (full diamond armour and tools, all enchanted at level 30)|"netherite_armor"|"everything" (netherite armour, then all of it enchanted, a base, emeralds, a trading hall and the books)}',
     ({ goal = 'iron_gear' }) => task(`progress ${goal}`, async () => {
       S.planning = true
       // A plan that fails is no reason to stand around: from the top, with what we
@@ -181,7 +181,15 @@ export async function install(bot, log) {
       if (goal === 'netherite_armor') return netheriteArmour(S, h)
       if (goal === 'diamond_max') return diamondMax(S, h)
       if (goal !== 'everything') return progress(goal)
-      const out = inNether(bot) && !tableHere(S) ? {} : await diamondMax(S, h)
+      // Netherite before the enchanting: 36 and 40 game minutes from an empty bag instead of
+      // 189 and 205 in the same two worlds. The upgrade keeps enchantments, and the table
+      // offers better ones for netherite. No bastion found: enchant first, look again later.
+      let armour = null
+      if (!tableHere(S)) try { armour = await netheriteArmour(S, h) } catch (err) {
+        if (err instanceof Abort) throw err
+        log('survival', `netherite first: ${err.message}, enchanting before the next try`)
+      }
+      const out = await diamondMax(S, h)
       const parts = {
         base: () => buildBase(S),
         emeralds: () => gatherEmeralds(S, 32),
@@ -192,7 +200,7 @@ export async function install(bot, log) {
         books: async () => { const r = await perfect(S); if (r.left.length) throw new Error(`${r.left.length} enchantments short`); return r },
       }
       for (const k of ['base', 'emeralds', 'hall']) await side(k, parts[k])
-      out.netherite = await netheriteArmour(S, h)
+      out.netherite = armour ?? await netheriteArmour(S, h)
       S.nether = 'done'
       for (const k of ['home', 'loot', 'store', 'books']) await side(k, parts[k]) // the loot fills the bag, and books need room
       // Two worlds said they were done with half the books missing. What failed gets more tries
