@@ -109,11 +109,15 @@ const tests = {
     assert.deepEqual(new Set(tossed), new Set([plainHelmet, plainSword]))
     assert.ok(bot.inventory.items().includes(goodSword) && bot.inventory.items().includes(oldSword))
   },
-  async 'on a trip with a shopping list emeralds and enchanted books stay'() {
-    const slots = ['emerald', 'enchanted_book', 'white_wool'].map((name) => ({ name, type: reg.itemsByName[name].id, count: 1, stackSize: name === 'enchanted_book' ? 1 : 64, enchants: [] }))
-    const out = []
-    await dropJunk({ registry: reg, bagKeeps: /diamond/, inventory: { slots: Array(46).fill(null), items: () => [...slots], emptySlotCount: () => 0 }, tossStack: async (i) => { out.push(...slots.splice(slots.indexOf(i), 1).map((k) => k.name)) }, toss: async () => {} })
-    assert.deepEqual(out, ['white_wool'])
+  async 'on a trip with a shopping list emeralds, enchanted books and wool for a bed stay'() {
+    const run = async (...names) => {
+      const slots = names.map((name) => ({ name, type: reg.itemsByName[name].id, count: 1, stackSize: /book|_bed/.test(name) ? 1 : 64, enchants: [] }))
+      const out = []
+      await dropJunk({ registry: reg, bagKeeps: /diamond|_bed$/, inventory: { slots: Array(46).fill(null), items: () => [...slots], emptySlotCount: () => 0 }, tossStack: async (i) => { out.push(...slots.splice(slots.indexOf(i), 1).map((k) => k.name)) }, toss: async () => {} })
+      return out
+    }
+    assert.deepEqual(await run('emerald', 'enchanted_book', 'feather', 'white_wool'), ['feather'])
+    assert.deepEqual(await run('emerald', 'white_wool', 'white_bed'), ['white_wool'])
   },
   async 'a full bag does not throw out what we are making'() {
     const Item = createRequire(import.meta.url)('prismarine-item')(reg)

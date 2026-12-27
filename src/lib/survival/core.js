@@ -98,12 +98,16 @@ const JUNK = { granite: 0, diorite: 0, andesite: 0, tuff: 0, calcite: 0, gravel:
 // what the task is after: that is never junk.
 const LITTER = /_(sapling|button|wool|carpet|dye|seeds|tulip|banner_pattern)$|^(leaf_litter|leather|feather|ink_sac|rail|poppy|dandelion|wheat|egg|brown_egg|blue_egg|bone_meal|short_grass|fern|vine|glow_lichen|minecart|book|name_tag|slime_ball|gunpowder|sugar_cane|bamboo|kelp|cactus|wooden_(sword|axe|shovel|hoe|pickaxe)|leather_.*)$/
 const PLENTY = { stick: 256, redstone: 64, lapis_lazuli: 64, raw_copper: 0, coal: 64, diamond: 128, quartz: 64, stone: 64, deepslate: 64 }
+// Without a bed wool is one in the making. It comes one at a time, and on the search
+// for books each lot was thrown out before the third: no bed for forty minutes, with
+// a dozen sheep killed on the way.
+const forBed = (bot, name) => name.endsWith('_wool') && !bot.inventory.items().some((i) => i.name.endsWith('_bed'))
 export async function dropJunk(bot, minFree = 5) {
   if (bot.inventory.emptySlotCount() >= minFree) return
   const better = bot.inventory.items().some((i) => /^(stone|copper|iron|diamond|netherite)_pickaxe$/.test(i.name))
   for (const it of bot.inventory.items()) {
     if (!LITTER.test(it.name) || it.name === 'wooden_pickaxe' && !better || bot.wanted?.(it.name)) continue
-    if (it.name.endsWith('_wool') && !bot.inventory.items().some((i) => i.name.endsWith('_bed'))) continue // for a bed
+    if (forBed(bot, it.name)) continue
     try { await bot.tossStack(it) } catch {}
   }
   // a second helmet or sword is dead weight; a second pickaxe is not
@@ -157,7 +161,7 @@ export async function dropJunk(bot, minFree = 5) {
   if (!bot.bagKeeps) return
   for (const it of bot.inventory.items()) {
     if (bot.inventory.emptySlotCount() >= minFree + 3) return
-    if (bot.bagKeeps.test(it.name) || PRECIOUS.test(it.name) || bot.registry.foodsByName[it.name] || bot.wanted?.(it.name)) continue
+    if (bot.bagKeeps.test(it.name) || forBed(bot, it.name) || PRECIOUS.test(it.name) || bot.registry.foodsByName[it.name] || bot.wanted?.(it.name)) continue
     try { await bot.tossStack(it) } catch {}
   }
 }
@@ -167,13 +171,13 @@ export async function dropJunk(bot, minFree = 5) {
 // with them. Then what we neither fight, dig, build nor eat with.
 const STONES = /^(cobblestone|cobbled_deepslate|blackstone|netherrack)$/
 const USEFUL = /_(pickaxe|axe|sword|shovel|hoe|helmet|chestplate|leggings|boots|bed|log|stem|planks|table|template|book|box|head|skull)$|bucket|shield|bow$|arrow|trident|mace|wind_charge|totem|potion|pearl|ender_|elytra|firework|netherite|debris|diamond|emerald|gold|iron|coal|torch|stick|obsidian|flint_and_steel|blaze|furnace|chest|anvil|beacon|clock|compass|hopper|saddle/
-const CHEAP = [/^(flint|raw_copper)$/, /^(wooden|stone)_/, /_(log|stem|planks)$/, /^iron_(nugget|ingot|block)$/, /^coal(_block)?$/, /^raw_/]
+const CHEAP = [/^(flint|raw_copper)$/, /^(wooden|stone)_/, /_(log|stem|planks)$/, /^iron_(nugget|ingot|block)$/, /^coal(_block)?$/, /_wool$/, /^raw_/]
 function cheapest(bot) {
   const best = bestTool(bot, 'pickaxe')
   const items = bot.inventory.items().filter((i) => i !== best && !bot.wanted?.(i.name)).sort((a, b) => a.count - b.count)
   const stones = items.filter((i) => STONES.test(i.name))
   if (stones.length > 1) return stones[0]
-  return items.find((i) => i.stackSize > 1 && !STONES.test(i.name) && !USEFUL.test(i.name) && !bot.registry.foodsByName[i.name]) ??
+  return items.find((i) => i.stackSize > 1 && !STONES.test(i.name) && !USEFUL.test(i.name) && !forBed(bot, i.name) && !bot.registry.foodsByName[i.name]) ??
     CHEAP.map((r) => items.find((i) => r.test(i.name))).find(Boolean) ??
     // Everything left is good for something. Late in a long trip that is no reason
     // to stop: whatever is not part of the end goes, single things first.
