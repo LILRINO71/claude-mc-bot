@@ -574,6 +574,7 @@ export class CombatReflex {
     const me = this.bot.entity.position
     let best = null
     let bestT = null
+    let bestSeen = false
     for (const e of Object.values(this.bot.entities)) {
       const attacker = this.attackedBy(e)
       if (e === this.bot.entity || !isHostile(e) && !attacker || !this.alive(e) || RUN_FROM.has(e.name)) continue
@@ -596,8 +597,12 @@ export class CombatReflex {
       if (!ok) continue
       // Behind our own walls: what we cannot see cannot hit us.
       if (this.bot.reflex?.wall?.on && !this.canSee(e)) continue
+      // Whom we see comes before whom we do not: a creeper hidden behind a zombie was the
+      // worst threat, nobody saw it, and so nobody hit back at the zombie either.
+      const seen = this.canSee(e)
+      if (best && bestSeen && !seen) continue
       const t = this.threat(e)
-      if (!best || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t }
+      if (!best || seen && !bestSeen || t.tier > bestT.tier || (t.tier === bestT.tier && t.key < bestT.key)) { best = e; bestT = t; bestSeen = seen }
     }
     return best
   }
