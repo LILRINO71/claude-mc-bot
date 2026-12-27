@@ -675,10 +675,16 @@ async function offerWork(S, table) {
   S.jobless.set(`${v.id} ${table}`, Date.now())
   const a = v.position
   await goto(S, new goals.GoalNear(a.x, a.y, a.z, 3), { timeout: 20000, tries: 1, dig: false })
-  const p = v.position.floored()
-  const round = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]].map(([x, z]) => p.offset(x, 0, z))
+  // On a village path or on mud his feet are a little below the full block. Rounded down that was the
+  // ground: the table went into the floor, under our own wall, and one man refused every job there.
+  const p = v.position.offset(0, 0.2, 0).floored()
+  const open = (q) => [0, 1].every((y) => { const b = bot.blockAt(q.offset(0, y, 0)); return b?.boundingBox === 'empty' && b.name !== 'water' })
+  // Two away if he can walk up to it dry: through water he did not come. Or else right beside him.
+  const round = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1], [1, 0], [-1, 0], [0, 1], [0, -1]]
+    .filter(([x, z]) => Math.abs(x) + Math.abs(z) === 1 || x && open(p.offset(Math.sign(x), 0, 0)) || z && open(p.offset(0, 0, Math.sign(z))))
+    .map(([x, z]) => p.offset(x, 0, z))
     .filter((q) => !q.equals(bot.entity.position.floored()) && bot.blockAt(q.offset(0, -1, 0))?.boundingBox === 'block')
-  let spot = round.find((q) => bot.blockAt(q)?.name === 'air')
+  let spot = round.find((q) => ['air', 'water', 'short_grass'].includes(bot.blockAt(q)?.name))
   if (!spot) { // he went down a tunnel of ours: a niche in its wall
     spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => p.offset(x, 0, z)).find((q) => /^(dirt|stone|deepslate|andesite|granite|diorite|sand|gravel|grass_block)$/.test(bot.blockAt(q)?.name) && !liquidNear(bot, q))
     if (!spot) throw new Error('no room beside him')
