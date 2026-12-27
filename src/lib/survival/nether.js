@@ -2,7 +2,7 @@
 // upgrade template out of a bastion, and the smithing table.
 
 import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
-import { tunnel, wallStock, near, downTo, ears, heard, guards, feet as me } from './tunnel.js'
+import { tunnel, distances, wallStock, near, downTo, ears, heard, guards, feet as me } from './tunnel.js'
 import { travelToAny } from './surface.js'
 import { goFar, findPool } from './netherite.js'
 
@@ -652,7 +652,17 @@ export async function lootChest(S, p, { strict = false, item = SMITHING } = {}) 
     }
   }
   // staying hidden is part of what a way costs, so it comes from below if it can
-  await tunnel(S, (b) => ({ end: (x, y, z) => below(x, y, z) || beside(x, y, z), h: near(b, p.offset(0, -2, 0), 2).h }), { strict })
+  const end = (x, y, z) => below(x, y, z) || beside(x, y, z)
+  try { await tunnel(S, (b) => ({ end, h: near(b, p.offset(0, -2, 0), 2).h }), { strict }) } catch (err) {
+    if (err instanceof Abort || !strict || !/no way to dig/.test(err.message)) throw err
+    // From under the lava sea, mostly: look for the way round.
+    const ends = [[0, -2, 0], [0, -3, 0]]
+    for (const [x, z] of SIDES) for (const y of [0, -1, -2]) ends.push([x, y, z])
+    const h = await distances(S, ends.map((e) => p.offset(...e)))
+    if (!h) throw err
+    S.log('survival', `chest at ${p}: the long way round`)
+    await tunnel(S, () => ({ end, h }), { strict })
+  }
   await waitCombat(S)
   const wall = bot.reflex?.wall
   if (wall?.on) {

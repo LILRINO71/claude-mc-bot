@@ -352,6 +352,65 @@ export function near(bot, b, r = 2) {
   }
 }
 
+// How far it is to the cells in `ends` from everywhere round about, all in closed rock: lava
+// and rooms are walls. The search pulls straight toward its goal: from under a lava sea it
+// fills all the rock below a bastion and never finds the shore. With these distances to go by
+// it takes the way round at once. (Through the rooms as well it killed us: hoglins and piglins.)
+// Returns h(x, y, z) in ticks, or null when no such way leads to us.
+export async function distances(S, ends, pad = 64) {
+  const bot = S.bot
+  const { kind } = classes(bot)
+  const at = reader(bot)
+  const me = feet(bot)
+  const p = ends[0]
+  const x0 = Math.min(me.x, p.x) - pad, z0 = Math.min(me.z, p.z) - pad
+  const w = Math.abs(me.x - p.x) + 2 * pad + 1, l = Math.abs(me.z - p.z) + 2 * pad + 1
+  const y0 = Math.max((bot.game.minY ?? 0) + 1, Math.min(me.y, p.y) - 24)
+  const t = Math.min((bot.game.minY ?? 0) + (bot.game.height ?? 256) - 2, Math.max(me.y, p.y) + 48) - y0 + 1
+  const layer = w * l
+  // 1 rock or our own tunnel, 2 what must stay behind rock, 3 cannot be dug; read when asked for
+  const cell = new Uint8Array(layer * t)
+  const look = (j) => {
+    if (cell[j]) return cell[j]
+    const x = j % w + x0, z = Math.floor(j / w) % l + z0, y = Math.floor(j / layer) + y0
+    const s = at(x, y, z)
+    const k = s < 0 ? LAVA : kind[s]
+    return (cell[j] = k === DIG || k === AIR && S.dug?.has(key(x, y, z)) ? 1 : k === AIR || k === LAVA || k === WATER ? 2 : 3)
+  }
+  const SIDE = [1, -1, w, -w, layer, -layer]
+  const inside = (j, d) => {
+    const n = j + d
+    if (n < 0 || n >= cell.length) return -1
+    if ((d === 1 && n % w === 0) || (d === -1 && j % w === 0)) return -1
+    if (d === w || d === -w) return Math.floor(n / layer) === Math.floor(j / layer) ? n : -1
+    return n
+  }
+  const shut = (j) => look(j) !== 1 || SIDE.some((d) => { const n = inside(j, d); return n < 0 || look(n) === 2 })
+  const index = (x, y, z) => (x < x0 || z < z0 || y < y0 || x >= x0 + w || z >= z0 + l || y >= y0 + t ? -1 : (y - y0) * layer + (z - z0) * w + x - x0)
+  const far = new Uint16Array(cell.length).fill(65535)
+  const goal = index(me.x, me.y, me.z)
+  let list = ends.map((e) => index(e.x, e.y, e.z)).filter((j) => j >= 0 && !shut(j))
+  for (const j of list) far[j] = 0
+  let done = 0
+  let d = 0
+  for (; list.length && far[goal] === 65535; d++) {
+    const next = []
+    for (const j of list) {
+      if (++done % 20000 === 0) { await sleep(0); check(S) }
+      for (const s of SIDE) {
+        const n = inside(j, s)
+        if (n < 0 || far[n] !== 65535 || n !== goal && shut(n)) continue
+        far[n] = d + 1
+        next.push(n)
+      }
+    }
+    list = next
+  }
+  if (far[goal] === 65535) return null
+  const one = pace(bot).side
+  return (x, y, z) => { const j = index(x, y, z); return Math.min(j < 0 ? d : far[j], d) * one }
+}
+
 // ---------- digging it ----------
 
 const free = (b) => !!b && b.boundingBox === 'empty' && b.name !== 'lava' && b.name !== 'water'
