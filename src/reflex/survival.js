@@ -259,6 +259,9 @@ export class SurvivalReflex {
     const besieged = bot.health <= 8 && !this.combat.target && this.combat.cd.tick >= this.combat.gappleAfter &&
       !!(this.find('golden_apple') ?? this.find('enchanted_golden_apple')) && !this.combat.menace(5)
     if (!hungry && !besieged) return
+    // After a player there is no target while he is out of reach, but it is still the
+    // fight: from 18 food on we heal without a meal, and he gets away or heals as well.
+    if (this.combat.hunting && bot.food >= 18 && !urgent && !besieged) return
     // Do not start a 32-tick meal in a fight unless we are low, and then only
     // in a gap: we stand still for all of it. An enemy we cannot see does not
     // count, so we can eat behind our own walls. At food 0 waiting kills too.

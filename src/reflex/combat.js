@@ -1516,8 +1516,8 @@ export class CombatReflex {
     if (webbed) { this.bow.stop(); if (this.webs.wash()) return }
     if (t.type === 'player' && !this.bow.drawn) this.webs.trap(t, hd) // before a smash: he cannot step aside
     if (!this.bow.drawn && this.tricks.tick(t, hd)) return
-    // Up to him at once, before he has eaten or healed. Four pearls are for getting away.
-    if (t.type === 'player' && !this.bow.drawn && hd > (this.foe.weak(t) ? 6 : 9) && bot.health > 10 && this.pearls.count() > 4 && this.pearls.to(t)) return
+    // Up to him at once, before he has eaten or healed. Two pearls are for getting away.
+    if (t.type === 'player' && !this.bow.drawn && hd > (this.foe.weak(t) ? 5 : 6.5) && bot.health > 10 && this.pearls.count() > 2 && this.pearls.to(t)) return
     if (!webbed && this.bow.tick(t, hd)) return
     if (this.dodge(t, hd, true)) return
     // A path leads us to it: the pathfinder has the keys and the hand, and a jump

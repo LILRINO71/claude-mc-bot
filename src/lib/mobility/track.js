@@ -384,7 +384,7 @@ export async function hunt(bot, task, ref, stats, log, { searchMs } = {}) {
     if (d > 10 && combat.tricks.canDive(e, d)) { combat.engage(e); return } // through the air, that saves the pearl
     const pearled = d > (bot.entity.isInWater ? 5 : 10) && d < 90 && bot.health > 10 && combat.pearls.to(e)
     const stuck = d > 4 && Date.now() - bestAt > 4000
-    if (stuck && !pearled) combat.bow.allow()
+    if (stuck && !pearled && combat.pearls.count() <= 2) combat.bow.allow() // with pearls we go to him
     if (stuck || pearled) { best = d; bestAt = Date.now() }
   }
   // He stands on something we cannot climb, and we are right below: no shot from
