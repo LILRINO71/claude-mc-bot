@@ -263,6 +263,7 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
       }
       if (bot.entity.position.distanceTo(offer.at) > 5) await walkNear(S, offer.at, 4)
       if (count(bot, 'emerald') < offer.price) await gatherEmeralds(S, offer.price)
+      if (bot.entity.position.distanceTo(offer.at) > 24) await walkNear(S, offer.at, 4) // they came from another village
       if (!has(bot, 'book') && !(await shelfBooks(S))) continue // the last one went into a lectern
       if (bot.inventory.emptySlotCount() < 2) await makeRoom(bot, 3, offer.at) // the coal for the emeralds filled the bag
       // The price goes up with every one he sells: ask again, and earn what is short now.
