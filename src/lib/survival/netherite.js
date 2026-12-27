@@ -2,7 +2,7 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, planksByKind, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, planksByKind, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, makeRoom, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, plainPickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { leaveNether, throughPortal } from './base.js'
@@ -173,21 +173,27 @@ export async function getFlint(S, n = 1) {
   const { bot } = S
   const id = bot.registry.blocksByName.gravel.id
   const rounds = { none: 0, far: 0, dug: 0, failed: 0 }
-  for (let i = 0; i < 60 + 30 * n && count(bot, 'flint') < n; i++) {
-    check(S)
-    await waitCombat(S)
-    const me = bot.entity.position
-    const list = bot.findBlocks({ matching: id, maxDistance: 48, count: 200 })
-      .filter((p) => !S.bad.has(`${p.x},${p.y},${p.z}`) && !liquidNear(bot, p, ['lava', 'water']))
-      .sort((a, b) => a.distanceTo(me) - b.distanceTo(me)).slice(0, 32)
-    if (!list.length) { rounds.none++; await tunnel(S, (b) => near(b, { x: Math.floor(me.x) + 32, y: Math.floor(me.y), z: Math.floor(me.z) }, 6)); continue }
-    await tunnel(S, (b) => nextTo(b, list))
-    const here = feet(bot)
-    const p = list.find((q) => new GoalAdjacent(q).isEnd(here))
-    if (!p) { rounds.far++; continue }
-    await digAt(S, p).then(() => rounds.dug++, (err) => { if (err instanceof Abort) throw err; rounds.failed++; S.bad.add(`${p.x},${p.y},${p.z}`) })
-    await sleep(550)
-  }
+  const others = bot.wanted
+  bot.wanted = (k) => k === 'flint' || !!others?.(k)
+  try {
+    for (let i = 0; i < 60 + 30 * n && count(bot, 'flint') < n; i++) {
+      check(S)
+      await waitCombat(S)
+      // With 36 stacks in the bag the flint stayed on the ground: 120 blocks of gravel for nothing.
+      if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2)
+      const me = bot.entity.position
+      const list = bot.findBlocks({ matching: id, maxDistance: 48, count: 200 })
+        .filter((p) => !S.bad.has(`${p.x},${p.y},${p.z}`) && !liquidNear(bot, p, ['lava', 'water']))
+        .sort((a, b) => a.distanceTo(me) - b.distanceTo(me)).slice(0, 32)
+      if (!list.length) { rounds.none++; await tunnel(S, (b) => near(b, { x: Math.floor(me.x) + 32, y: Math.floor(me.y), z: Math.floor(me.z) }, 6)); continue }
+      await tunnel(S, (b) => nextTo(b, list))
+      const here = feet(bot)
+      const p = list.find((q) => new GoalAdjacent(q).isEnd(here))
+      if (!p) { rounds.far++; continue }
+      await digAt(S, p).then(() => rounds.dug++, (err) => { if (err instanceof Abort) throw err; rounds.failed++; S.bad.add(`${p.x},${p.y},${p.z}`) })
+      await sleep(550)
+    }
+  } finally { bot.wanted = others }
   if (count(bot, 'flint') < n) throw new Error(`no flint: ${JSON.stringify(rounds)}`)
 }
 

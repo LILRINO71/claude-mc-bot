@@ -471,6 +471,7 @@ export async function buy(S, item, n = 1, { max = 64 } = {}) {
   for (const v of villagers(bot)) {
     if (got >= n) break
     if (['none', 'nitwit'].includes(villagerOf(v).job)) continue
+    if (!bot.inventory.emptySlotCount()) await makeRoom(bot, 2) // a book with Mending was refused with the price in the bag
     let w
     try { w = await openTrades(S, v) } catch (err) { if (err instanceof Abort) throw err; continue }
     try {
