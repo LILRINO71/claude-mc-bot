@@ -3,7 +3,7 @@
 
 import { tunnel, nextTo, downTo, near, feet, toSky } from './tunnel.js'
 import {
-  check, Abort, sleep, count, has, findItem, isLog, plankEquiv, COBBLE, cobbleCount, silky, smelt, tierOf, bestTool, dropJunk, makeRoom,
+  check, Abort, sleep, count, has, findItem, isLog, plankEquiv, COBBLE, cobbleCount, ironCount, silky, smelt, tierOf, bestTool, dropJunk, makeRoom,
   goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
@@ -392,7 +392,7 @@ export async function ensurePickaxe(S, minTier = 0) {
   if (cobbleCount(bot) >= 3) opts.push('stone_pickaxe')
   // In the Nether wood is what runs out: iron lasts twice as long on the same sticks.
   // A block of iron from a chest is nine ingots: one dug for 25 minutes with stone ones, the block in the bag.
-  if (count(bot, 'iron_ingot') + count(bot, 'iron_block') * 9 >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
+  if (ironCount(bot) >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
   opts.push('wooden_pickaxe')
   // The last wood on that side goes into the one that lasts twelve times as long. So does any
   // wood while 21 diamonds are left over for the copies of the template: with 42 in the bag
@@ -417,7 +417,7 @@ export async function plainPickaxe(S, tier) {
   if (!picks.length || picks.some((i) => !silky(bot, i))) return
   const k = tier >= 2 ? 'iron_pickaxe' : tier === 1 && cobbleCount(bot) >= 3 ? 'stone_pickaxe' : 'wooden_pickaxe'
   S.log('survival', `our pickaxe has Silk Touch: a ${k} for this`)
-  if (k === 'iron_pickaxe' && count(bot, 'iron_ingot') < 3) {
+  if (k === 'iron_pickaxe' && ironCount(bot) < 3) {
     const short = 3 - count(bot, 'iron_ingot') - count(bot, 'raw_iron')
     if (short > 0) await mine(S, 'iron', short)
     await smelt(S, 'raw_iron', 3 - count(bot, 'iron_ingot'))

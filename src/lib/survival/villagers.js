@@ -12,7 +12,7 @@
 //   .vSx      S the station, x the blocks that go when he is in
 
 import { Vec3 } from 'vec3'
-import { Abort, check, sleep, count, has, findItem, plankEquiv, planksByKind, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, liquidNear } from './core.js'
+import { Abort, check, sleep, count, has, findItem, plankEquiv, planksByKind, waitCombat, ensureItem, smelt, pickUpPlaced, collectDrops, digAt, placeAt, placeNear, dropJunk, makeRoom, goto, goals, cobbleCount, ironCount, liquidNear } from './core.js'
 import { climb, exposed, isNight, gatherWood, mine } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
@@ -614,10 +614,10 @@ async function outfit(S) {
   if (plankEquiv(bot) < 32) await step('wood', () => gatherWood(S, 8))
   const uses = bot.inventory.items().filter((i) => i.name.endsWith('_pickaxe')).reduce((n, i) => n + (i.maxDurability ?? 0) - (i.durabilityUsed ?? 0), 0)
   if (uses < 200) {
-    const k = count(bot, 'diamond') >= 3 ? 'diamond_pickaxe' : count(bot, 'iron_ingot') >= 3 ? 'iron_pickaxe' : 'stone_pickaxe'
+    const k = count(bot, 'diamond') >= 3 ? 'diamond_pickaxe' : ironCount(bot) >= 3 ? 'iron_pickaxe' : 'stone_pickaxe'
     await step('a pickaxe', () => ensureItem(S, k, count(bot, k) + 1))
   }
-  if (!has(bot, 'smithing_table') && count(bot, 'iron_ingot') < 2) {
+  if (!has(bot, 'smithing_table') && ironCount(bot) < 2) {
     await step('iron', async () => {
       if (count(bot, 'raw_iron') < 2) await mine(S, 'iron', 8)
       await smelt(S, 'raw_iron', Math.min(8, count(bot, 'raw_iron')))
@@ -743,7 +743,7 @@ async function earn(S, jobs, short, idle = 0) {
           if (!bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 40, useExtraInfo: (b) => b.position.y > y })) continue
           await getFlint(S, 2)
         }
-        if (table === 'smithing_table' && count(bot, 'iron_ingot') < 2 && count(bot, 'raw_iron') >= 2) { await smelt(S, 'raw_iron', Math.min(8, count(bot, 'raw_iron'))); await pickUpPlaced(S, 'furnace') }
+        if (table === 'smithing_table' && ironCount(bot) < 2 && count(bot, 'raw_iron') >= 2) { await smelt(S, 'raw_iron', Math.min(8, count(bot, 'raw_iron'))); await pickUpPlaced(S, 'furnace') }
         // Four planks of one kind, and as many for a table to make it on.
         if (Math.max(0, ...planksByKind(bot)) < 8) await gatherWood(S, 3)
         await ensureItem(S, table, 1)

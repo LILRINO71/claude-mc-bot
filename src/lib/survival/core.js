@@ -78,6 +78,8 @@ export function planksByKind(bot) {
 }
 export const COBBLE = ['cobblestone', 'cobbled_deepslate', 'blackstone']
 export const cobbleCount = (bot) => count(bot, (n) => COBBLE.includes(n))
+// What there is for crafting: ensureItem takes a block apart by itself.
+export const ironCount = (bot) => count(bot, 'iron_ingot') + count(bot, 'iron_block') * 9
 const TIERS = ['wooden', 'stone', 'iron', 'diamond', 'netherite']
 // Copper mines what stone mines, gold what wood mines.
 const LIKE = { copper: 'stone', golden: 'wooden' }

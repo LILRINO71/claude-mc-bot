@@ -2,7 +2,7 @@
 // first, so a stage that failed, or a bot that starts with some of it, goes on
 // from where it is.
 
-import { Abort, check, sleep, count, has, isLog, plankEquiv, planksByKind, cobbleCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, makeRoom, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
+import { Abort, check, sleep, count, has, isLog, plankEquiv, planksByKind, cobbleCount, ironCount, bestTool, tierOf, ensureItem, smelt, smeltStart, smeltFinish, pickUpPlaced, digAt, collectDrops, refused, dropJunk, makeRoom, waitCombat, liquidNear, GoalAdjacent, Vec3 } from './core.js'
 import { ORES, ensurePickaxe, plainPickaxe, exposed, isNight, gatherWood, mine, hunt, seekGame, foodCount, inWater, escapeWater } from './gather.js'
 import { toolUpkeep } from './extra.js'
 import { leaveNether, throughPortal } from './base.js'
@@ -333,7 +333,7 @@ async function chain(S, h) {
     const iron = () => missing().reduce((n, k) => n + IRON[k], 0) + (has(bot, 'smithing_table') ? 0 : 2) + (has(bot, 'flint_and_steel') ? 0 : 1) + (count(bot, 'iron_pickaxe') < 2 && !hasPick(3) ? 3 : 0)
     if (iron()) {
       await h.attempt('iron', async () => {
-        const need = iron() - count(bot, 'iron_ingot')
+        const need = iron() - ironCount(bot)
         if (need > 0) {
           await gatherOres(S, { raw_iron: need, coal: 22 }, { maxMs: 8 * 60000 })
           // The meat cooks beside the iron: it fills twice as much. The furnaces

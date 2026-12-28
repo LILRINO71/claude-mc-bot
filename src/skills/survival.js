@@ -6,7 +6,7 @@
 // through events; helpers live in src/lib/survival/.
 
 import {
-  Abort, Restart, woodRecipes, standToOpen, check, sleep, collectDrops, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, tierOf, bestTool,
+  Abort, Restart, woodRecipes, standToOpen, check, sleep, collectDrops, count, has, findItem, plainStoneTool, isLog, isPlanks, plankEquiv, cobbleCount, ironCount, tierOf, bestTool,
   attacker, hostiles, waitCombat, watchMobs, ensureItem, smelt, smeltStart, smeltFinish, SMELTS, fuelAvailable, placeAt, getTable, pickUpPlaced, goto, canHeal, goals, Vec3,
 } from '../lib/survival/core.js'
 import { climb, gatherWood, mine, ensurePickaxe, staircase, explore, relocate, hunt, game, seekGame, foodCount, shelter, burrow, pillar, sleepInBed, buildBlocks, upTo, isNight, exposed, escapeWater, inWater } from '../lib/survival/gather.js'
@@ -494,7 +494,7 @@ export async function install(bot, log) {
   }
 
   async function ensureIngots(n, mineOpts = {}) {
-    const short = n - count(bot, 'iron_ingot')
+    const short = n - ironCount(bot)
     if (short <= 0) return
     const raw = count(bot, 'raw_iron')
     if (raw < short) await mine(S, 'iron', short - raw, { side: coalSide, ...mineOpts })
@@ -541,7 +541,7 @@ export async function install(bot, log) {
     const mat = missing.reduce((s, k) => s + TOOL_KINDS[k], 0)
     await ensureWood(8 + (prefix === 'wooden' ? mat : 0))
     if (prefix !== 'wooden') {
-      const have = prefix === 'stone' ? cobbleCount(bot) : count(bot, prefix === 'iron' ? 'iron_ingot' : 'diamond')
+      const have = prefix === 'stone' ? cobbleCount(bot) : prefix === 'iron' ? ironCount(bot) : count(bot, 'diamond')
       if (have < mat) await ensureMaterial(prefix, mat)
     }
     for (const k of ['pickaxe', 'sword', 'axe', 'shovel']) {
@@ -700,7 +700,7 @@ export async function install(bot, log) {
   async function gearBelow() {
     if (S.gearing || armourPoints(bot) >= 14 || Date.now() - (S.gearFailed ?? 0) < 120000) return
     const raw = count(bot, 'raw_iron')
-    const iron = raw + count(bot, 'iron_ingot')
+    const iron = raw + ironCount(bot)
     if (iron < 8 || count(bot, 'coal') * 8 < raw || cobbleCount(bot) < 8 || plankEquiv(bot) < 6) return
     S.gearing = true
     log('survival', `${iron} iron: gearing up before we go up`)
@@ -709,10 +709,10 @@ export async function install(bot, log) {
       for (const [piece, cost] of [['chestplate', 8], ['leggings', 7], ['helmet', 5], ['boots', 4], ['sword', 2]]) {
         const kind = new RegExp(`^(iron|diamond|netherite)_${piece}$`)
         const worn = [5, 6, 7, 8].some((i) => kind.test(bot.inventory.slots[i]?.name ?? ''))
-        if (worn || bot.inventory.items().some((i) => kind.test(i.name)) || count(bot, 'iron_ingot') < cost) continue
+        if (worn || bot.inventory.items().some((i) => kind.test(i.name)) || ironCount(bot) < cost) continue
         await ensureItem(S, `iron_${piece}`, 1)
       }
-      if (!has(bot, 'shield') && !bot.inventory.slots[45] && has(bot, 'iron_ingot')) await ensureItem(S, 'shield', 1)
+      if (!has(bot, 'shield') && !bot.inventory.slots[45] && ironCount(bot)) await ensureItem(S, 'shield', 1)
       await wearArmor()
       await pickUpPlaced(S, 'crafting_table')
       await pickUpPlaced(S, 'furnace')
@@ -938,7 +938,7 @@ export async function install(bot, log) {
     // Iron: everything at once, then smelt in parallel furnaces.
     // Once a first batch is in, it smelts in furnaces left behind while we
     // keep mining (only with coal, so the wood stays for sticks and shield).
-    if (ironLeft() > count(bot, 'iron_ingot') + count(bot, 'raw_iron')) await stockUp()
+    if (ironLeft() > ironCount(bot) + count(bot, 'raw_iron')) await stockUp()
     S.ironJob = null
     const inFurnace = () => S.ironJob?.n ?? 0
     const ironSide = async () => {
@@ -951,7 +951,7 @@ export async function install(bot, log) {
       } catch (err) { if (err instanceof Abort) throw err; log('survival', `early smelt skipped: ${err.message}`) }
     }
     await attempt('iron', async () => {
-      const need = ironLeft() - count(bot, 'iron_ingot') - inFurnace()
+      const need = ironLeft() - ironCount(bot) - inFurnace()
       if (need > 0 && count(bot, 'raw_iron') < need) await mine(S, 'iron', need - count(bot, 'raw_iron'), { side: ironSide, credit: inFurnace, maxMs: 12 * 60000 })
     }, 6)
     mark('iron_mined')
@@ -966,7 +966,7 @@ export async function install(bot, log) {
     })
     mark('smelted')
     await attempt('iron_gear', async () => {
-      if (ironLeft() > count(bot, 'iron_ingot')) await ensureIngots(ironLeft())
+      if (ironLeft() > ironCount(bot)) await ensureIngots(ironLeft())
       await ensureWood(10)
       for (const k of Object.keys(IRON_COST)) await ensureItem(S, k, 1)
       await pickUpPlaced(S, 'crafting_table')
