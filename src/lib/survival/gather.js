@@ -7,6 +7,7 @@ import {
   goto, gotoAny, waitCombat, attacker, hostiles, archers, dangers, digBlock, digAt, collectDrops, liquidNear, LOOSE, equipFor, placeAt, placeNear, center, clearPlant, ensureItem, pickUpPlaced, useMoves, GoalReach, GoalAdjacent, goals, Vec3,
 } from './core.js'
 import { toLand, travelToAny, roam, columnsNear, travel } from './surface.js'
+import { armourPoints } from '../../reflex/wall.js'
 import { toolUpkeep, maybeTorch, trail, goBack } from './extra.js'
 
 const key = (p) => `${p.x},${p.y},${p.z}`
@@ -310,7 +311,12 @@ export async function gatherWood(S, n) {
   }
   // Not the timbers of a sunken ship: the bot drowned inside one.
   const sunken = (p) => { for (let k = 1; k <= 16; k++) if (LIQ.includes(bot.blockAt(p.offset(0, k, 0))?.name)) return true; return false }
-  const good = (p) => !S.bad.has(key(p)) && !liquidNear(bot, p, LIQ) && !sunken(p)
+  // Nor the posts of a mine, without armour: a bot walked 75 blocks to the only three logs in
+  // sight, down among the skeletons, and was shot there with bare hands.
+  const mineIds = ['rail', 'cobweb'].map((n) => bot.registry.blocksByName[n].id)
+  let mines = []
+  let minesAt = 0
+  const good = (p) => !S.bad.has(key(p)) && !liquidNear(bot, p, LIQ) && !sunken(p) && !mines.some((m) => m.distanceTo(p) < 12)
   while (count(bot, isLog) < target) {
     check(S)
     await sleep(50) // see mine(): never spin
@@ -318,6 +324,10 @@ export async function gatherWood(S, n) {
     await waitCombat(S)
     await S.nightGuard?.() // dusk can fall while we are still looking for trees
     if (inWater(bot) && !exposed(bot)) await escapeWater(S) // fell into a flooded cave
+    if (Date.now() - minesAt > 5000) {
+      minesAt = Date.now()
+      mines = armourPoints(bot) < 10 ? bot.findBlocks({ matching: mineIds, maxDistance: 124, count: 200 }) : []
+    }
     const me = bot.entity.position
     const score = (p) => Math.hypot(p.x - me.x, p.z - me.z) + 2 * Math.max(0, p.y - me.y - 3) + 0.5 * Math.abs(p.y - me.y)
     const near = inWater(bot) ? [] : bot.findBlocks({ matching: ids, maxDistance: 20, count: 120 }).filter(good)
