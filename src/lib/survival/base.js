@@ -44,7 +44,18 @@ async function wayBack(S) {
   if (way.length < 2) throw new Error('no way back known')
   const far = (p) => p.distanceTo(bot.entity.position)
   S.log('survival', `back the way we came: ${way.length} points`)
-  let i = way.reduce((k, p, j) => (far(p) < far(way[k]) ? j : k), 0)
+  // Not simply the nearest point: that one lies on the way back itself, and led all the way to
+  // the bastion and out again. A point is about four blocks of way. Straight down there is often
+  // a cavern in between with no way through, so height counts most.
+  let open = way.map((p, k) => ({ p, k }))
+  const cost = ({ p, k }) => Math.hypot(p.x - bot.entity.position.x, p.z - bot.entity.position.z) * 1.5 + Math.abs(p.y - bot.entity.position.y) * 4 + k * 4
+  let i = -1
+  for (let t = 0; t < 4 && i < 0 && open.length; t++) {
+    const to = open.reduce((a, b) => (cost(b) < cost(a) ? b : a))
+    try { await tunnel(S, (b) => near(b, to.p, 2), { tries: 4 }); i = to.k } catch (err) { if (err instanceof Abort) throw err }
+    open = open.filter((o) => o.p.distanceTo(to.p) > 12)
+  }
+  if (i < 0) i = way.reduce((k, p, j) => (far(p) < far(way[k]) ? j : k), 0)
   for (let failed = 0; ; i = Math.max(0, i - 3)) {
     try { await tunnel(S, (b) => near(b, way[i], 2), { tries: 4 }); failed = 0 } catch (err) { if (err instanceof Abort || ++failed > 5) throw err }
     if (!i) return
