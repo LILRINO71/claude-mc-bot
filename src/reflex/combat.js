@@ -1612,7 +1612,9 @@ export class CombatReflex {
         const lance = this.lancer(t)
         if (lance) { wantShield = true; if (lance !== t) faceArcher = lance }
       }
-      if (kind === 'player' && !chase) {
+      // Not against a mace: we stood behind the shield for his swing, one step in five ticks,
+      // while he walked round us, axed the shield and came down from above. guard() is for that.
+      if (kind === 'player' && !chase && !this.foe.of(t)?.mace) {
         // Its sword recharges ~12 ticks after its last swing. Cover that window
         // while we recharge (raised at 4, the shield works from 9).
         const sinceSwing = now - (this.lastSwing.get(t.id) ?? -100)
@@ -1711,8 +1713,9 @@ export class CombatReflex {
       if (chase) {
         // Straight at it, no strafe (knockback goes where we face), sprint on;
         // S-tap if we catch up too close, so the next hit is at full reach.
+        // Beside him already, he has only jumped: circle, or we stand there with no key down.
         this.jumpedFor = false
-        move = { forward: hd > 1.9, back: hd < 1.6, sprint: true, jump: false }
+        move = { forward: hd > 1.9, back: hd < 1.6, ...(hd < 2.2 ? s : {}), sprint: true, jump: false }
         this.drive(this.avoidOthers(move, t))
         return
       }
