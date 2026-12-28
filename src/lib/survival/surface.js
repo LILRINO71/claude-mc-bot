@@ -151,6 +151,14 @@ export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}
   const cells = new Array(W * W)
   const idx = (x, z) => (z - z0 + radius) * W + (x - x0 + radius)
   const cell = (x, z, i) => (cells[i] === undefined ? (cells[i] = at(x, z)) : cells[i])
+  // Water on all of the 25 blocks and more we may drift to in the fall.
+  const wide = (x, z, dx, dz, y) => {
+    for (let a = 0; a <= 5; a++) for (let b = -2; b <= 2; b++) {
+      const c = at(x + dx * a - dz * b, z + dz * a + dx * b)
+      if (c?.kind !== WATER || Math.abs(c.y - y) > 1) return false
+    }
+    return true
+  }
   const threats = dangers(bot)
   // up to 12 a step right beside a mob, nothing at the edge of its range
   const risk = (x, y, z) => { let c = 0; for (const t of threats) { const d = Math.hypot(t.x - x, t.z - z); if (d < t.r && Math.abs(t.y - y) < 8) c += 12 * (1 - d / t.r) } return c }
@@ -188,7 +196,10 @@ export async function planSurface(S, goal, { radius = 112, maxCost = 1200 } = {}
       else if (dy > 1) { if (dy > 4) continue; k += 9 * (dy - 1) } // has to dig or build its way up
       else if (dy < -3) {
         // From high up we drift past the water, and a fall costs a health point for each block over three.
-        if (dy < (d.kind === WATER ? -20 : -8) || d.kind !== WATER && -dy - 3 > bot.health - 6) continue
+        // Beside narrow water we came down on the rock: four of six leaps of twenty blocks cost 17 of
+        // 20 health, and a skeleton took the rest. So far down only over a wide sheet of it.
+        const sheet = d.kind === WATER && (dy >= -20) && wide(nx, nz, dx, dz, d.y)
+        if (!sheet && (dy < -8 || -dy - 3 > bot.health - 6)) continue
         k += d.kind === WATER ? 1 : 4 * -dy
       }
       else if (dy) k += 0.4
@@ -225,6 +236,7 @@ async function swim(S, cells, careful = false) {
   let bestAt = Date.now()
   let lookAt = 0
   let under = false
+  let leap = false
   const { waterInertia } = bot.physics
   bot.swimming = true // the drowning reflex waits until the air gets low
   try {
@@ -236,6 +248,26 @@ async function swim(S, cells, careful = false) {
         if (inTheWay(bot, cells, i)) return 'mobs'
       }
       const p = bot.entity.position
+      // A leap from a ledge: stay over the water we leap into. Steering on for the cells
+      // after it, still in the air, brought us down on the rock behind it.
+      const into = cells[i]
+      leap = !!into?.water && !wet(bot) && (p.y - into.y > 3 || leap && !bot.entity.onGround)
+      if (leap) {
+        // Where we coast to: in the air that is about nine times the speed of this tick.
+        const v = bot.entity.velocity
+        const on = bot.entity.onGround ? 0 : 9
+        const dx = into.x + 0.5 - p.x - v.x * on
+        const dz = into.z + 0.5 - p.z - v.z * on
+        const off = Math.hypot(dx, dz)
+        if (off < best - 0.3 || v.y < -0.3) { best = off; bestAt = Date.now() }
+        if (Date.now() - bestAt > 2500) return false
+        if (off > 0.1) await bot.lookAt(new Vec3(p.x + dx, p.y + 1.62, p.z + dz), true)
+        bot.setControlState('sprint', false)
+        bot.setControlState('jump', false)
+        bot.setControlState('forward', off > 0.1)
+        await sleep(20)
+        continue
+      }
       // furthest point of the next few that we are already close to
       for (let k = Math.min(cells.length - 1, i + 8); k >= i; k--) {
         if (Math.hypot(cells[k].x + 0.5 - p.x, cells[k].z + 0.5 - p.z) < 1.6) { i = k + 1; best = Infinity; bestAt = Date.now(); break }

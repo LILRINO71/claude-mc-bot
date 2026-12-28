@@ -219,6 +219,14 @@ export function makeMovements(bot, { canDig = true, wet = false, place = true, s
   Object.defineProperty(m, 'allowSprinting', { get: () => !(bot.food <= 6) && spare() })
   m.allow1by1towers = true
   m.maxDropDown = 3
+  // Into water it lets us drop from any height. From twelve blocks up we came down on the edge
+  // beside it, twice out of three: as far as a miss costs no more than a scratch.
+  const drop = m.getMoveDropDown.bind(m)
+  m.getMoveDropDown = (node, dir, neighbors) => {
+    const n = neighbors.length
+    drop(node, dir, neighbors)
+    if (neighbors.length > n && node.y - neighbors[n].y > Math.max(3, Math.min(8, bot.health - 6))) neighbors.length = n
+  }
   m.liquidCost = 4
   // Cheap digging keeps A* heading straight through stone instead of
   // exploring every cave and the surface first (much faster to plan).
