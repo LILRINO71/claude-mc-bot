@@ -19,6 +19,16 @@ for (const s of [relay.stdout, relay.stderr]) s.on('data', (d) => { out += d; if
 const join = async () => {
   const g = mineflayer.createBot({ host: '127.0.0.1', port: DOOR, username: ME, version: '1.21.11', auth: 'offline', hideErrors: false })
   g.said = []; g.errors = []
+  // The real game needs a moment to change over to the world, and throws an error when
+  // anything of the world comes before that.
+  const w = g._client.write
+  g._client.write = function (name, p) {
+    if (name !== 'finish_configuration') return w.call(this, name, p)
+    const { framer, compressor, serializer } = this
+    const raw = serializer.createPacketBuffer({ name, params: p })
+    setTimeout(() => { g.changed = true; (compressor ?? framer).write(raw) }, 700)
+  }
+  g._client.on('packet', (_, m) => { if (m.state === 'play' && !g.changed) g.early = m.name })
   g.on('message', (m) => g.said.push(m.toString())); g.on('error', (e) => g.errors.push(e.message)); g.on('kicked', (r) => g.errors.push(`kicked ${JSON.stringify(r)}`))
   g.heard = (re, ms) => until(() => g.said.find((l) => re.test(l)), ms)
   g.ok = await until(() => g.entity && g.said.some((l) => /Bot ready/.test(l)), 30000)
@@ -31,6 +41,7 @@ try {
   for (const c of [`fill ${x - 20} ${y - 1} ${z - 20} ${x + 20} ${y - 1} ${z + 20} grass_block`, `fill ${x - 20} ${y} ${z - 20} ${x + 20} ${y + 8} ${z + 20} air`]) await cmd(c)
   let g = await join()
   check('the game gets in through the relay', g.ok, g.errors.join('; '))
+  check('nothing of the world comes before the game is ready for it', !g.early, g.early)
   if (!g.ok) throw new Error(out.slice(-1500))
   await cmd(`gamemode survival ${ME}`); await cmd(`clear ${ME}`); await cmd(`tp ${ME} ${x} ${y} ${z}`); await sleep(1500)
   let a = await pos(ME); g.setControlState('forward', true); await sleep(1200); g.clearControlStates(); await sleep(600)

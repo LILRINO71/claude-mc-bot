@@ -84,6 +84,8 @@ export class Relay {
     const old = this.game
     this.game = game
     this.early = [] // sent before the server was ready for it
+    this.held = [] // came before the game was ready for it
+    this.spawned = this.greeted = false
     this.abilities = null
     this.settings = null
     this.theirs = new Set() // teleports the bot has to confirm
@@ -129,7 +131,8 @@ export class Relay {
     bot.on('physicsTick', () => { if (this.bot === bot) this.show() })
     bot.once('spawn', () => {
       bot.inventory.on('updateSlot', (slot) => { if (this.driver === 'bot') this.dirty.add(slot) })
-      this.say('Bot ready. You are playing. Type #help for what it can do.')
+      this.spawned = true
+      this.greet()
     })
     bot.on('death', () => {
       if (this.driver !== 'bot' || !/^fight/.test(bot.actions?.task?.name ?? '')) return
@@ -141,7 +144,7 @@ export class Relay {
     const { game, bot } = this
     const up = bot?._client
     if (state === 'configuration') {
-      if (name === 'finish_configuration') { game.state = 'play'; return }
+      if (name === 'finish_configuration') { this.ready('play'); return }
       if (name === 'settings') this.settings = p
       if (!HARMLESS.has(name) || name === 'settings') return
       if (up?.state === 'configuration') up.writeRaw(raw)
@@ -149,7 +152,7 @@ export class Relay {
       return
     }
     if (state !== 'play') return
-    if (name === 'configuration_acknowledged') { game.state = 'configuration'; return }
+    if (name === 'configuration_acknowledged') { this.ready('configuration'); return }
     if (up?.state !== 'play') return
     if (name === 'chat_message') {
       if (/^\s*#/.test(p.message)) this.hear(p.message)
@@ -244,14 +247,30 @@ export class Relay {
       // Windows the bot opens stay shut on the screen, and where we are we show ourselves.
       if (['position', 'abilities', 'open_window', 'open_horse_window', 'close_window', 'open_book', 'open_sign_entity', 'player_rotation'].includes(name)) return
     }
-    game.writeRaw(raw)
+    // The bot is through with the login long before the game. A server sends nothing of the
+    // world until it hears that the game is ready, and the game counts on that.
+    if (this.held.length || game.state !== state) this.held.push([state, raw])
+    else game.writeRaw(raw)
+  }
+
+  ready(state) {
+    this.game.state = state
+    while (this.held[0]?.[0] === state) this.game.writeRaw(this.held.shift()[1])
+    this.greet()
+  }
+
+  // Once both are in the world, whoever comes last.
+  greet() {
+    if (this.greeted || !this.spawned || this.game?.state !== 'play') return
+    this.greeted = true
+    this.say('Bot ready. You are playing. Type #help for what it can do.')
   }
 
   // One packet to the player's game. One that cannot be written is left out: an error
   // in the stream would end the connection.
   tell(name, params) {
     const { game } = this
-    if (!game || game.state !== 'play') return
+    if (!game || game.state !== 'play' || this.held.length) return
     try { game.writeRaw(game.serializer.createPacketBuffer({ name, params })) } catch (err) { this.log('error', `relay ${name}: ${err.message}`) }
   }
 
