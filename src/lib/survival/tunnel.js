@@ -529,6 +529,9 @@ async function follow(S, steps) {
         await sleep(20)
       }
       if (s.y < me().y - 0.5) await lid(S, s)
+      // Out of our hiding place into their room is no different from a hole into it: plans led
+      // out through the roof and onto the open platform, among all we had made angry.
+      if (bot.reflex?.wall?.on) for (const y of [s.y, s.y + 1]) if (!(await unguarded(S, { position: new Vec3(s.x, y, s.z) }))) return cut('guards')
       const dug = []
       for (let k = 0; k < 24; k++) {
         const c = s.clear.find(([x, y, z]) => !clear(bot.blockAt(new Vec3(x, y, z))))
@@ -542,7 +545,7 @@ async function follow(S, steps) {
         if (SIX.some(([dx, dy, dz]) => /^(lava|water)$/.test(bot.blockAt(b.position.offset(dx, dy, dz))?.name ?? ''))) return cut(`liquid beside ${b.name} at ${c}`)
         const above = bot.blockAt(new Vec3(c[0], c[1] + 1, c[2]))?.name ?? ''
         if (!(await unguarded(S, b))) return cut('guards')
-        if (!(await digOne(S, b))) return cut(`cannot dig ${b.name} at ${c}`)
+        if (!(await digOne(S, b, () => lurker(S, b)))) return cut(`cannot dig ${b.name} at ${c}`)
         // Gravel comes down a moment later: wait for it, or it lands on the way.
         if (FALLS.test(above)) for (let i = 0; i < 12 && free(bot.blockAt(b.position)); i++) await sleep(50)
         dug.push(c)
@@ -578,25 +581,40 @@ async function follow(S, steps) {
 // Brutes and hoglins close to a cell.
 const MENU = /(_table|chest|furnace|smoker|barrel|anvil|_bed|shulker_box|lectern|stonecutter|grindstone)$/
 const GUARD = /^(piglin_brute|hoglin|zoglin|ravager|warden)$/
-export function guards(bot, p, r = 5) {
-  return Object.values(bot.entities).filter((e) => e.isValid && GUARD.test(e.name ?? '') && Math.abs(e.position.y - p.y) < 3 && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < r)
+export function guards(bot, p, r = 5, h = 3) {
+  return Object.values(bot.entities).filter((e) => e.isValid && GUARD.test(e.name ?? '') && Math.abs(e.position.y - p.y) < h && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < r)
 }
 
 // Before a block goes that has a room behind it: nobody heavy may stand at the
 // hole. One that does is beside us before a wall is up. They wander, so wait a
 // little; the plan made after that goes round those that stay.
-async function unguarded(S, b) {
+// One alone will do when it is after us: it steps into the hole, no wall closes round it, and
+// the brute comes in behind it.
+const angry = (e) => (Number(e.metadata?.[15]) & 4) > 0
+function lurker(S, b) {
   const { bot } = S
-  if (!/nether/.test(bot.game.dimension)) return true
+  if (!/nether/.test(bot.game.dimension)) return null
   const room = SIX.map(([dx, dy, dz]) => b.position.offset(dx, dy, dz))
     .filter((p) => !S.dug.has(key(p.x, p.y, p.z)) && free(bot.blockAt(p)) && p.distanceTo(bot.entity.position) > 1)
+  const hiding = !!bot.reflex?.wall?.on
+  const heavy = room.flatMap((p) => guards(bot, p, 5, hiding ? 4 : 3)).find((e) => !bot.reflex?.combat?.canSee(e))
+  if (heavy) return heavy
   // Two piglins right behind it fill the gaps we would have to close, and a hit on one
   // to make room is a hit on all of them: one bot in diamond was dead in a second and a half.
-  const crowd = () => room.map((p) => Object.values(bot.entities).filter((e) => e.isValid && e.name === 'piglin' && Math.abs(e.position.y - p.y) < 2 && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < 2.5)).find((l) => l.length > 1)?.[0]
-  const near = () => room.flatMap((p) => guards(bot, p)).find((e) => !bot.reflex?.combat?.canSee(e)) ?? crowd()
+  const by = (p, r, h) => Object.values(bot.entities).filter((e) => e.isValid && e.name === 'piglin' && Math.abs(e.position.y - p.y) < h && Math.hypot(e.position.x - p.x - 0.5, e.position.z - p.z - 0.5) < r)
+  return room.map((p) => by(p, 2.5, 2)).find((l) => l.length > 1)?.[0] ?? (hiding ? room.flatMap((p) => by(p, 5, 4)).find((e) => angry(e) && !bot.reflex.combat?.canSee(e)) : null)
+}
+async function unguarded(S, b) {
+  const { bot } = S
+  const near = () => lurker(S, b)
   let e = near()
   if (!e) return true
   if (process.env.DEBUG_TUNNEL) S.log('tunnel', `${e.name} behind ${b.position}: waiting`)
+  // The first block of this step may have opened a hole into the same room: not eight seconds
+  // beside that. Through one like it came a piglin, a brute after it, and one in diamond was
+  // dead in a second.
+  const wall = bot.reflex?.wall
+  if (wall?.on && !wall.busy && wall.open().length) await wall.close()
   for (const t0 = Date.now(); e && Date.now() - t0 < 8000; e = near()) {
     check(S)
     if (attacker(bot) || bot.hazard) return false
@@ -608,8 +626,7 @@ async function unguarded(S, b) {
   S.guarded = String(b.position)
   // Right at our wall it goes with us from side to side, and there is no way on any
   // side: one bot sat a whole trip out like that. Through the hole it cannot hit back.
-  const wall = bot.reflex?.wall
-  if (again && wall?.on && !wall.busy && !wall.open().length && wall.prey().includes(e) && await wall.fight()) return false
+  if ((again || angry(e)) && wall?.on && !wall.busy && !wall.open().length && wall.prey().includes(e) && await wall.fight()) return false
   if (again) throw new Error(`${e.name} on guard there`)
   return false
 }
@@ -666,7 +683,8 @@ async function meal(S) {
   if (bot.food <= had) S.mealAfter = Date.now() + 15000 // nothing it likes, or it failed
 }
 
-async function digOne(S, block) {
+// watch: let go when this says so.
+async function digOne(S, block, watch = null) {
   const bot = S.bot
   await mealOver(S)
   if (attacker(bot)) return false
@@ -675,7 +693,7 @@ async function digOne(S, block) {
     if (!(await equipFor(S, block)) && !S.byHand && bot.inventory.items().every((i) => !i.name.endsWith('_pickaxe'))) return false // the tunnel makes a new one
     for (let i = 0; i < 30 && !bot.entity.onGround; i++) await sleep(20)
     let cut = false
-    const iv = setInterval(() => { if (!cut && (S.task?.aborted || bot.hazard && bot.hazard !== 'fall' || attacker(bot))) { cut = true; bot.stopDigging() } }, 50)
+    const iv = setInterval(() => { if (!cut && (S.task?.aborted || bot.hazard && bot.hazard !== 'fall' || attacker(bot) || watch?.())) { cut = true; bot.stopDigging() } }, 50)
     const p = block.position
     if (S.dug.size > 20000) S.dug.clear()
     S.dug.add(key(p.x, p.y, p.z))
