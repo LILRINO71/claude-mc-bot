@@ -91,6 +91,8 @@ export async function openTrades(S, v) {
   let w = null
   try {
     for (const c of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) bot.setControlState(c, false)
+    // Whoever has traded once keeps his work for good, also on level 1.
+    bot._client.once('trade_list', (p) => { if (p.experience > 0) S.bad.add(`keeps ${v.uuid ?? v.id}`) })
     // Food or a bucket in the hand is no matter, a name tag or a lead would be.
     w = await Promise.race([bot.openVillager(v), sleep(2500).then(() => { throw new Error('the villager does not trade now') })])
     return w
@@ -106,6 +108,16 @@ export async function closeTrades(S, w) {
   S.bot._client.removeAllListeners('trade_list') // mineflayer only takes it off when the server closes the window
   await sleep(250)
   S.bot.handBusy = false
+}
+
+// Will he never take other work? What he has learnt only his trade window tells: a toolsmith in
+// the hall, level 1, had sold something, and the lectern stood before him for eight minutes.
+async function settled(S, v) {
+  const { job, level } = villagerOf(v)
+  const kept = () => S.bad.has(`keeps ${v.uuid ?? v.id}`)
+  if (job === 'none' || level > 1 || kept()) return job !== 'none'
+  try { await closeTrades(S, await openTrades(S, v)) } catch (err) { if (err instanceof Abort) throw err }
+  return kept()
 }
 
 const inBag = (w, name) => w.slots.slice(w.inventoryStart, w.inventoryEnd).reduce((n, i) => n + (i?.name === name ? i.count : 0), 0)
@@ -321,7 +333,8 @@ export async function reroll(S, station, good, tries = 20) {
           throw new Error(`the cell behind the ${table} is empty`)
         }
         const sits = villagers(bot, 64).find((v) => inCell(station.offset(0, 0, -1), v))
-        const other = sits && villagerOf(sits).level < 2 && Object.keys(STATIONS).find((n) => STATIONS[n] === villagerOf(sits).job)
+        if (sits && await settled(S, sits)) throw new Error(`the ${villagerOf(sits).job} behind the ${table} keeps his work`)
+        const other = sits && Object.keys(STATIONS).find((n) => STATIONS[n] === villagerOf(sits).job)
         if (other && other !== table) await takeOne(S, other)
         await goto(S, new goals.GoalNear(station.x, station.y, station.z, 3), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
         if (bot.blockAt(station)?.name === table) { await digAt(S, station, { reach: true }); await collectDrops(S, station, 5, 3000) }
@@ -409,7 +422,7 @@ export async function retrain(S, table) {
     if (shut && old === table) continue // he does it already
     const him = () => villagers(bot, 64).find((v) => villagerOf(v).job === STATIONS[table] && v.position.distanceTo(spot) < 12)
     const inside = shut && villagers(bot, 64).find((v) => inCell(c, v))
-    if (shut && (!inside || villagerOf(inside).level > 1)) continue
+    if (shut && (!inside || await settled(S, inside))) continue
     const at = c.plus(h.front)
     const swap = async (from, to) => {
       // The front of a cell nobody took is still a wall.
