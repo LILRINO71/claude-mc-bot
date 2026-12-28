@@ -236,6 +236,22 @@ async function roomFor(S, p) {
   await makeRoom(bot, 3, p)
 }
 
+// One block of obsidian takes ten seconds, and the combat reflex leaves busy hands alone: a
+// creeper walked up to one in full diamond and killed it from full health. So look out while
+// we dig, and let go when somebody comes. False when that happened.
+async function chip(S, p) {
+  const { bot } = S
+  if (attacker(bot)) return false
+  let cut = false
+  bot.handBusy = true
+  const iv = setInterval(() => { if (!cut && attacker(bot)) { cut = true; bot.stopDigging() } }, 100)
+  try {
+    await equipFor(S, bot.blockAt(p))
+    if (!cut) await bot.dig(bot.blockAt(p), true)
+  } catch { if (S.task?.aborted) throw new Abort() } finally { clearInterval(iv); bot.handBusy = false }
+  return !cut
+}
+
 // With the water back in the bucket the obsidian lies dry, and what we dig stays
 // where it falls. We step down into the first hole and go on from there at the
 // height of the pool: every drop then lies at our feet. Nothing that touches
@@ -285,11 +301,7 @@ async function digDry(S, here, need) {
     await roomFor(S, p)
     const had = count(bot, 'obsidian')
     for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(50)
-    bot.handBusy = true
-    try {
-      await equipFor(S, bot.blockAt(p))
-      await bot.dig(bot.blockAt(p), true)
-    } catch { if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
+    if (!(await chip(S, p))) { tried.delete(String(p)); continue }
     for (let i = 0; i < 8 && count(bot, 'obsidian') === had; i++) await sleep(50)
     if (count(bot, 'obsidian') === had && !(await refused(S, p))) {
       if (!(await stepIn(p))) try { await goto(S, new goals.GoalBlock(p.x, p.y, p.z), { timeout: 3000, tries: 1, dig: false, place: false }) } catch (err) { if (err instanceof Abort) throw err }
@@ -325,6 +337,7 @@ async function digObsidian(S, here, need, post, deep) {
   while (need() - afloat() > 0) {
     check(S)
     await waitCombat(S)
+    if (Math.hypot(post.cell.x + 0.5 - bot.entity.position.x, post.cell.z + 0.5 - bot.entity.position.z) > 1.5 && !(await walk(S, post.cell))) await walk(S, here) // a fight took us away
     const p = around(post.cell)[0]
     if (!p) {
       const from = post.cell
@@ -353,11 +366,7 @@ async function digObsidian(S, here, need, post, deep) {
     for (let i = 0; i < 60 && still < 3; i++) { still = bot.entity.onGround ? still + 1 : 0; await sleep(50) }
     if (still < 3 && ++slips > 3) break // no footing here
     if (still < 3) { tried.delete(String(p)); if (!(await walk(S, post.cell))) await walk(S, here); continue }
-    bot.handBusy = true
-    try {
-      await equipFor(S, bot.blockAt(p))
-      await bot.dig(bot.blockAt(p), true)
-    } catch { if (S.task?.aborted) throw new Abort() } finally { bot.handBusy = false }
+    if (!(await chip(S, p))) { tried.delete(String(p)); continue }
     for (let i = 0; i < 24 && count(bot, 'obsidian') === had; i++) await sleep(50)
     if (count(bot, 'obsidian') === had && !again.has(String(p)) && await refused(S, p)) { again.add(String(p)); tried.delete(String(p)) }
     if (process.env.DEBUG_TUNNEL) S.log('tunnel', `obsidian ${p} from ${post.cell}: have ${count(bot, 'obsidian')}`)
@@ -376,7 +385,9 @@ function holdStill(bot, post) {
   // then no walk gets anywhere.
   const release = () => { if (held) for (const k of keys) bot.setControlState(k, false); held = false }
   const tick = () => {
-    if (!post.hold || bot.hazard) return release()
+    // The fight has the keys: with ours on top it stood still beside a lit creeper.
+    const c = bot.reflex?.combat
+    if (!post.hold || bot.hazard || c?.fleeing || c?.target) return release()
     held = true
     const { cell } = post
     const p = bot.entity.position
