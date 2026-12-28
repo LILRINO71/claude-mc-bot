@@ -1512,12 +1512,17 @@ export function fuelAvailable(bot, exclude = []) {
 
 // Load `n` of input item `input` into up to `maxFurnaces` furnaces (placing
 // new ones from cobblestone when it can) and return a job; does not wait.
-export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, per = 8, beside = [] } = {}) {
+export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, per = null, beside = [] } = {}) {
   const bot = S.bot
   n = Math.min(n, count(bot, input))
   if (n <= 0) throw new Error(`no ${input} to smelt`)
-  const want = Math.max(1, Math.min(maxFurnaces, Math.ceil(n / per)))
   const fid = bot.registry.blocksByName.furnace.id
+  // Eight in one furnace is 80 s of standing beside it, a third of all our smelting. As many as
+  // we have the stone and the coal for, two in each: they come back into the bag afterwards.
+  // Without any furnace a table is made for the first one in any case.
+  const table = has(bot, 'crafting_table') || bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 4 }) || !has(bot, 'furnace') && !bot.findBlock({ matching: fid, maxDistance: 12 })
+  const spare = Math.min(count(bot, 'coal') + count(bot, 'charcoal'), count(bot, 'furnace') + (table ? Math.floor(Math.max(0, cobbleCount(bot) - 24) / 8) : 0))
+  const want = Math.max(1, Math.min(maxFurnaces, per ? Math.ceil(n / per) : Math.max(Math.ceil(n / 8), Math.min(Math.ceil(n / 2), spare))))
   const taken = beside.flatMap((job) => job.furnaces) // by jobs that still run
   let furnaces = bot.findBlocks({ matching: fid, maxDistance: 12, count: want + taken.length }).filter((p) => !taken.some((q) => q.equals(p))).slice(0, want).map((p) => bot.blockAt(p))
   while (furnaces.length < want) {
