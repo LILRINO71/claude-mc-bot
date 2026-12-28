@@ -99,9 +99,16 @@ export class Pearls {
     bot.handBusy = true
     ;(async () => {
       try {
-        await bot.equip(bot.inventory.items().find((i) => i.name === 'ender_pearl'), 'hand')
+        const slot = this.c.hotbarSlotOf((n) => n === 'ender_pearl')
+        const held = bot.quickBarSlot
+        const since = this.c.cd.lastReset
+        if (slot < 0) await bot.equip(bot.inventory.items().find((i) => i.name === 'ender_pearl'), 'hand')
+        else bot.setQuickBarSlot(slot)
         bot.look(Math.atan2(-(spot.x - eye.x), -(spot.z - eye.z)), aim.pitch, true)
         bot.activateItem() // carries the rotation itself
+        // Back in the same tick: the server looks at the hand once a tick, so the sword
+        // keeps its charge. A pearl lands in 7 ticks, a new charge takes 12: he hit first.
+        if (slot >= 0) { bot.setQuickBarSlot(held); this.c.cd.lastReset = since }
         this.thrown++
         this.c.log('combat', `pearl, ${why}: ${dist.toFixed(0)} blocks, at hp ${bot.health.toFixed(1)}`)
       } catch (err) { this.c.log('combat', `pearl failed: ${err.message}`) } finally {
