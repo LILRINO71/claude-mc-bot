@@ -227,6 +227,14 @@ export async function findWater(S) {
   if (!has(bot, 'water_bucket')) throw new Error('no water found')
 }
 
+// The way to the pool fills the bag with rubble. Then no block could be picked up, none
+// counted, and the whole pool was dug for the ten we came for.
+async function roomFor(S, p) {
+  const { bot } = S
+  if (bot.inventory.emptySlotCount() || bot.inventory.items().some((i) => i.name === 'obsidian' && i.count < 64)) return
+  await makeRoom(bot, 3, p)
+}
+
 // With the water back in the bucket the obsidian lies dry, and what we dig stays
 // where it falls. We step down into the first hole and go on from there at the
 // height of the pool: every drop then lies at our feet. Nothing that touches
@@ -273,6 +281,7 @@ async function digDry(S, here, need) {
       try { await goto(S, new goals.GoalNear(p.x, p.y, p.z, 1), { timeout: 5000, tries: 1, dig: false, place: false }) } catch (err) { if (err instanceof Abort) throw err }
       if (by() > 3) continue
     }
+    await roomFor(S, p)
     const had = count(bot, 'obsidian')
     for (let i = 0; i < 20 && !bot.entity.onGround; i++) await sleep(50)
     bot.handBusy = true
@@ -336,6 +345,7 @@ async function digObsidian(S, here, need, post, deep) {
       continue
     }
     tried.add(String(p))
+    await roomFor(S, p)
     const had = count(bot, 'obsidian')
     // a dig that starts in the air is timed for the air: five times as long
     let still = 0
