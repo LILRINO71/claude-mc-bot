@@ -34,8 +34,9 @@ function tap(client, see) {
     const parse = d.parsePacketBuffer.bind(d)
     const state = client.state
     d.parsePacketBuffer = (buffer) => {
+      const raw = Buffer.from(buffer) // reading changes some of them: lists of armour lose their marks
       let packet = null
-      try { return (packet = parse(buffer)) } finally { see(buffer, packet?.data, state) }
+      try { return (packet = parse(buffer)) } finally { see(raw, packet?.data, state) }
     }
   }
   hook()

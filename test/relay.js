@@ -47,7 +47,13 @@ try {
   await sleep(500)
   check('chat gets through, orders do not', told.some((l) => /hello from me/.test(l)) && !told.some((l) => /#status/.test(l)))
 
+  await cmd(`summon zombie ${x + 5} ${y} ${z - 5} {NoAI:1b,PersistenceRequired:1b,equipment:{head:{id:iron_helmet,count:1},chest:{id:iron_chestplate,count:1},legs:{id:iron_leggings,count:1},feet:{id:iron_boots,count:1}}}`)
   g.chat(`#goto ${x - 12} ${y} ${z - 12}`)
+  // The library changes the bytes of a list of armour while it reads them. Passed on like
+  // that, the real game says "larger than I expected" and leaves.
+  const worn = await until(() => { const e = Object.values(g.entities).find((q) => q.name === 'zombie'); return e && e.equipment.filter(Boolean).length === 4 }, 5000)
+  check('others are seen in all their armour', worn)
+  await cmd('kill @e[type=zombie]')
   check('the bot takes over', await g.heard(/The bot is playing now/))
   check('and gets there and gives it back', await g.heard(/Done.*You are playing again/, 40000))
   b = await pos(ME)
