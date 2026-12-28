@@ -931,6 +931,14 @@ export class CombatReflex {
   dodge(t, hd, any = false) {
     if (t.type !== 'player' || hd > 24) return false
     const left = this.foe.comesDown(t)
+    // The hand has to be free for the pearl: no meal and no shield is worth more.
+    const spot = this.pearls.from(t, this.foe.arrives(t))
+    if (spot) {
+      if (this.guarding) this.endGuard()
+      if (this.bow.drawn) this.bow.stop()
+      if (this.eatingGapple && this.bot.usingHeldItem) this.bow.letGo() // free in the next tick
+      else if (!this.bot.handBusy) return this.pearls.throwAt(spot, 'from under him')
+    }
     if (this.tricks.escape(t, hd, left)) return true
     if (this.guard(t, hd, left)) return true
     if (left === null || left > 45 && !any) return false

@@ -53,6 +53,14 @@ export class Foe {
 
   bare(t) { const f = this.of(t); return !!f && f.bareAt !== null && this.c.cd.tick - f.bareAt > 20 }
 
+  // Ticks until one who dives at us is here, or null. With a rocket he does 1.7 blocks a tick
+  // and more; comesDown() counts a fall, which takes longer from up there.
+  arrives(t) {
+    const f = this.of(t)
+    if (this.comesDown(t) === null || f.ys[3] > Math.max(...f.ys) - 0.5) return null
+    return Math.floor(t.position.distanceTo(this.c.bot.entity.position) / 1.75)
+  }
+
   // Ticks until he is down at our height with a mace, or null when nobody comes from above.
   // Who swaps to it for the tick of the hit never shows it: one time at a height nobody
   // jumps to, with nothing under him, counts as having seen it.
