@@ -138,7 +138,10 @@ export class SurvivalReflex {
 
   // Water dries up at once in the Nether, so there the bucket is no help.
   waterBucket() {
-    return /nether/.test(this.bot.game?.dimension) ? undefined : this.find('water_bucket')
+    if (/nether/.test(this.bot.game?.dimension)) return undefined
+    // One in the hotbar is in the hand at once, one in the bag takes a few clicks.
+    const all = this.bot.inventory.items().filter((i) => i.name === 'water_bucket')
+    return all.find((i) => i.slot >= 36) ?? all[0]
   }
 
   offhand() {
@@ -461,6 +464,10 @@ export class SurvivalReflex {
     if (totalFall < 4) return // a fall under 4 blocks does no damage worth a bucket
     const bucket = this.waterBucket()
     if (!bucket) return
+    // A meal goes on until the floor is near: in a fight a Wind Burst or a pearl puts us
+    // 20 blocks up, and the bucket took a golden apple away 10 ticks before it was eaten.
+    // Out of the bag it takes longer to get the bucket than out of the hotbar.
+    if (this.chewing() && ticksToImpact > (bucket.slot >= 36 ? 5 : 16)) return
     // Pre-equip and look down early; place when the floor is in reach.
     this.takeHand()
     const held = bot.heldItem
