@@ -3,7 +3,7 @@
 // is enough for every piece. The anvil travels in the bag, and the smithing table
 // keeps all enchantments, so this works before and after the netherite.
 
-import { Abort, check, sleep, count, has, plankEquiv, planksByKind, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach, digAt, collectDrops } from './core.js'
+import { Abort, check, sleep, count, has, ironCount, plankEquiv, planksByKind, ensureItem, placeNear, pickUpPlaced, dropJunk, makeRoom, smelt, goto, GoalReach, digAt, collectDrops } from './core.js'
 import { gatherOres, KEEPS } from './netherite.js'
 import { gatherWood, exposed, climb } from './gather.js'
 import { walkNear } from './places.js'
@@ -56,8 +56,11 @@ async function getAnvil(S) {
   }
   const name = ['damaged_anvil', 'chipped_anvil', 'anvil'].find((n) => has(bot, n))
   if (!name) {
-    const iron = 31 - count(bot, 'iron_ingot') - count(bot, 'iron_block') * 9
-    if (iron > 0) {
+    // Counted again after each lot: a fresh pickaxe on the way is made of the same iron. Three
+    // ingots short, they were made into blocks and back 64 times, and there was no anvil.
+    for (let i = 0; i < 4; i++) {
+      const iron = 31 - ironCount(bot)
+      if (iron <= 0) break
       if (count(bot, 'raw_iron') < iron) await gatherOres(S, { raw_iron: iron, coal: Math.max(8, count(bot, 'coal')) })
       await smelt(S, 'raw_iron', iron, { fuel: 'coal' })
       await pickUpPlaced(S, 'furnace')
