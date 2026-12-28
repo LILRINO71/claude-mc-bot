@@ -174,8 +174,8 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       const b = at(x, y - 1, z)
       return (b >= 0 && kind[b] === LAVA ? 60 : 0) + (!ours.has(key(x, y, z)) ? inRoom : 0)
     }
-    // On netherrack a fire never goes out. Taken for a wall, those that a ghast had lit in
-    // front of the portal shut a bot in full netherite out for good.
+    // On netherrack a fire never goes out. Taken for a wall, one on each side of
+    // the portal shuts us out for good.
     if (k === FLAMES) return 20 + (!ours.has(key(x, y, z)) ? inRoom : 0)
     if (k !== DIG) return Infinity
     if (S.keep?.(new Vec3(x, y, z))) return Infinity
