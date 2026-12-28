@@ -40,13 +40,12 @@ export class Tricks {
   canDive(t, hd, ground = true) {
     const { bot } = this
     // Far off it is the way to get to him, close up only the opening.
-    return this.can(t, ground) && this.c.cd.tick >= this.nextAt.dive - (hd > 18 ? 800 : 0) && hd > 6 && hd < 90 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
-      !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(20 + this.height(t, hd) + Math.max(0, t.position.y - bot.entity.position.y))
+    return this.can(t, ground) && this.c.cd.tick >= this.nextAt.dive - (hd > 18 ? 300 : 0) && hd > 6 && hd < 90 && bot.health > 14 && !!bot.reflex?.mace?.elytraStrike &&
+      !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(30 + Math.max(0, t.position.y - bot.entity.position.y))
   }
 
-  // How far above him the free fall starts. The climb leans over by at most 53
-  // degrees, which carries 38 blocks with 20: from further off we go up higher.
-  height(t, hd) { return Math.min(60, 20 + Math.max(0, hd - 38) * 0.75) }
+  // How far above him the glide stops. The speed of the rocket carries us a dozen higher.
+  height() { return 10 }
 
   // Returns true when a move has begun.
   tick(t, hd) {
@@ -59,8 +58,8 @@ export class Tricks {
     const ready = (name) => c.cd.tick >= this.nextAt[name]
     const maced = mace?.smashOnce && this.has('mace')
     if (this.canDive(t, hd)) {
-      return this.run('dive', 900, async (task) => {
-        const r = await mace.elytraStrike(task, t, this.height(t, hd), 'drop', { land: false })
+      return this.run('dive', 400, async (task) => {
+        const r = await mace.elytraStrike(task, t, this.height(), 'drop', { land: false, hunt: true })
         if (!r?.struck) return
         this.stats.diveHits++
         await this.chain(task, t, mace)

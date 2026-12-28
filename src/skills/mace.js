@@ -372,6 +372,40 @@ export function install(bot, log) {
     return until(() => bot.entity.velocity.y > 0.3, 12)
   }
 
+  // In a fight: rocket straight at him, low, until the short climb over him is in reach.
+  // Going up from afar made it 60 blocks high, and he had walked off before it came down.
+  async function rocketTo(task, t, near) {
+    for (let i = 0; i < 160 && !task.aborted && t.isValid && bot.entity.elytraFlying && hd(bot.entity.position, t.position) > near; i++) {
+      const p = bot.entity.position
+      const above = p.y - mace.groundY(p, 16)
+      const rise = Math.atan2(t.position.y + 8 - p.y, hd(p, t.position))
+      await bot.look(Math.atan2(-(t.position.x - p.x), -(t.position.z - p.z)), above < 6 ? Math.max(0.5, rise) : Math.max(-0.4, Math.min(1, rise)), true)
+      if (bot.fireworkRocketDuration <= 0) { if (!(await rocket())) return }
+      await ticks(1)
+    }
+  }
+
+  // In a fight, after a miss: nose down at him, level only for the last blocks. The
+  // server forgets the fall as soon as we sink slower than 0.5 blocks/tick.
+  async function swoop(task, t) {
+    const me = bot.entity
+    if (me.onGround || me.isInWater || me.position.y - mace.groundY(me.position, 64) < 4) return 'no recovery needed'
+    stats.recoveries++
+    if (!me.elytraFlying) { try { await bot.elytraFly() } catch {} }
+    if (!(await until(() => bot.entity.elytraFlying, 6))) return 'could not re-glide'
+    for (let i = 0; i < 200 && !me.onGround && !me.isInWater && !task.aborted && t.isValid; i++) {
+      if (!me.elytraFlying) { try { await bot.elytraFly() } catch {} }
+      const p = me.position
+      const above = p.y - mace.groundY(p, 64)
+      const vy = me.velocity.y
+      const down = Math.atan2(t.position.y - p.y, Math.max(1, hd(p, t.position)))
+      const flare = above < 5 + 10 * Math.max(0, -vy - 0.45)
+      await bot.look(Math.atan2(-(t.position.x - p.x), -(t.position.z - p.z)), flare ? (vy < -0.45 ? 0.5 : vy > -0.35 ? -0.35 : 0) : Math.max(-0.9, Math.min(-0.2, down)), true)
+      await ticks(1)
+    }
+    return 'came down at him'
+  }
+
   // Climb with rockets to `altitude` above the target, leaning so that the climb
   // plus the drift of the free fall end where the target will be by then.
   async function climb(task, t, altitude, style) {
@@ -396,7 +430,8 @@ export function install(bot, log) {
   }
 
   // land: false leaves us in the air after a hit, for the next one off the Wind Burst.
-  async function elytraStrike(task, t, altitude, style = 'drop', { land = true } = {}) {
+  // hunt: in a fight, all of it low and toward him.
+  async function elytraStrike(task, t, altitude, style = 'drop', { land = true, hunt = false } = {}) {
     if (await toHotbar('mace') < 0) throw new Error('no mace')
     const torso = bot.inventory.slots[6]
     const oldChest = torso && torso.name !== 'elytra' ? torso.name : null
@@ -412,7 +447,7 @@ export function install(bot, log) {
     let recovery = null
     let home = bot.entity.position.clone()
     try {
-      await approach(task, t, 36 + (altitude - 20) / 0.75) // as far as the climb carries
+      if (!hunt) await approach(task, t, 36 + (altitude - 20) / 0.75) // as far as the climb carries
       home = bot.entity.position.clone()
       for (let n = 1; ; n++) {
         result = null
@@ -420,6 +455,7 @@ export function install(bot, log) {
           await until(() => task.aborted || bot.entity.onGround, 20) // still in a hop
           await startGlide(task)
         }
+        if (hunt) await rocketTo(task, t, 24)
         await climb(task, t, altitude, style)
         // Hold the sword from here: it charges on the way down, and the reflex
         // switches to the mace in the hit tick (attribute swap).
@@ -460,14 +496,15 @@ export function install(bot, log) {
         }
         if (!result) { mace.disarm('aborted'); result ??= { struck: false, reason: task.aborted ? 'aborted' : 'pull up' } }
         result.tries = n
+        if (hunt) log('mace', `dive ${n}: ${result.reason}, miss by ${result.missBy ?? '?'}, ${(bot.entity.position.y - t.position.y).toFixed(1)} above him, ${hd(bot.entity.position, t.position).toFixed(1)} away`)
         if (result.struck || task.aborted || bot.entity.onGround || !t.isValid) break
-        if (!(await breakOff(home)) || n >= cfg.tries) break
+        if (n >= (hunt ? 3 : cfg.tries) || !(await breakOff(hunt ? t.position : home))) break
       }
       if (process.env.MACE_DEBUG) log('debug', `after strike: y ${bot.entity.position.y.toFixed(2)} gliding ${bot.entity.elytraFlying} fall ${mace.fall.toFixed(2)} ${JSON.stringify(result)}`)
       mace.diving = false
       if (land || !result?.struck) {
         await ticks(2)
-        recovery = await recover(task, home)
+        recovery = hunt ? await swoop(task, t) : await recover(task, home)
         await until(() => bot.entity.onGround || bot.entity.isInWater, 200)
       }
     } finally {
@@ -486,10 +523,10 @@ export function install(bot, log) {
   }
 
   A.register('elytra_strike', 'Elytra mace dive: take off (wind charge or jump), rocket up, dive at the target, stop gliding and smash in the hit tick, then recover with a level glide. Needs elytra, firework rockets and a mace. args: {target, altitude?=20, style?: drop|dive}. drop (default): stop gliding straight above it and free-fall; dive: steer a glide dive into it.',
-    ({ target: name, altitude = cfg.altitude, style = cfg.elytraStyle }) => {
+    ({ target: name, altitude = cfg.altitude, style = cfg.elytraStyle, hunt = false }) => {
       const t = target(name)
       return A.startTask(`elytra_strike ${name}`, async (task) => {
-        const r = await elytraStrike(task, t, Number(altitude), style)
+        const r = await elytraStrike(task, t, Number(altitude), style, hunt ? { land: false, hunt: true } : {})
         stats.elytra++
         stats.results = [...stats.results, r].slice(-10)
         return JSON.stringify({ ...r, fall: +(r.fall ?? 0).toFixed(2) })
