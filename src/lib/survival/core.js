@@ -576,7 +576,9 @@ async function flee(S) {
       const run = new goals.GoalInvert(new goals.GoalCompositeAny(near.map((e) => new goals.GoalNear(e.position.x, e.position.y, e.position.z, RANGED.test(e.name) ? 38 : 18 * (BEARS[e.name] ?? 1) + 4))))
       bot.pathfinder.setGoal(run)
       bot.setControlState('sprint', true)
-      for (let i = 0; i < 6 && !(again && archers.length && !archers.some((e) => c.canSee(e))); i++) await sleep(250)
+      // At least one sleep: with an archer near but out of sight neither loop waited, and the
+      // whole program stood still for twenty seconds while he walked up and shot.
+      for (let i = 0; i < 6 && !(i && again && archers.length && !archers.some((e) => c.canSee(e))); i++) await sleep(250)
     }
   } finally { bot.pathfinder.setGoal(null); c.enabled = was }
   check(S)
