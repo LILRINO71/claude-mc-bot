@@ -101,8 +101,11 @@ async function swimOut(S, to = null) {
   if (!end) return false
   const path = []
   for (let p = end; p; p = from.get(key(p))) path.unshift(p)
+  // A full breath lasts 25 cells. One that set out on 29 drowned on the way: then rather let the
+  // drowning reflex open the roof.
+  if (path.length > (bot.oxygenLevel ?? 20) * 1.25) return false
   S.log('survival', `swimming out: ${path.length} cells to ${end}`)
-  bot.swimming = true // the drowning reflex waits until the air gets low
+  bot.swimming = 'to air' // the drowning reflex knows no better way and lets us finish
   try {
     for (let i = 1; i < path.length; i++) {
       const c = path[i].offset(0.5, 0, 0.5)
@@ -132,7 +135,9 @@ async function cutLedge(S) {
   const wet = (p) => WET.test(name(p)) || name(p) === 'lava'
   // What has to be dug to climb out of water cell p on the side of d; null when that lets water in.
   const ledge = (p, d) => {
-    if (!isSolid(bot.blockAt(p.plus(d))) || !isFree(bot.blockAt(p.offset(0, 1, 0)))) return null
+    // Where the wall begins above the water line, a block of ours in the water is the floor.
+    const floor = isSolid(bot.blockAt(p.plus(d))) || WET.test(name(p.plus(d))) && isSolid(bot.blockAt(p.plus(d).offset(0, 1, 0))) && pickBuild(bot)
+    if (!floor || !isFree(bot.blockAt(p.offset(0, 1, 0)))) return null
     const cells = [p.offset(0, 2, 0), p.plus(d).offset(0, 1, 0), p.plus(d).offset(0, 2, 0)]
     const dig = cells.filter((c) => !isFree(bot.blockAt(c)))
     return dig.every((c) => isSolid(bot.blockAt(c)) && !LOOSE.test(name(c.offset(0, 1, 0))) && !/obsidian$|spawner|bedrock/.test(name(c)) && ![...DIRS, new Vec3(0, 1, 0)].some((v) => wet(c.plus(v)))) ? dig : null
@@ -145,7 +150,9 @@ async function cutLedge(S) {
   bot.swimming = true
   bot.setControlState('jump', true)
   try {
-    for (const c of ledge(p, d)) await digAt(S, c, { reach: true })
+    const cells = ledge(p, d)
+    if (!isSolid(bot.blockAt(p.plus(d)))) await placeAt(S, pickBuild(bot).name, p.plus(d))
+    for (const c of cells) await digAt(S, c, { reach: true })
     for (let t = 0; t < 80 && !(bot.entity.onGround && feet(bot).equals(to)); t++) {
       check(S)
       const me = bot.entity.position
@@ -486,6 +493,9 @@ async function leaveWater(S) {
     // the sea floor. Stay up here, the caller has to swim on.
     try { return await toLand(S) } catch (err) { if (err instanceof Abort) throw err }
   }
+  // In a flooded cave the ledge comes first, while there is air for the swim: trying the shores
+  // below took ten seconds of it, and the path search never found a way out at all.
+  if (!exposed(bot) && await cutLedge(S)) return true
   const me = bot.entity.position
   const dry = bot.findBlocks({
     matching: (b) => b && b.boundingBox === 'empty' && !LIQ.includes(b.name),

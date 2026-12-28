@@ -1096,6 +1096,7 @@ export class SurvivalReflex {
     const eye = bot.blockAt(me.position.offset(0, this.eyeHeight(), 0).floored())
     const headWet = isWet(eye)
     if (!headWet) { this.drowning = this.airLow = false; return null }
+    if (bot.swimming === 'to air') { this.drowning = this.airLow = false; return null }
     const air = bot.oxygenLevel ?? 20
     const pathing = bot.pathfinder?.isMoving?.()
     // Let a path that swims keep control until the air gets low.
