@@ -286,14 +286,16 @@ export class MaceReflex {
   // a jump uses ~0 to get a plain crit.
   // steer: fly us there too (air control toward where it will be on landing),
   // and give up as soon as the target is certain to stay out of reach.
+  // dive: we come down gliding under a rocket. Aim where he will be, and hit as soon
+  // as he is in reach: at 1.7 blocks/tick the next tick may be past him.
   // commit { ticks, miss }: for a fall that would hurt. With `ticks` left, give
   // up if the best possible miss is over `miss`; after that there is no way back.
-  arm(target, { mode = 'auto', timeoutTicks = 200, minFall = null, steer = false, commit = null } = {}) {
+  arm(target, { mode = 'auto', timeoutTicks = 200, minFall = null, steer = false, commit = null, dive = false } = {}) {
     this.disarm('replaced')
     this.stats.armed++
     this.watch = target
     return new Promise((resolve) => {
-      this.plan = { target, mode, tick: this.tickN, timeoutTicks, resolve, struck: false, minFall, steer, commit }
+      this.plan = { target, mode, tick: this.tickN, timeoutTicks, resolve, struck: false, minFall, steer, commit, dive }
     })
   }
 
@@ -305,6 +307,17 @@ export class MaceReflex {
     const ticks = fallTicks(y ?? me.position.y, vy ?? me.velocity.y, Number.isFinite(floor) ? floor : target.position.y)
     const rel = { x: target.position.x - me.position.x, z: target.position.z - me.position.z }
     return { ticks, ...airPlan(rel, vel ?? me.velocity, this.tracker.shift(target, ticks), ticks) }
+  }
+
+  // A rocket turns our speed half way to where we look every tick, so looking is steering.
+  // Our feet go for his head: the eyes are in reach well before that.
+  aimDive(t) {
+    const p = this.bot.entity.position
+    const to = t.position.offset(0, 1.4, 0)
+    const sh = this.tracker.shift(t, Math.min(20, p.distanceTo(to) / 1.6))
+    const x = to.x + sh.x - p.x
+    const z = to.z + sh.z - p.z
+    this.bot.look(Math.atan2(-x, -z), Math.atan2(to.y - p.y, Math.hypot(x, z)), true)
   }
 
   // Press the keys that push us toward (dx, dz), whatever way we are facing.
@@ -415,7 +428,8 @@ export class MaceReflex {
     const reach = this.cfg.reach
     const dist = hitboxDistance(bot, t, pos)
     // Look at the target so the swing (and any aim-based anticheat) is honest.
-    bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true)
+    if (p.dive && me.elytraFlying) this.aimDive(t)
+    else bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true)
     if (p.steer && !me.elytraFlying) {
       const l = this.steerAir(t)
       if (this.dash(l)) return
@@ -442,7 +456,7 @@ export class MaceReflex {
     const cy = Math.max(tNext.y, Math.min(eye.y, tNext.y + h))
     const cz = Math.max(tNext.z - w, Math.min(eye.z, tNext.z + w))
     const reachNext = eye.distanceTo(new Vec3(cx, cy, cz)) <= reach
-    if (!landsNext && reachNext) return
+    if (!p.dive && !landsNext && reachNext) return
 
     this.fire(t, fall)
   }
@@ -487,6 +501,9 @@ export class MaceReflex {
       // A sprinting hit is never a crit (Player.canCriticalAttack).
       if (bot.getControlState('sprint')) bot.setControlState('sprint', false)
       bot.attack(t, true)
+      // The server has ended the glide, but tells us a tick after the Wind Burst: a rocket
+      // that still pulls us down in that tick eats the whole launch (2.2 up became 0.2).
+      if (gliding) { bot.entity.elytraFlying = false; bot.fireworkRocketDuration = 0 }
       this.stats.smashes++
       this.log('mace', `${stun ? 'stun slam' : 'smash'} on ${t.username ?? t.name}: fall ${fall.toFixed(2)}, expected bonus ${this.stats.lastPredicted}`)
     }

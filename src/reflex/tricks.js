@@ -44,8 +44,8 @@ export class Tricks {
       !!this.has('mace') && !!this.has('firework_rocket') && !!(this.has('elytra') || bot.inventory.slots[6]?.name === 'elytra') && this.sky(30 + Math.max(0, t.position.y - bot.entity.position.y))
   }
 
-  // How far above him the glide stops. The speed of the rocket carries us a dozen higher.
-  height() { return 10 }
+  // How far above him we turn over and come down.
+  height() { return 18 }
 
   // Returns true when a move has begun.
   tick(t, hd) {
@@ -62,7 +62,6 @@ export class Tricks {
         const r = await mace.elytraStrike(task, t, this.height(), 'drop', { land: false, hunt: true })
         if (!r?.struck) return
         this.stats.diveHits++
-        await this.chain(task, t, mace)
       })
     }
     if (maced && ready('smash') && hd < 10 && this.has('wind_charge') && this.sky(10)) return this.run('smash', 140, (task) => this.smash(task, t, mace))

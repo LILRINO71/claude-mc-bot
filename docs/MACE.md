@@ -303,7 +303,14 @@ so the two predictions are approximate, but only one of them fits.
   the target and free-fall) hit 12 of 12. So the "elytra strike" is a rocket
   climb plus a free-fall smash, not a steered dive. Both styles are in the
   code, but the retry after a missed dive has not been tested.
-- **Wind Burst** is not used or measured (no re-launch after a hit).
+- **Rocket dive (fights only, `hunt`).** `plunge()` is what players do: turn
+  over 18 blocks above him, fire a rocket downwards, look at where he will be
+  (a rocket turns the speed toward the look), and end the glide in the tick of
+  the hit. Wind Burst III throws us up about 20 blocks, and the next dive
+  starts at the top, up to 5 hits. MEASURED against a husk that is moved up to
+  3 times during the flight: 51 damage a second against 13 for the free fall
+  (6 rounds each); standing still 78 against 37. The rocket has to be ended on
+  our side in the tick of the hit, or it eats the launch.
 - **Stun slam after a wind launch.** After a wind charge, many smashes on
   a raised shield are not blocked (12 of 17 rounds). The likely reason
   (inferred) is that the bot flies

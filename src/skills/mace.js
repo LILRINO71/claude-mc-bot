@@ -300,7 +300,7 @@ export function install(bot, log) {
   // ---- elytra -------------------------------------------------------------
   const glideToggle = () => bot._client.write('entity_action', { entityId: bot.entity.id, actionId: 'start_fall_flying', jumpBoost: 0 })
 
-  async function startGlide(task) {
+  async function startGlide(task, quick = false) {
     const s = await toHotbar('firework_rocket')
     if (s < 0) throw new Error('no firework rockets')
     // Off the ground first: wind charge if we have one, else a jump.
@@ -308,7 +308,7 @@ export function install(bot, log) {
       if (has('wind_charge')) await windLaunch()
       else { bot.setControlState('jump', true); await ticks(1); bot.setControlState('jump', false) }
     }
-    await until(() => task.aborted || (bot.entity.velocity.y < 0 && !bot.entity.onGround), 30)
+    await until(() => task.aborted || ((quick || bot.entity.velocity.y < 0) && !bot.entity.onGround), 30)
     for (let i = 0; i < 3 && !bot.entity.elytraFlying; i++) {
       try { await bot.elytraFly() } catch {}
       await until(() => bot.entity.elytraFlying, 6)
@@ -406,6 +406,41 @@ export function install(bot, log) {
     return 'came down at him'
   }
 
+  // The way down in a fight: turn over, a rocket, and at him head first. The glide stops
+  // in the tick of the hit (the players put the chestplate on for that). A free fall
+  // from the same height does the same damage but takes twice as long.
+  async function plunge(task, t) {
+    const me = bot.entity
+    const sword = () => { const s = bestMeleeSlot(); if (s >= 0) bot.setQuickBarSlot(s) }
+    mace.aimDive(t)
+    if (bot.fireworkRocketDuration < 14) await rocket()
+    sword()
+    let result = null
+    mace.arm(t, { mode: 'auto', timeoutTicks: 80, dive: true }).then((r) => { result = r })
+    while (!result && !task.aborted) {
+      const vy = me.velocity.y
+      const above = me.position.y - mace.groundY(me.position, 24)
+      const far = me.position.distanceTo(t.position)
+      // Three ticks to the ground, and he is not where we come down: up again.
+      if (me.elytraFlying && vy < -0.5 && above < 2 - 3 * vy && far > 5 - 2 * vy) { mace.disarm('pull up'); break }
+      if (me.elytraFlying && bot.fireworkRocketDuration <= 0 && far > 10) { await rocket(); sword() }
+      await ticks(1)
+    }
+    if (!result) { mace.disarm('aborted'); await ticks(1) }
+    return result ?? { struck: false, reason: 'aborted' }
+  }
+
+  // A Wind Burst has thrown us up: glide at the top of it and down on him again.
+  async function again(task, t) {
+    if (!(await until(() => task.aborted || bot.entity.velocity.y > 0.3, 8)) || task.aborted) return null
+    await until(() => task.aborted || bot.entity.velocity.y < 0.25, 30)
+    for (let i = 0; i < 3 && !bot.entity.elytraFlying && !task.aborted; i++) {
+      try { await bot.elytraFly() } catch {}
+      await until(() => bot.entity.elytraFlying, 4)
+    }
+    return bot.entity.elytraFlying ? plunge(task, t) : null
+  }
+
   // Climb with rockets to `altitude` above the target, leaning so that the climb
   // plus the drift of the free fall end where the target will be by then.
   async function climb(task, t, altitude, style) {
@@ -431,7 +466,7 @@ export function install(bot, log) {
 
   // land: false leaves us in the air after a hit, for the next one off the Wind Burst.
   // hunt: in a fight, all of it low and toward him.
-  async function elytraStrike(task, t, altitude, style = 'drop', { land = true, hunt = false } = {}) {
+  async function elytraStrike(task, t, altitude, style = 'drop', { land = true, hunt = false, chain = 5 } = {}) {
     if (await toHotbar('mace') < 0) throw new Error('no mace')
     const torso = bot.inventory.slots[6]
     const oldChest = torso && torso.name !== 'elytra' ? torso.name : null
@@ -453,10 +488,26 @@ export function install(bot, log) {
         result = null
         if (!bot.entity.elytraFlying) {
           await until(() => task.aborted || bot.entity.onGround, 20) // still in a hop
-          await startGlide(task)
+          await startGlide(task, hunt)
         }
         if (hunt) await rocketTo(task, t, 24)
         await climb(task, t, altitude, style)
+        if (hunt) {
+          result = await plunge(task, t)
+          for (let k = 1; k < chain && result.struck && t.isValid && bot.health > 6; k++) {
+            log('mace', `dive ${n}, hit ${k}: fall ${(result.fall ?? 0).toFixed(1)}`)
+            let next = await again(task, t)
+            // Not thrown up: with a rocket.
+            if (!next && !task.aborted && !bot.entity.onGround && await breakOff(t.position)) { await climb(task, t, altitude, style); next = await plunge(task, t) }
+            if (!next) break
+            result = { ...next, struck: true, hits: k + (next.struck ? 1 : 0) }
+            if (!next.struck) break
+          }
+          result.tries = n
+          log('mace', `dive ${n}: ${result.reason}, ${result.hits ?? (result.struck ? 1 : 0)} hits, ${(bot.entity.position.y - t.position.y).toFixed(1)} above him, ${hd(bot.entity.position, t.position).toFixed(1)} away`)
+          if (result.struck || task.aborted || bot.entity.onGround || !t.isValid || n >= 3 || !(await breakOff(t.position))) break
+          continue
+        }
         // Hold the sword from here: it charges on the way down, and the reflex
         // switches to the mace in the hit tick (attribute swap).
         const melee = bestMeleeSlot()
@@ -496,9 +547,8 @@ export function install(bot, log) {
         }
         if (!result) { mace.disarm('aborted'); result ??= { struck: false, reason: task.aborted ? 'aborted' : 'pull up' } }
         result.tries = n
-        if (hunt) log('mace', `dive ${n}: ${result.reason}, miss by ${result.missBy ?? '?'}, ${(bot.entity.position.y - t.position.y).toFixed(1)} above him, ${hd(bot.entity.position, t.position).toFixed(1)} away`)
         if (result.struck || task.aborted || bot.entity.onGround || !t.isValid) break
-        if (n >= (hunt ? 3 : cfg.tries) || !(await breakOff(hunt ? t.position : home))) break
+        if (n >= cfg.tries || !(await breakOff(home))) break
       }
       if (process.env.MACE_DEBUG) log('debug', `after strike: y ${bot.entity.position.y.toFixed(2)} gliding ${bot.entity.elytraFlying} fall ${mace.fall.toFixed(2)} ${JSON.stringify(result)}`)
       mace.diving = false
