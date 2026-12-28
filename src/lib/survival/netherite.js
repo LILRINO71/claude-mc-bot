@@ -390,6 +390,16 @@ async function chain(S, h) {
     if (h.only) return { marks }
     // With the template and all the scrap in the bag there is nothing left to fetch.
     const all = templates() && scrap() >= Math.max(0, todo().length - ingots()) * 4 && has(bot, 'netherrack', copies())
+    // Over there is nothing to eat for us. One went in with an empty bag, and starved on the
+    // way home in full netherite.
+    if (!all && foodCount(bot) < 6) {
+      // The search ends after four minutes, and by night they all went into the mine.
+      await h.attempt('food for the Nether', async () => {
+        await S.stockUp(10)
+        if (foodCount(bot) < 3) throw new Error('nothing to eat found yet')
+      }).catch((err) => { if (err instanceof Abort) throw err; log('survival', err.message) })
+      mark('food')
+    }
     if (away && !all) await h.attempt('way back', () => throughPortal(S), 3)
     if (!away && count(bot, 'obsidian') < 10) {
       await h.attempt('obsidian', async () => {
