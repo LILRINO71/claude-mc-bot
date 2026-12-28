@@ -1389,7 +1389,10 @@ export async function ensureItem(S, name, n = 1, depth = 0, stack = []) {
   for (const { r, ings } of scored.slice(0, 3)) {
     // Making room threw the leather out that the next book needed.
     const parts = new Set([name, ...ings.map((g) => nameOf(bot, g.id))])
-    bot.wanted = (k) => parts.has(k) || !!others?.(k)
+    // The wood it is all made of as well: with a full bag the logs for the lectern went out
+    // to make room for the table.
+    const wooden = [...parts].some((k) => /_(log|stem|planks|slab)$|^(stick|bookshelf|crafting_table|chest)$/.test(k))
+    bot.wanted = (k) => parts.has(k) || wooden && (isLog(k) || isPlanks(k)) || !!others?.(k)
     try {
       // table first: making it can eat the planks this recipe needs
       let table = null

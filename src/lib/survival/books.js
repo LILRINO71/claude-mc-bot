@@ -176,7 +176,13 @@ async function lecterns(S) {
     const books = () => count(bot, 'bookshelf') * 3 + count(bot, 'book') - (need() - 1) * 3 - 1
     await gatherBooks(S, { leather: () => Math.max(0, 3 - books() - count(bot, 'leather')), cane: () => Math.max(0, (3 - books()) * 3 - count(bot, 'paper') - count(bot, 'sugar_cane')) })
     if (Math.max(0, ...planksByKind(bot)) < 12 * need()) await gatherWood(S, 4 * need())
-    await ensureItem(S, 'lectern', 2)
+    // Of two kinds the wood may not do, two kinds do not mix: some more of it, not the end of the errand.
+    for (let i = 0; need() > 0; i++) {
+      try { await ensureItem(S, 'lectern', 2) } catch (err) {
+        if (err instanceof Abort || i >= 3 || !/_(log|planks)/.test(err.message)) throw err
+        await gatherWood(S, 3)
+      }
+    }
   }
 }
 
