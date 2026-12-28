@@ -5,7 +5,7 @@
 // bookshelves two blocks away from it (45 books: 135 sugar cane, 45 leather), 3
 // lapis and 3 levels for each piece, and level 30 every time.
 
-import { Abort, check, sleep, count, has, findItem, plankEquiv, ensureItem, placeAt, digAt, collectDrops, dropJunk, makeRoom, waitCombat, pickUpPlaced, bestTool } from './core.js'
+import { Abort, check, sleep, count, cobbleCount, has, findItem, plankEquiv, ensureItem, placeAt, digAt, collectDrops, dropJunk, makeRoom, waitCombat, pickUpPlaced, bestTool } from './core.js'
 import { exposed, explore, hunt, game, gatherWood } from './gather.js'
 import { roam, travelToAny } from './surface.js'
 import { tunnel, nextTo, downTo, near, feet } from './tunnel.js'
@@ -398,7 +398,7 @@ export async function diamondMax(S, h) {
         await h.attempt('books', () => gatherBooks(S), 3)
         mark('books')
       }
-      await h.attempt('planks', async () => { const n = shelvesLeft(bot) * 6 + 64; if (plankEquiv(bot) < n) await h.ensureWood(n) }, 5)
+      await h.attempt('planks', async () => { const n = shelvesLeft(bot) * 6 + (nether() ? 0 : 64); if (plankEquiv(bot) < n) await h.ensureWood(n) }, 5)
       await h.attempt('table', async () => {
         await ensureItem(S, 'book', booksLeft(bot) + count(bot, 'book'))
         if (tableLeft(bot)) await ensureItem(S, 'enchanting_table', 1)
@@ -412,7 +412,15 @@ export async function diamondMax(S, h) {
       if (!nether()) await S.stockUp?.(3) // nothing to hunt on the other side
       if (!nether()) { await h.attempt('portal', () => (known ? throughPortal(S) : buildPortal(S)), 4); mark('nether') }
       if (bot.reflex?.wall) bot.reflex.wall.on = true
-      await h.attempt('way down', () => tunnel(S, (b) => downTo(b, 18)), 4)
+      await h.attempt('way down', async () => {
+        try { await tunnel(S, (b) => downTo(b, 18)) } catch (err) {
+          if (err instanceof Abort || !nether() || cobbleCount(bot) >= 32) throw err
+          log('survival', `way down: ${err.message}, home for stones`)
+          await throughPortal(S)
+          await throughPortal(S)
+          throw err
+        }
+      }, 4)
       await h.attempt('room', () => buildLibrary(S), 4)
       mark('room')
     }

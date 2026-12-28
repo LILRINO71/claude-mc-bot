@@ -6,7 +6,7 @@ import { Abort, check, sleep, count, has, findItem, isLog, plankEquiv, waitComba
 import { exposed, climb, gatherWood, mine, hunt, FOODS } from './gather.js'
 import { harvestCrops } from './extra.js'
 import { tunnel, near } from './tunnel.js'
-import { enterPortal, mendPortal, fillBucket, inNether } from './nether.js'
+import { enterPortal, mendPortal, stonesFor, fillBucket, inNether } from './nether.js'
 import { goFar } from './netherite.js'
 import { openChest, walkNear } from './places.js'
 
@@ -64,7 +64,7 @@ async function wayBack(S) {
 
 // To the other side, by the portal we know on this one.
 export async function throughPortal(S) {
-  if (!inNether(S.bot)) return toPortal(S)
+  if (!inNether(S.bot)) { await stonesFor(S); return toPortal(S) }
   // Behind walls on the way as well: with its armour done, still inside the bastion, one set
   // out for home without them, went for a magma cube, and three brutes had it in two seconds.
   const wall = S.bot.reflex?.wall ?? {}

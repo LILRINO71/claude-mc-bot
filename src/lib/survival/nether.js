@@ -1,9 +1,10 @@
 // From diamond gear to netherite: obsidian, a portal, ancient debris, the
 // upgrade template out of a bastion, and the smithing table.
 
-import { Abort, check, sleep, dropJunk, makeRoom, count, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
+import { Abort, check, sleep, dropJunk, makeRoom, count, cobbleCount, has, findItem, bestTool, tierOf, equipFor, attacker, digBlock, digAt, placeAt, placeNear, ensureItem, collectDrops, refused, waitCombat, goto, goals, Vec3 } from './core.js'
 import { tunnel, distances, wallStock, near, downTo, ears, heard, guards, feet as me } from './tunnel.js'
 import { travelToAny } from './surface.js'
+import { mine } from './gather.js'
 import { goFar, findPool } from './netherite.js'
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
@@ -432,8 +433,19 @@ async function walk(S, cell, ms = 4000) {
 // When something cut us off, the next call goes on with the same frame unless
 // the bag holds enough for a new one.
 const FRAME = [[-1, 0], [-1, 1], [-1, 2], [0, 3], [1, 3], [2, 0], [2, 1], [2, 2], [1, -1], [0, -1]]
+// A portal can come out in the open air, on four blocks of obsidian high over the lava. Without
+// a block to lay there is no way off it: one had none, went looking for trees in the Nether,
+// and was in the lava twice.
+export async function stonesFor(S, n = 64) {
+  const { bot } = S
+  if (inNether(bot) || cobbleCount(bot) >= n) return
+  S.log('survival', `stones for the other side: ${cobbleCount(bot)}/${n}`)
+  try { await mine(S, 'stone', n - cobbleCount(bot)) } catch (err) { if (err instanceof Abort) throw err; S.log('survival', `stones for the other side: ${err.message}`) }
+}
+
 export async function buildPortal(S, { mend = false } = {}) {
   const { bot } = S
+  if (!mend) await stonesFor(S)
   const have = count(bot, 'obsidian')
   let site = mend || have < 10 ? S.portalAt : portalSite(S)
   if (!site && have >= 10) { // on sand or beside water: there is rock further down
