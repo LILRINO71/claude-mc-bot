@@ -1557,6 +1557,7 @@ export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, pe
   const outName = Object.entries(SMELTS).find(([, ins]) => ins.includes(input))?.[0]
   const outBefore = outName ? count(bot, outName) : 0
   let left = n
+  let lasts = perFurnace // what the fire in each does before it wants more
   for (const f of furnaces) {
     if (left <= 0) break
     const k = Math.min(perFurnace, left)
@@ -1565,14 +1566,15 @@ export async function smeltStart(S, input, n, { fuel = null, maxFurnaces = 4, pe
       // Something from an earlier smelt that was stopped: into the bag with it.
       if (fw.outputItem()) await fw.takeOutput()
       if (fw.inputItem() && fw.inputItem().type !== inputId) await fw.takeInput()
-      await loadFuel(S, fw, k, input, fuel)
+      const short = await loadFuel(S, fw, k, input, fuel)
+      if (short) lasts = Math.min(lasts, Math.max(1, Math.floor(k - short)))
       await fw.putInput(inputId, null, k)
     })
     left -= k
   }
   S.cookingUntil = Date.now() + perFurnace * 10000 + 15000 // no new plan while our things are in there
   S.log('survival', `smelting ${n} ${input} in ${furnaces.length} furnace(s)`)
-  return { input, n, outName, outBefore, perFurnace, furnaces: furnaces.map((f) => f.position), fuel, started: Date.now() }
+  return { input, n, outName, outBefore, perFurnace, lasts, furnaces: furnaces.map((f) => f.position), fuel, started: Date.now() }
 }
 
 // Smelt and wait for it (smeltStart + smeltFinish).
@@ -1585,7 +1587,7 @@ export async function smeltFinish(S, job) {
   const bot = S.bot
   // In short naps: a stopped task has to notice before the next one starts, and
   // a mob can come by meanwhile.
-  const ready = job.started + job.perFurnace * 10000
+  const ready = job.started + (job.lasts ?? job.perFurnace) * 10000
   while (Date.now() < ready) {
     check(S)
     await waitCombat(S)
@@ -1624,7 +1626,11 @@ async function loadFuel(S, fw, items, input, fuel) {
   const bot = S.bot
   let need = items - fuelInFurnace(fw)
   const order = fuel ? [fuel] : ['coal', 'charcoal', 'coal_block', 'blaze_rod']
-  for (const fname of [...order, ...bot.inventory.items().map((i) => i.name).filter((x) => isPlanks(x) || isLog(x)), 'stick']) {
+  // Two kinds of wood do not go into one slot: three oak planks went in, eight of birch stayed in
+  // the bag, and the fire was out halfway. The kind that lasts longest first.
+  const burns = (x) => fuelValue(x) * count(bot, x)
+  const wood = [...new Set(bot.inventory.items().map((i) => i.name).filter((x) => isPlanks(x) || isLog(x)))].sort((a, b) => Math.min(burns(b), need) - Math.min(burns(a), need))
+  for (const fname of [...order, ...wood, 'stick']) {
     if (need <= 0) break
     if (fname === input) continue
     const v = fuelValue(fname)
@@ -1637,6 +1643,7 @@ async function loadFuel(S, fw, items, input, fuel) {
     await fw.putFuel(it.type, null, c)
     need -= c * v
   }
+  return Math.max(0, need)
 }
 
 function fuelInFurnace(fw) {
