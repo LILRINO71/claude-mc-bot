@@ -110,6 +110,13 @@ export async function closeTrades(S, w) {
   S.bot.handBusy = false
 }
 
+// The guard for the night only knows the open air: under the roof of a house we stood beside a
+// lectern until the morning, ten minutes, with the bed in the bag.
+async function nightOut(S) {
+  await S.nightGuard?.()
+  if (isNight(S.bot) && !exposed(S.bot)) await S.bedtime?.()
+}
+
 // Will he never take other work? What he has learnt only his trade window tells: a toolsmith in
 // the hall, level 1, had sold something, and the lectern stood before him for eight minutes.
 async function settled(S, v) {
@@ -348,7 +355,7 @@ export async function reroll(S, station, good, tries = 20) {
       const d = bot.entity.position.minus(station)
       const f = 5 / Math.max(0.5, Math.hypot(d.x, d.z))
       if (!k) await goto(S, new goals.GoalNear(station.x + 0.5 + d.x * f, station.y, station.z + 0.5 + d.z * f, 2), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
-      while (isNight(bot)) { check(S); await S.nightGuard?.(); await sleep(500) }
+      while (isNight(bot)) { check(S); await nightOut(S); await sleep(500) }
     }
     if (!at()) throw new Error(`nobody took the ${table}`)
     const v = at()
@@ -445,7 +452,7 @@ export async function retrain(S, table) {
       // Out of the way: it may be one from outside who has claimed it, and he comes to
       // the front. As long as he is on his way nobody in the cell can have it.
       await goto(S, new goals.GoalNear(at.x, at.y, at.z + 5, 1.5), { timeout: 8000, tries: 1, dig: false }).catch((err) => { if (err instanceof Abort) throw err })
-      for (const end = Date.now() + 240000; Date.now() < end && !him();) { check(S); await waitCombat(S); if (isNight(bot)) await S.nightGuard?.(); await sleep(200) }
+      for (const end = Date.now() + 240000; Date.now() < end && !him();) { check(S); await waitCombat(S); if (isNight(bot)) await nightOut(S); await sleep(200) }
       // Nobody had been in this one, and its back is open: shut it behind him.
       if (!shut && him()) {
         for (const end = Date.now() + 60000; Date.now() < end && !(him() && inCell(c, him()));) { check(S); await waitCombat(S); await sleep(200) }
