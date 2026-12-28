@@ -17,9 +17,11 @@ const WATER = 3
 const WALL = 4 // cannot be dug, or must not be
 const HURTS = 5 // stand on it or in it and it hurts
 const MAGMA = 6 // burns who walks on it, not who sneaks
+const FLAMES = 7 // one blow puts them out
 
 const FALLS = /^(gravel|sand|red_sand|suspicious_.*|.*concrete_powder|pointed_dripstone)$/
-const HURT = /^(fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb|tripwire|\w+_pressure_plate)$/
+const FIRE = /^(soul_)?fire$/
+const HURT = /^(cactus|sweet_berry_bush|campfire|soul_campfire|powder_snow|wither_rose|cobweb|tripwire|\w+_pressure_plate)$/
 // Angers piglins, spawns mobs, or explodes.
 const KEEP = /^(spawner|trial_spawner|vault|chest|trapped_chest|barrel|gilded_blackstone|gold_block|infested_.*|sculk.*|tnt|crafting_table|furnace|bookshelf|enchanting_table|nether_portal|obsidian|crying_obsidian|budding_amethyst|.*_bed|.*shulker_box)$/
 const SPEED = [2, 4, 6, 8, 9] // by tier, wooden to netherite
@@ -38,6 +40,7 @@ function classes(bot) {
     let k = b.boundingBox === 'block' ? DIG : AIR
     if (b.name === 'lava') k = LAVA
     else if (/^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(b.name)) k = WATER
+    else if (FIRE.test(b.name)) k = FLAMES
     else if (HURT.test(b.name)) k = HURTS
     else if (b.name === 'magma_block') k = MAGMA
     else if (KEEP.test(b.name)) k = b.boundingBox === 'block' ? WALL : HURTS // a sculk vein is no floor
@@ -171,6 +174,9 @@ export async function plan(S, goal, { maxNodes = 200000, weight = 1, strict = fa
       const b = at(x, y - 1, z)
       return (b >= 0 && kind[b] === LAVA ? 60 : 0) + (!ours.has(key(x, y, z)) ? inRoom : 0)
     }
+    // On netherrack a fire never goes out. Taken for a wall, those that a ghast had lit in
+    // front of the portal shut a bot in full netherite out for good.
+    if (k === FLAMES) return 20 + (!ours.has(key(x, y, z)) ? inRoom : 0)
     if (k !== DIG) return Infinity
     if (S.keep?.(new Vec3(x, y, z))) return Infinity
     let c = ticks(s) + 1.5
@@ -414,6 +420,7 @@ export async function distances(S, ends, pad = 64) {
 // ---------- digging it ----------
 
 const free = (b) => !!b && b.boundingBox === 'empty' && b.name !== 'lava' && b.name !== 'water'
+const clear = (b) => free(b) && !FIRE.test(b.name)
 const wetOrHot = (b) => !b || b.name === 'lava' || b.name === 'water'
 
 // Dig and walk the steps. Returns true at the end, false when the plan no
@@ -524,12 +531,12 @@ async function follow(S, steps) {
       if (s.y < me().y - 0.5) await lid(S, s)
       const dug = []
       for (let k = 0; k < 24; k++) {
-        const c = s.clear.find(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))
+        const c = s.clear.find(([x, y, z]) => !clear(bot.blockAt(new Vec3(x, y, z))))
         if (!c) break
         check(S)
         await meal(S)
         const b = bot.blockAt(new Vec3(...c))
-        if (free(b)) continue
+        if (clear(b)) continue
         if (wetOrHot(b)) return cut(`${b?.name} at ${c}`)
         // What fell or flowed since the plan was made can touch a liquid now.
         if (SIX.some(([dx, dy, dz]) => /^(lava|water)$/.test(bot.blockAt(b.position.offset(dx, dy, dz))?.name ?? ''))) return cut(`liquid beside ${b.name} at ${c}`)
@@ -540,7 +547,7 @@ async function follow(S, steps) {
         if (FALLS.test(above)) for (let i = 0; i < 12 && free(bot.blockAt(b.position)); i++) await sleep(50)
         dug.push(c)
       }
-      if (s.clear.some(([x, y, z]) => !free(bot.blockAt(new Vec3(x, y, z))))) return cut(`step ${i} is not clear`)
+      if (s.clear.some(([x, y, z]) => !clear(bot.blockAt(new Vec3(x, y, z))))) return cut(`step ${i} is not clear`)
       if (s.how === 'rise' && !(await rise(s))) return cut(`cannot go up on a block at ${s.x} ${s.y} ${s.z}`)
       if (s.how === 'lay' && !(await lay(s))) return cut(`cannot lay the floor of ${s.x} ${s.y} ${s.z}`)
       // the ground may have gone since the plan was made
