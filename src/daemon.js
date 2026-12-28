@@ -25,6 +25,7 @@ import { fastSearch } from './reflex/search.js'
 import { Actions } from './actions.js'
 import { startControl } from './control.js'
 import { Recorder } from './recorder.js'
+import { skipBadPackets } from './lib/badpackets.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -94,6 +95,7 @@ function createBot() {
   })
   // Biome names in the server's order; mineflayer only gives their numbers.
   const me = bot
+  skipBadPackets(bot._client, log)
   bot.memoryDir = cfg.memory === 'off' ? null : cfg.memory
   bot.team = cfg.team
   bot._client.on('login', (p) => { me.worldId = String(p.worldState?.hashedSeed ?? '').replace(/[^\w-]+/g, '_') })
