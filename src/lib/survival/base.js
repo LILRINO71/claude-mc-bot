@@ -65,12 +65,19 @@ async function wayBack(S) {
 // To the other side, by the portal we know on this one.
 export async function throughPortal(S) {
   if (!inNether(S.bot)) return toPortal(S)
-  try { await toPortal(S) } catch (err) {
-    if (err instanceof Abort || !(S.way?.length > 1)) throw err
-    S.log('survival', `to the portal: ${err.message}`)
-    await wayBack(S)
-    await toPortal(S)
-  }
+  // Behind walls on the way as well: with its armour done, still inside the bastion, one set
+  // out for home without them, went for a magma cube, and three brutes had it in two seconds.
+  const wall = S.bot.reflex?.wall ?? {}
+  const was = wall.on
+  wall.on = true
+  try {
+    try { await toPortal(S) } catch (err) {
+      if (err instanceof Abort || !(S.way?.length > 1)) throw err
+      S.log('survival', `to the portal: ${err.message}`)
+      await wayBack(S)
+      await toPortal(S)
+    }
+  } finally { wall.on = was }
 }
 async function toPortal(S) {
   const { bot } = S
