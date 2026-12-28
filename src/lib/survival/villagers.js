@@ -482,10 +482,14 @@ export async function wantBook(S, name, { level = 1, max = 64, tries = 100 } = {
 export async function sellTo(S, v) {
   const { bot } = S
   const before = count(bot, 'emerald')
+  // The emeralds need a place, or he takes nothing from us. A stack of 64 is none: with 128 in
+  // a full bag nothing was sold for minutes.
+  const room = () => bot.inventory.emptySlotCount() > 0 || bot.inventory.items().some((i) => i.name === 'emerald' && i.count <= 48)
   for (let round = 0; round < 4; round++) {
-    // The emeralds need a place, or he takes nothing from us.
-    if (!has(bot, 'emerald') && !(await makeRoom(bot, 1))) throw new Error('no room for emeralds')
-    const w = await openTrades(S, v)
+    if (!room() && !(await makeRoom(bot, 1))) throw new Error('no room for emeralds')
+    let w = await openTrades(S, v)
+    // What went out on the way here was in the bag again by the time we stood before him.
+    if (!room()) { await closeTrades(S, w); await makeRoom(bot, 1, v.position); w = await openTrades(S, v) }
     let sold = 0
     try {
       noteOffers(S, v, w)
