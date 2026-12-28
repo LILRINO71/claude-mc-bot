@@ -9,3 +9,6 @@ brainbot.log
 brain-test.*
 memory/
 logs/
+my-memory/
+my-logs/
+last-server.txt

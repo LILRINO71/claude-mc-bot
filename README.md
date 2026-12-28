@@ -54,6 +54,28 @@ npm install
    `<name>-problems.jsonl` with the ten seconds before it, and the action
    `problems` lists them. `--logs off` turns it off.
 
+### Play yourself, and hand over to the bot
+
+On Windows, double-click `play.bat` and type the address of the server. (Else:
+`npm run bot -- --auth microsoft --host <server> --play 25599`.) Then start
+Minecraft 1.21.11 with the same account, choose Multiplayer, Direct Connection,
+and join `127.0.0.1:25599`. You are on the server and play as always. Orders are
+chat lines that start with `#`; they stay on your computer:
+
+| Type | The bot |
+|---|---|
+| `#iron`, `#diamond`, `#netherite`, `#get me full diamond` | gets the full gear, from nothing if need be |
+| `#max diamond`, `#everything` | the same, enchanted |
+| `#fight Steve`, `#fight`, `#mobs` | hunts that player, the nearest one, or the monsters near by |
+| `#mine 20 coal`, `#wood 32`, `#food`, `#craft shield` | gathers or makes it |
+| `#goto 100 -250`, `#follow Steve`, `#home`, `#guard` | goes there, stays with somebody, keeps you alive |
+| `#stop`, `#status`, `#go`, `#help` | gives you the keys back, tells, goes on with the last order |
+
+It plays your own character while you watch; you can look around. When it is done
+you play on from there. Close the game during an order and it goes on without
+you; join again to take over. Only for servers whose owner is fine with bots:
+most public ones ban accounts for it.
+
 In game, chat to the bot and it answers. `goal: find diamonds` gives it a new
 goal.
 
@@ -130,7 +152,7 @@ Read from the test server, not from the bot's own counters.
 whenever the bot repeats the same failure. A copy can be played again on its own
 server, with other code.
 
-`node test/hands.js` and `node test/safety.js` need no server. Each of the others
+`node test/hands.js`, `node test/safety.js` and `node test/orders.js` need no server. Each of the others
 needs a local server on port 25570 with RCON on 25575 (see `test/lib.js`).
 They teleport the bot, change the time and build arenas, so never point them at
 a world you care about. Run one test program per server at a time: they share the
@@ -144,6 +166,7 @@ node test/tracking.js
 node test/build.js
 node test/skills.js
 node test/nether.js
+node test/relay.js
 node test/resync.js
 node test/spikes.js
 node test/footing.js

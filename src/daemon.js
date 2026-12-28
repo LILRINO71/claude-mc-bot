@@ -5,6 +5,8 @@
 // Usage: node src/daemon.js [--host localhost] [--port 25565] [--name ClaudeBot]
 //        [--control 3070] [--memory memory|off] [--logs logs|off]
 //        [--auth microsoft]: play with a real account, for servers that check it
+//        [--play 25599]: you play yourself and join 127.0.0.1:25599 with the game; the
+//        bot takes the same character over when you type an order (see relay.js)
 
 import mineflayer from 'mineflayer'
 import pathfinderPkg from 'mineflayer-pathfinder'
@@ -26,6 +28,7 @@ import { Actions } from './actions.js'
 import { startControl } from './control.js'
 import { Recorder } from './recorder.js'
 import { skipBadPackets } from './lib/badpackets.js'
+import { Relay, signIn } from './relay.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -44,15 +47,18 @@ const cfg = {
   auth: args.auth ?? 'offline',
   memory: args.memory ?? process.env.BOT_MEMORY ?? 'memory', // a folder, or off
   logs: args.logs ?? process.env.BOT_LOGS ?? 'logs', // the same
+  play: Number(args.play ?? 0),
   team: new Set((args.team ?? '').split(',').filter(Boolean)), // names we fight beside
 }
 const recorder = cfg.logs === 'off' ? null : new Recorder(cfg.logs, cfg.username)
 
+let relay = null
 const events = []
 let seq = Date.now() // higher than any number of an earlier run, or listeners wait for ever
 export function log(kind, text) {
   recorder?.line(kind, text)
   if (kind === 'sample') return // for the file only
+  relay?.onLog(kind, text)
   const e = { seq: ++seq, t: Date.now(), kind, text }
   events.push(e)
   if (events.length > 500) events.shift()
@@ -80,6 +86,11 @@ let bot
 let reconnectDelay = 2000
 let unfinished = null // the order a lost connection cut off
 
+// The sign-in is kept outside the project, where it cannot be committed.
+const profilesFolder = path.join(os.homedir(), '.claude-mc-bot-login')
+// On the screen only: the logs and the brain have no business with it.
+const onMsaCode = (c) => console.log(`\nSIGN IN: open ${c.verification_uri} and enter the code ${c.user_code}\n`)
+
 function createBot() {
   bot = mineflayer.createBot({
     host: cfg.host,
@@ -87,10 +98,8 @@ function createBot() {
     username: cfg.username,
     version: cfg.version,
     auth: cfg.auth,
-    // The sign-in is kept outside the project, where it cannot be committed.
-    profilesFolder: path.join(os.homedir(), '.claude-mc-bot-login'),
-    // On the screen only: the logs and the brain have no business with it.
-    onMsaCode: (c) => console.log(`\nSIGN IN: open ${c.verification_uri} and enter the code ${c.user_code}\n`),
+    profilesFolder,
+    onMsaCode,
     hideErrors: false,
   })
   // Biome names in the server's order; mineflayer only gives their numbers.
@@ -156,12 +165,14 @@ function createBot() {
   bot.on('kicked', (reason) => {
     const why = typeof reason === 'string' ? reason : JSON.stringify(reason)
     replaced = why.includes('duplicate_login')
+    if (relay && me._client.state === 'login') relay.why = `The server says: ${why.replace(/[{}"]/g, ' ').slice(0, 200)}`
     log('status', `kicked: ${why}`)
   })
   bot.on('error', (err) => log('error', err.message))
   bot.on('end', (reason) => {
     unfinished = me.actions?.order ?? unfinished
     if (me.actions?.task) me.actions.task.aborted = true // or it goes on with a dead connection
+    if (relay) { unfinished = null; relay.ended(me, reason); return } // the player joins again
     // The owner logged in on the same account: coming back would throw them out.
     if (replaced && cfg.auth !== 'offline') { log('status', 'the owner is playing on this account: the bot stays away'); setTimeout(() => process.exit(0), 200); return }
     log('status', `disconnected (${reason}); reconnecting in ${reconnectDelay / 1000}s`)
@@ -170,6 +181,17 @@ function createBot() {
   })
 }
 
-createBot()
+if (cfg.play) {
+  let account = null
+  if (cfg.auth === 'microsoft') {
+    log('status', 'signing in with Microsoft')
+    account = await signIn({ username: cfg.username, version: cfg.version, profilesFolder, onMsaCode })
+  }
+  relay = new Relay({
+    port: cfg.play, version: cfg.version, online: cfg.auth === 'microsoft', account, log,
+    join: (name) => { if (cfg.auth === 'offline') cfg.username = name; createBot(); return bot },
+  })
+  console.log(`\nREADY${account ? ` for ${account}` : ''}. In Minecraft ${cfg.version}: Multiplayer, Direct Connection, 127.0.0.1:${cfg.play}\nYou get to ${cfg.host}. Type #help in the chat there. Leave this window open.\n`)
+} else createBot()
 startControl({ port: cfg.control, getBot: () => bot, events, log })
 log('status', `control API on http://127.0.0.1:${cfg.control}`)
