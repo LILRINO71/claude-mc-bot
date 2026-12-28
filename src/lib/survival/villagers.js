@@ -420,7 +420,11 @@ export async function retrain(S, table) {
     const spot = c.offset(0, 0, 1)
     const shut = h.closed.has(i)
     if (shut && old === table) continue // he does it already
-    const him = () => villagers(bot, 64).find((v) => villagerOf(v).job === STATIONS[table] && v.position.distanceTo(spot) < 12)
+    // Into an open cell somebody new has to come: the librarian two cells on passed for him, three
+    // times in a row. And without anybody near who is out of work nobody comes.
+    const had = new Set(shut ? [] : villagers(bot, 64).filter((v) => villagerOf(v).job === STATIONS[table]).map((v) => v.id))
+    const him = () => villagers(bot, 64).find((v) => villagerOf(v).job === STATIONS[table] && !had.has(v.id) && v.position.distanceTo(spot) < 12)
+    if (!shut && !villagers(bot, 64).some((v) => villagerOf(v).job === 'none' && v.position.distanceTo(spot) < 32 && Math.abs(v.position.y - spot.y) < 6)) continue
     const inside = shut && villagers(bot, 64).find((v) => inCell(c, v))
     if (shut && (!inside || await settled(S, inside))) continue
     const at = c.plus(h.front)
