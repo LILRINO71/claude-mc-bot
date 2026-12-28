@@ -8,7 +8,7 @@ import { gatherOres, KEEPS } from './netherite.js'
 import { gatherWood, exposed, climb } from './gather.js'
 import { walkNear } from './places.js'
 import { gatherBooks, gatherLevels, ORDER, SLOT, pieceOf } from './enchant.js'
-import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, retrain, villageLibrarian, crossOff, buy } from './villagers.js'
+import { villagers, villagerOf, openTrades, closeTrades, gatherEmeralds, toVillage, reroll, retrain, villageLibrarian, crossOff, ofHall, buy } from './villagers.js'
 import { enchantsOf } from '../enchants.js'
 
 const BAG = new RegExp(KEEPS.source + '|leather|sugar_cane|^paper$|book|lapis|lectern|emerald|anvil')
@@ -246,7 +246,10 @@ export async function perfect(S, { minutes = 90, most = 45 } = {}) {
         const top = Math.max(...Object.values(lack))
         const good = (t) => isBook(t.outputItem) && t.realPrice <= most && enchantsOf(bot, t.outputItem).some((e) => (lack[e.name] ?? 0) >= Math.min(top, 4) && (bestFor(bot, [e])?.n ?? 0) >= 1)
         let found = null
-        for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
+        // A lectern of the village without a librarian anywhere: nobody came to three of those in a
+        // row, a minute and a half each, and then one without work took ours in seconds.
+        const idle = (p) => !ofHall(S, p) && !villagers(bot, 64).some((v) => villagerOf(v).job === 'librarian')
+        for (const p of bot.findBlocks({ matching: bot.registry.blocksByName.lectern.id, maxDistance: 48, count: 8 })) if (!found && !idle(p)) found = await reroll(S, p, good, 100).catch((err) => { if (err instanceof Abort) throw err; S.log('trade', `lectern at ${p}: ${err.message}`); return null })
         // One who has sold keeps his books: for other ones another villager of the hall.
         if (!found && !S.leftHall && S.hall?.stations.some((n, i) => n !== 'lectern' || !S.hall.closed.has(i))) {
           const p = await ownLibrarian(S).catch((err) => { if (err instanceof Abort || !/nobody in the hall/.test(err.message)) throw err; return null })
