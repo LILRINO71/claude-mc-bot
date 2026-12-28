@@ -391,7 +391,8 @@ export async function ensurePickaxe(S, minTier = 0) {
   let why = null
   if (cobbleCount(bot) >= 3) opts.push('stone_pickaxe')
   // In the Nether wood is what runs out: iron lasts twice as long on the same sticks.
-  if (count(bot, 'iron_ingot') >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
+  // A block of iron from a chest is nine ingots: one dug for 25 minutes with stone ones, the block in the bag.
+  if (count(bot, 'iron_ingot') + count(bot, 'iron_block') * 9 >= 3) opts[inNether(bot) ? 'unshift' : 'push']('iron_pickaxe')
   opts.push('wooden_pickaxe')
   // The last wood on that side goes into the one that lasts twelve times as long. So does any
   // wood while 21 diamonds are left over for the copies of the template: with 42 in the bag
